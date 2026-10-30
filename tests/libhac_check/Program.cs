@@ -24,7 +24,7 @@ static class Check
     static int Main(string[] a)
     {
         string keys = a[0], nsp = a[1];
-        string? romfs = null, exefs = null, reference = null, dumpImage = null;
+        string? romfs = null, exefs = null, reference = null, dumpImage = null, baseNsp = null, updateNsp = null;
         int random = 20000;
         for (int i = 2; i < a.Length; i += 2)
         {
@@ -35,12 +35,21 @@ static class Check
                 case "--ref": reference = a[i + 1]; break;
                 case "--random": random = int.Parse(a[i + 1]); break;
                 case "--dump-image": dumpImage = a[i + 1]; break;
+                case "--base": baseNsp = a[i + 1]; break;
+                case "--update": updateNsp = a[i + 1]; break;
             }
         }
 
         _keys = ExternalKeyReader.ReadKeyFile(keys);
         var (pfs, ncas) = OpenNsp(nsp);
         Console.WriteLine($"PFS0 with {ncas.Count} NCAs");
+
+        if (baseNsp is not null)
+        {
+            CompareWithSource(ncas, baseNsp, updateNsp);
+            Console.WriteLine(_failures == 0 ? "LIBHAC: ALL OK" : $"LIBHAC: {_failures} FAILURES");
+            return _failures == 0 ? 0 : 1;
+        }
 
         if (dumpImage is not null)
         {
@@ -106,6 +115,14 @@ static class Check
         var storage = new LocalStorage(path, FileAccess.Read);
         var pfs = new PartitionFileSystem();
         pfs.Initialize(storage).ThrowIfFailure();
+        foreach (var e in pfs.EnumerateEntries("/", "*.tik"))
+        {
+            using var file = new UniqueRef<IFile>();
+            pfs.OpenFile(ref file.Ref, e.FullPath.ToU8Span(), OpenMode.Read).ThrowIfFailure();
+            var ticket = new LibHac.Tools.Es.Ticket(file.Get.AsStream());
+            _keys.ExternalKeySet.Add(new LibHac.Fs.RightsId(ticket.RightsId), new LibHac.Spl.AccessKey(ticket.GetTitleKey(_keys))).ThrowIfFailure();
+        }
+
         var list = new List<(string, Nca)>();
         foreach (var e in pfs.EnumerateEntries("/", "*.nca"))
         {
@@ -114,6 +131,85 @@ static class Check
             list.Add((e.Name, new Nca(_keys, file.Release().AsStorage())));
         }
         return (pfs, list);
+    }
+
+    // Reads the original base (and update) through LibHac and compares every file with the rebuilt NSP.
+    static void CompareWithSource(List<(string name, Nca nca)> rebuilt, string baseNsp, string? updateNsp)
+    {
+        var (_, baseNcas) = OpenNsp(baseNsp);
+        List<(string name, Nca nca)>? updateNcas = updateNsp is null ? null : OpenNsp(updateNsp).ncas;
+
+        foreach (NcaContentType type in new[] { NcaContentType.Program, NcaContentType.Control, NcaContentType.Data })
+        {
+            var mine = rebuilt.Where(n => n.nca.Header.ContentType == type).Select(n => n.nca).ToList();
+            var fromBase = baseNcas.Where(n => n.nca.Header.ContentType == type).Select(n => n.nca).ToList();
+            var fromUpdate = updateNcas?.Where(n => n.nca.Header.ContentType == type).Select(n => n.nca).ToList();
+            for (int i = 0; i < mine.Count; i++)
+            {
+                var b = i < fromBase.Count ? fromBase[i] : null;
+                var u = fromUpdate is not null && i < fromUpdate.Count ? fromUpdate[i] : null;
+                for (int s = 0; s < 3; s++)
+                {
+                    if (!mine[i].SectionExists(s))
+                        continue;
+                    IFileSystem expected;
+                    if (u is not null && u.SectionExists(s))
+                        expected = b is not null ? b.OpenFileSystemWithPatch(u, s, IntegrityCheckLevel.ErrorOnInvalid) : u.OpenFileSystem(s, IntegrityCheckLevel.ErrorOnInvalid);
+                    else
+                        expected = b!.OpenFileSystem(s, IntegrityCheckLevel.ErrorOnInvalid);
+                    var actual = mine[i].OpenFileSystem(s, IntegrityCheckLevel.ErrorOnInvalid);
+                    CompareFileSystems(expected, actual, $"{type} section {s}");
+                }
+            }
+        }
+    }
+
+    static void CompareFileSystems(IFileSystem expected, IFileSystem actual, string label)
+    {
+        var want = expected.EnumerateEntries("/", "*", SearchOptions.RecurseSubdirectories).Where(e => e.Type == DirectoryEntryType.File).ToDictionary(e => e.FullPath);
+        var have = actual.EnumerateEntries("/", "*", SearchOptions.RecurseSubdirectories).Where(e => e.Type == DirectoryEntryType.File).ToDictionary(e => e.FullPath);
+        foreach (var missing in want.Keys.Except(have.Keys))
+            Fail($"{label}: {missing} is missing from the rebuilt NSP");
+        foreach (var extra in have.Keys.Except(want.Keys))
+            Fail($"{label}: {extra} is only in the rebuilt NSP");
+
+        long bytes = 0;
+        int skipped = 0;
+        var a = new byte[1 << 20];
+        var b = new byte[1 << 20];
+        foreach (var (path, entry) in want)
+        {
+            if (!have.TryGetValue(path, out var other))
+                continue;
+            if (entry.Name == "main.npdm")
+            {
+                skipped++;
+                continue;
+            }
+            if (entry.Size != other.Size)
+            {
+                Fail($"{label}: {path} size {entry.Size} vs {other.Size}");
+                continue;
+            }
+            using var fa = new UniqueRef<IFile>();
+            using var fb = new UniqueRef<IFile>();
+            expected.OpenFile(ref fa.Ref, path.ToU8Span(), OpenMode.Read).ThrowIfFailure();
+            actual.OpenFile(ref fb.Ref, path.ToU8Span(), OpenMode.Read).ThrowIfFailure();
+            for (long done = 0; done < entry.Size;)
+            {
+                int n = (int)Math.Min(a.Length, entry.Size - done);
+                fa.Get.Read(out long ra, done, a.AsSpan(0, n)).ThrowIfFailure();
+                fb.Get.Read(out long rb, done, b.AsSpan(0, n)).ThrowIfFailure();
+                if (ra != n || rb != n || !a.AsSpan(0, n).SequenceEqual(b.AsSpan(0, n)))
+                {
+                    Fail($"{label}: {path} differs near 0x{done:x}");
+                    break;
+                }
+                done += n;
+                bytes += n;
+            }
+        }
+        Console.WriteLine($"{label}: {want.Count} files, {bytes} bytes identical to the original read by LibHac" + (skipped > 0 ? " (main.npdm skipped, it is patched on purpose)" : ""));
     }
 
     static void CheckCnmt(Nca meta, List<(string name, Nca nca)> ncas)
@@ -226,6 +322,8 @@ static class Check
                 Fail("first entry does not start at 0");
             if (e.PhysicalOffset < previousPhysicalEnd)
                 Fail($"entry at 0x{e.VirtualOffset:x} overlaps the previous physical range");
+            if (e.Type == 0 && e.PhysicalSize != -1)
+                Fail($"raw entry at 0x{e.VirtualOffset:x} doesn't have the retail physical size of -1");
             if (e.Type == 3)
             {
                 lz4++;
@@ -242,12 +340,18 @@ static class Check
             {
                 Fail($"entry at 0x{e.VirtualOffset:x} has type {e.Type}");
             }
-            previousPhysicalEnd = e.PhysicalOffset + e.PhysicalSize;
             count++;
-            if (!visitor.CanMoveNext())
+            long nextVirtual = virtualSize;
+            bool more = visitor.CanMoveNext();
+            if (more)
+            {
+                visitor.MoveNext().ThrowIfFailure();
+                nextVirtual = visitor.Get<RawEntry>().VirtualOffset;
+            }
+            previousPhysicalEnd = e.PhysicalOffset + (e.Type == 0 ? nextVirtual - e.VirtualOffset : e.PhysicalSize);
+            if (!more)
                 break;
-            visitor.MoveNext().ThrowIfFailure();
-            expectedVirtual = visitor.Get<RawEntry>().VirtualOffset;
+            expectedVirtual = nextVirtual;
         }
         if (count != treeHeader.EntryCount)
             Fail($"visited {count} entries, header says {treeHeader.EntryCount}");

@@ -7,15 +7,38 @@ namespace HacBrewPackLz;
 internal sealed class Keyset
 {
     private readonly Dictionary<string, byte[]> _keys = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, byte[]> _titleKeys = new(StringComparer.OrdinalIgnoreCase);
 
     public byte[] HeaderKey => Require("header_key", 32);
 
     public byte[]? TryKeyAreaKeyApplication(int generationIndex) =>
         _keys.GetValueOrDefault($"key_area_key_application_{generationIndex:x2}");
 
+    public byte[]? TryKeyAreaKey(int keyAreaIndex, int generationIndex) => keyAreaIndex switch
+    {
+        0 => _keys.GetValueOrDefault($"key_area_key_application_{generationIndex:x2}"),
+        1 => _keys.GetValueOrDefault($"key_area_key_ocean_{generationIndex:x2}"),
+        2 => _keys.GetValueOrDefault($"key_area_key_system_{generationIndex:x2}"),
+        _ => null,
+    };
+
+    public byte[]? TryTitleKek(int generationIndex) => _keys.GetValueOrDefault($"titlekek_{generationIndex:x2}");
+
+    public byte[]? TryTitleKey(string rightsId) => _titleKeys.GetValueOrDefault(rightsId);
+
+    /// <summary>Also reads title.keys from the same folder when it exists.</summary>
     public static Keyset Load(string path)
     {
         var keyset = new Keyset();
+        ReadKeyFile(path, keyset._keys);
+        string titleKeys = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(path))!, "title.keys");
+        if (File.Exists(titleKeys))
+            ReadKeyFile(titleKeys, keyset._titleKeys);
+        return keyset;
+    }
+
+    private static void ReadKeyFile(string path, Dictionary<string, byte[]> keys)
+    {
         foreach (var raw in File.ReadLines(path))
         {
             var line = raw.Trim();
@@ -27,9 +50,8 @@ internal sealed class Keyset
             var value = line[(eq + 1)..].Trim();
             if (value.Length % 2 != 0 || !value.All(Uri.IsHexDigit))
                 continue;
-            keyset._keys[line[..eq].Trim()] = Convert.FromHexString(value);
+            keys[line[..eq].Trim()] = Convert.FromHexString(value);
         }
-        return keyset;
     }
 
     private byte[] Require(string name, int size)
@@ -134,7 +156,10 @@ internal sealed class AesCtrTransform : IDisposable
         _upperIv = upperIv;
     }
 
-    public void Transform(byte[] buffer, int offset, int count, long fileOffset)
+    public void Transform(byte[] buffer, int offset, int count, long fileOffset) =>
+        Transform(buffer, offset, count, fileOffset, _upperIv);
+
+    public void Transform(byte[] buffer, int offset, int count, long fileOffset, ulong upperIv)
     {
         if (fileOffset % 16 != 0 || count % 16 != 0)
             throw new ArgumentException("AES-CTR ranges must be 16 byte aligned");
@@ -146,7 +171,7 @@ internal sealed class AesCtrTransform : IDisposable
             var counters = _counters.AsSpan(0, n);
             for (int i = 0; i < n; i += 16)
             {
-                BinaryPrimitives.WriteUInt64BigEndian(counters[i..], _upperIv);
+                BinaryPrimitives.WriteUInt64BigEndian(counters[i..], upperIv);
                 BinaryPrimitives.WriteUInt64BigEndian(counters[(i + 8)..], block++);
             }
             _aes.EncryptEcb(counters, counters, PaddingMode.None);

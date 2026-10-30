@@ -4,7 +4,9 @@ Builds installable NSPs like [hacBrewPack](https://github.com/rlaphoenix/hacBrew
 
 The game still sees its original files. Nothing is recompressed or converted: the console's FS driver decompresses blocks transparently when they are read. This shrinks rebuilds of games that shipped with compression, which otherwise come out larger than the original.
 
-Your input folders are never written to. hacBrewPack patches `main.npdm` and `control.nacp` on disk; this tool patches copies in memory, so there is no backup folder.
+It can also take existing NSPs directly: extract them, convert them to compressed NSPs in batch, and repack a base game and its update into a single NSP, with no other tools needed.
+
+Your input files and folders are never written to. hacBrewPack patches `main.npdm` and `control.nacp` on disk; this tool patches copies in memory, so there is no backup folder.
 
 ## Download
 
@@ -25,9 +27,36 @@ The Mac builds are unsigned, and macOS won't run an unsigned program on Apple si
 xattr -d com.apple.quarantine hacbrewpacklz-macos-arm64; chmod +x hacbrewpacklz-macos-arm64; codesign -s - hacbrewpacklz-macos-arm64
 ```
 
+## Converting and extracting NSPs
+
+The easiest way on Windows: put `prod.keys` beside the program, then drop NSP files or folders onto it. It lists what it found and asks whether to compress or extract. From a command line:
+
+```
+hacbrewpacklz convert -k prod.keys "Game [BASE].nsp" "Game [UPD].nsp" --verify
+hacbrewpacklz convert -k prod.keys "D:\My Games" --nspdir "D:\Compressed"
+hacbrewpacklz extract -k prod.keys "Game [BASE].nsp" "Game [UPD].nsp" --outdir "D:\Extracted"
+```
+
+- **Batch:** folders are searched for `.nsp` files, including subfolders. One failed title doesn't stop the others, and files this tool already compressed are skipped.
+- **Base game and update:** given together, in any order or location, they become one title. The newest update wins. The tool works out which update belongs to which game from the files themselves, not their names.
+- **DLC** is converted to its own NSP.
+- **Output** goes beside the input unless you use `--nspdir`, as `Title [TitleID][vVersion][LZ4].nsp`. The originals are never changed.
+- **Extracting** writes `exefs`, `romfs`, `logo`, `control`, `htmldoc` and `legalinfo` folders, the same ones the build mode takes. With an update, you get the updated game's files.
+- **Checks:** every block read from a source NSP is checked against its hash tree, and an update on the wrong base game stops with an error instead of producing a broken NSP.
+
+What changes in a converted NSP:
+
+- It needs no ticket: every NCA is re-encrypted with a key area, like hacBrewPack's output. It therefore needs sigpatches even where the original didn't.
+- The content meta keeps the source's version and required firmware, raised to 12.0.0 when compressing.
+- Game files are unchanged. `main.npdm` gets the same ACID key patch hacBrewPack applies, unless you use `--nosignncasig2`.
+
+**Installing a repacked game:** uninstall the game's old update first, and don't install official updates over it afterwards. An official update is a patch against the original base game, so it can't apply to a repacked one.
+
+Not supported: `.nsz` and `.xci` files, an update without its base game, personalized tickets (add the key to a `title.keys` file beside your keyset instead), and sections with a sparse layer.
+
 ## Usage
 
-The options are the same as hacBrewPack's, so it works as a drop-in:
+To build from folders, the options are the same as hacBrewPack's, so it works as a drop-in:
 
 ```
 hacbrewpacklz -k prod.keys --exefsdir exefs --romfsdir romfs --logodir logo --controldir control --nspdir out --verify
@@ -113,6 +142,9 @@ Only Application NSPs are built, as with hacBrewPack. Update and DLC NSPs are no
 
 - **Without compression**, NCAs are byte-identical to hacBrewPack's across its options, so everything except the compression layer matches a tool known to work on hardware.
 - **With compression**, every build was read back by LibHac, an independent implementation, and every file compared with its source. See [tests/README.md](tests/README.md).
+- **Against retail NCAs**, a retail compressed game uses the same layout this tool writes: 64 KiB blocks, 0x10 physical alignment, merged raw runs with a physical size of -1, and a 16 KiB aligned table. The one difference is that retail restarts blocks at each file, while this tool uses a fixed grid.
+- **Repacking retail games**, a base with a classic update (726 files, 6.1 GB) and a retail compressed base with a retail compressed update (2,117 files, 6.7 GB) both came out byte-identical to LibHac's own patching of the originals. The second NSP is smaller than the retail base alone: 2.14 GiB against 2.32 GiB.
+- **Repacked games on a real console**: a repacked retail game has been installed and run on a console, and works (2026-10-30).
 - **On a real console**, the self-test below passes (2026-10-30), so the firmware's own FS driver mounts the compression layer and returns the correct bytes for sequential, unaligned, very large and random reads. A full game has not been reported yet, and no retail compressed NCA was available to compare the layout against.
 - **On Linux**, run under WSL1, the x64 build produced NCAs byte-identical to the Windows build's from the same input, and `verify` passed.
 - **On Mac**, the builds have never been run. They have only been confirmed to be valid programs for their processors.

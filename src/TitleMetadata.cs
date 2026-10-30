@@ -14,7 +14,12 @@ internal static class Npdm
         if (!File.Exists(path))
             throw new ToolException($"'{path}' not found, ExeFS needs a main.npdm");
 
-        var npdm = File.ReadAllBytes(path);
+        return Patch(File.ReadAllBytes(path), path, titleIdOverride, acidModulus, out titleId);
+    }
+
+    /// <summary>Patches a copy that is already in memory.</summary>
+    public static byte[] Patch(byte[] npdm, string path, ulong titleIdOverride, byte[]? acidModulus, out ulong titleId)
+    {
         if (npdm.Length < 0x80 || !npdm.AsSpan(0, 4).SequenceEqual("META"u8))
             throw new ToolException($"'{path}' is not a valid NPDM (bad META magic)");
 
@@ -112,16 +117,117 @@ internal static class Nacp
     }
 }
 
-internal sealed record ContentRecord(NcaInfo Nca, byte Type);
+internal sealed record ContentRecord(NcaInfo Nca, byte Type, byte IdOffset = 0);
+
+internal sealed record ContentMetaRecord(string Id, long Size, byte Type, byte IdOffset);
+
+/// <summary>A parsed content meta file from an existing NSP.</summary>
+internal sealed class ContentMeta
+{
+    private const int HeaderSize = 0x20;
+    private const int RecordSize = 0x38;
+
+    public required byte[] Raw { get; init; }
+    public required ulong TitleId { get; init; }
+    public required uint Version { get; init; }
+    public required byte Type { get; init; }
+    public required int ExtendedHeaderSize { get; init; }
+    public required List<ContentMetaRecord> Records { get; init; }
+
+    /// <summary>For an update or a DLC, the title it belongs to. For a base game, its update's title ID.</summary>
+    public ulong LinkedId => ExtendedHeaderSize >= 8 ? BinaryPrimitives.ReadUInt64LittleEndian(Raw.AsSpan(HeaderSize)) : 0;
+
+    /// <summary>Only base games and updates have this field.</summary>
+    public uint RequiredSystemVersion =>
+        Type is Cnmt.MetaApplication or Cnmt.MetaPatch && ExtendedHeaderSize >= 0xC
+            ? BinaryPrimitives.ReadUInt32LittleEndian(Raw.AsSpan(HeaderSize + 8))
+            : 0;
+
+    public static ContentMeta Parse(byte[] raw, string what)
+    {
+        if (raw.Length < HeaderSize)
+            throw new ToolException($"{what} has a damaged content meta");
+        var r = raw.AsSpan();
+        int extended = BinaryPrimitives.ReadUInt16LittleEndian(r[0x0E..]);
+        int count = BinaryPrimitives.ReadUInt16LittleEndian(r[0x10..]);
+        if (HeaderSize + extended + count * (long)RecordSize > raw.Length)
+            throw new ToolException($"{what} has a damaged content meta");
+
+        var records = new List<ContentMetaRecord>(count);
+        for (int i = 0; i < count; i++)
+        {
+            var e = r.Slice(HeaderSize + extended + i * RecordSize, RecordSize);
+            long size = 0;
+            for (int b = 4; b >= 0; b--)
+                size = (size << 8) | e[0x30 + b];
+            records.Add(new ContentMetaRecord(Convert.ToHexString(e.Slice(0x20, 0x10)).ToLowerInvariant(), size, e[0x36], e[0x37]));
+        }
+
+        return new ContentMeta
+        {
+            Raw = raw,
+            TitleId = BinaryPrimitives.ReadUInt64LittleEndian(r),
+            Version = BinaryPrimitives.ReadUInt32LittleEndian(r[8..]),
+            Type = r[0x0C],
+            ExtendedHeaderSize = extended,
+            Records = records,
+        };
+    }
+
+    /// <summary>A copy of this content meta with a new version and new content records.</summary>
+    public byte[] Rebuild(uint version, uint? requiredSystemVersion, IReadOnlyList<ContentRecord> records)
+    {
+        int prefix = HeaderSize + ExtendedHeaderSize;
+        var cnmt = new byte[prefix + records.Count * RecordSize + 0x20];
+        var c = cnmt.AsSpan();
+        Raw.AsSpan(0, prefix).CopyTo(c);
+        BinaryPrimitives.WriteUInt32LittleEndian(c[8..], version);
+        BinaryPrimitives.WriteUInt16LittleEndian(c[0x10..], (ushort)records.Count);
+        BinaryPrimitives.WriteUInt16LittleEndian(c[0x12..], 0);
+        if (requiredSystemVersion is { } required && Type is Cnmt.MetaApplication or Cnmt.MetaPatch && ExtendedHeaderSize >= 0xC)
+            BinaryPrimitives.WriteUInt32LittleEndian(c[(HeaderSize + 8)..], required);
+        Cnmt.WriteRecords(c[prefix..], records);
+        return cnmt;
+    }
+}
 
 internal static class Cnmt
 {
+    public const byte ContentTypeMeta = 0;
     public const byte ContentTypeProgram = 1;
+    public const byte ContentTypeData = 2;
     public const byte ContentTypeControl = 3;
     public const byte ContentTypeHtmlDocument = 4;
     public const byte ContentTypeLegalInformation = 5;
+    public const byte ContentTypeDeltaFragment = 6;
+
+    public const byte MetaApplication = 0x80;
+    public const byte MetaPatch = 0x81;
+    public const byte MetaAddOnContent = 0x82;
 
     public static string FileName(ulong titleId) => $"Application_{titleId:x16}.cnmt";
+
+    public static string FileName(ulong titleId, byte metaType) => metaType switch
+    {
+        MetaAddOnContent => $"AddOnContent_{titleId:x16}.cnmt",
+        MetaPatch => $"Patch_{titleId:x16}.cnmt",
+        _ => FileName(titleId),
+    };
+
+    public static void WriteRecords(Span<byte> destination, IReadOnlyList<ContentRecord> records)
+    {
+        for (int i = 0; i < records.Count; i++)
+        {
+            var r = destination[(i * 0x38)..];
+            records[i].Nca.Hash.CopyTo(r);
+            records[i].Nca.Hash.AsSpan(0, 16).CopyTo(r[0x20..]);
+            long size = records[i].Nca.Size;
+            for (int b = 0; b < 6; b++)
+                r[0x30 + b] = (byte)(size >> (8 * b));
+            r[0x36] = records[i].Type;
+            r[0x37] = records[i].IdOffset;
+        }
+    }
 
     public static byte[] Build(ulong titleId, uint titleVersion, uint requiredSystemVersion, IReadOnlyList<ContentRecord> records)
     {
@@ -136,16 +242,7 @@ internal static class Cnmt
         BinaryPrimitives.WriteUInt64LittleEndian(c[0x20..], titleId + 0x800);
         BinaryPrimitives.WriteUInt32LittleEndian(c[0x28..], requiredSystemVersion);
 
-        for (int i = 0; i < records.Count; i++)
-        {
-            var r = c[(0x30 + i * 0x38)..];
-            records[i].Nca.Hash.CopyTo(r);
-            records[i].Nca.Hash.AsSpan(0, 16).CopyTo(r[0x20..]);
-            long size = records[i].Nca.Size;
-            for (int b = 0; b < 6; b++)
-                r[0x30 + b] = (byte)(size >> (8 * b));
-            r[0x36] = records[i].Type;
-        }
+        WriteRecords(c[0x30..], records);
         return cnmt;
     }
 }

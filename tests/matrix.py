@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """End-to-end test matrix. Prints no key material. See README.md. usage: matrix.py <section> [...]
 Sections: prepare diff options edges matrix l2. "prepare" must have run once before the others."""
-import hashlib, os, shutil, struct, subprocess, sys, time
+import hashlib, os, shutil, signal, struct, subprocess, sys, time
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from cryptography.hazmat.primitives import hashes
@@ -24,7 +24,7 @@ def report(name, ok, detail=''):
 
 
 def run(cmd, cwd=None):
-    p = subprocess.run(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace')
+    p = subprocess.run(cmd, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace')
     return p.returncode, p.stdout
 
 
@@ -73,6 +73,121 @@ def section_prepare():
     rc, _ = run([HBP, '-k', KEYS, '--exefsdir', 'exefs', '--romfsdir', os.path.join(T1, 'romfs'), '--logodir', os.path.join(T1, 'logo'),
                  '--controldir', 'control', '--nosignncasig2', '--nopatchnacplogo', '--keepncadir'], cwd=ref)
     report('hacBrewPack reference built', rc == 0 and os.path.exists(REF_NSP))
+
+
+def tree_hashes(root):
+    result = {}
+    for folder, _, names in os.walk(root):
+        for name in names:
+            path = os.path.join(folder, name)
+            with open(path, 'rb') as f:
+                result[os.path.relpath(path, root).replace(os.sep, '/')] = hashlib.sha256(f.read()).hexdigest()
+    return result
+
+
+def section_batch():
+    """Convert, merge and extract, against a synthetic base and update in the retail layout."""
+    for variant in ('plain', 'compressed_update', 'compressed_both'):
+        d = fresh('batch_' + variant)
+        rc, out = run([sys.executable, '-I', os.path.join(S, 'make_patch_test.py'), KEYS, TOOL, T1, d, variant])
+        report(f'{variant}: test title generated', rc == 0, out.strip().splitlines()[0][:90] if rc == 0 else out[-600:])
+        if rc != 0:
+            continue
+        base, update, romfs_new = [os.path.join(d, n) for n in ('base.nsp', 'update.nsp', 'romfs_new')]
+        before = (sha(base), sha(update))
+
+        rc, out = run([TOOL, 'convert', '-k', KEYS, base, update, '--nspdir', os.path.join(d, 'out'), '--verify'])
+        names = os.listdir(os.path.join(d, 'out')) if rc == 0 else []
+        report(f'{variant}: base + update become one NSP', rc == 0 and len(names) == 1 and 'OK: all checks passed' in out, names[0] if names else out[-500:])
+        if not names:
+            continue
+        merged = os.path.join(d, 'out', names[0])
+
+        rc, out = run([TOOL, 'verify', '-k', KEYS, merged, '--romfsdir', romfs_new])
+        report(f'{variant}: merged RomFS is byte identical to the new files', rc == 0, out[-300:] if rc else '')
+        ok, out = libhac(merged, romfs_new, None)
+        report(f'{variant}: LibHac reads the merged NSP', ok, out[-400:] if not ok else '')
+        rc, out = run(LIBHAC + [KEYS, merged, '--base', base, '--update', update])
+        report(f"{variant}: same files as LibHac's own patching of base + update", rc == 0 and 'LIBHAC: ALL OK' in out, out[-400:] if rc else '')
+        report(f'{variant}: inputs untouched', before == (sha(base), sha(update)))
+
+        rc, out = run([TOOL, 'extract', '-k', KEYS, base, update, '--outdir', os.path.join(d, 'x')])
+        roots = os.listdir(os.path.join(d, 'x')) if rc == 0 else []
+        same = bool(roots) and tree_hashes(os.path.join(d, 'x', roots[0], 'romfs')) == tree_hashes(romfs_new)
+        report(f'{variant}: extracted RomFS is byte identical to the new files', rc == 0 and same, out[-300:] if rc else '')
+        if roots:
+            x = os.path.join(d, 'x', roots[0])
+            report(f'{variant}: extraction gives every folder', all(os.path.isdir(os.path.join(x, n)) for n in ('exefs', 'romfs', 'logo', 'control')), str(os.listdir(x)))
+            rc, out = run([TOOL, '-k', KEYS, '--exefsdir', os.path.join(x, 'exefs'), '--romfsdir', os.path.join(x, 'romfs'), '--logodir', os.path.join(x, 'logo'),
+                           '--controldir', os.path.join(x, 'control'), '--nspdir', os.path.join(d, 'rebuilt'), '--verify'])
+            report(f'{variant}: extracted folders build again', rc == 0 and 'OK: all checks passed' in out, out[-300:] if rc else '')
+
+        rc, out = run([TOOL, 'convert', '-k', KEYS, base, update, '--nocompress', '--nspdir', os.path.join(d, 'plain')])
+        plain = os.listdir(os.path.join(d, 'plain')) if rc == 0 else []
+        ok = False
+        if plain:
+            ok, lout = libhac(os.path.join(d, 'plain', plain[0]), romfs_new, None)
+        report(f'{variant}: merge without compression reads back', ok, out[-300:] if not ok else '')
+
+    # Everything below shares the last generated title.
+    rc, out = run([TOOL, 'convert', '-k', KEYS, update, '--nspdir', os.path.join(d, 'alone')])
+    report('update alone is refused and says why', rc != 0 and 'without its base game' in out and not os.path.exists(os.path.join(d, 'alone')))
+
+    other = os.path.join(d, 'other_base.nsp')
+    rc, out = run([TOOL, '-k', KEYS, '--exefsdir', os.path.join(T1, 'exefs'), '--romfsdir', os.path.join(d, 'dlc_romfs'), '--logodir', os.path.join(T1, 'logo'),
+                   '--controldir', os.path.join(T1, 'control'), '--nocompress', '--nosignncasig2', '-o', other])
+    rc, out = run([TOOL, 'convert', '-k', KEYS, other, update, '--nspdir', os.path.join(d, 'wrong')])
+    left = os.listdir(os.path.join(d, 'wrong')) if os.path.isdir(os.path.join(d, 'wrong')) else []
+    report('an update on the wrong base fails its hash check and leaves no file', rc != 0 and 'hash check failed' in out and not left, out[-250:].replace('\n', ' ') if rc == 0 else '')
+
+    dlc = os.path.join(d, 'dlc.nsp')
+    rc, out = run([TOOL, 'convert', '-k', KEYS, dlc, '--nspdir', os.path.join(d, 'dlc_out'), '--verify'])
+    names = os.listdir(os.path.join(d, 'dlc_out')) if rc == 0 else []
+    report('DLC converts', rc == 0 and len(names) == 1 and 'OK: all checks passed' in out, out[-300:] if rc else names[0])
+    if names:
+        sized = os.path.getsize(os.path.join(d, 'dlc_out', names[0])) < os.path.getsize(dlc) * 0.5
+        report('DLC data is compressed', sized)
+        rc, out = run(LIBHAC + [KEYS, os.path.join(d, 'dlc_out', names[0]), '--base', dlc])
+        report('DLC files identical through LibHac', rc == 0 and 'LIBHAC: ALL OK' in out, out[-400:] if rc else '')
+    rc, out = run([TOOL, 'extract', '-k', KEYS, dlc, '--outdir', os.path.join(d, 'dlc_x')])
+    roots = os.listdir(os.path.join(d, 'dlc_x')) if rc == 0 else []
+    report('DLC extracts', rc == 0 and bool(roots) and tree_hashes(os.path.join(d, 'dlc_x', roots[0], 'data')) == tree_hashes(os.path.join(d, 'dlc_romfs')), out[-300:] if rc else '')
+
+    folder = os.path.join(d, 'folder')
+    os.makedirs(os.path.join(folder, 'sub'))
+    shutil.copy(base, folder)
+    shutil.copy(update, os.path.join(folder, 'sub'))
+    shutil.copy(dlc, folder)
+    rc, out = run([TOOL, 'convert', '-k', KEYS, folder])
+    made = sorted(n for _, _, ns in os.walk(folder) for n in ns if '[LZ4]' in n)
+    report('a folder is searched and grouped: base + update + DLC give two NSPs', rc == 0 and len(made) == 2 and '2 of 2 succeeded' in out, str(made) + (out[-300:] if rc else ''))
+    rc, out = run([TOOL, 'convert', '-k', KEYS, folder])
+    made2 = sorted(n for _, _, ns in os.walk(folder) for n in ns if '[LZ4]' in n)
+    report('running it again ignores its own output', rc == 0 and made == made2 and 'already compressed' in out, out[-300:] if rc else '')
+
+    rc, out = run([TOOL, base, update, '-k', KEYS, '--nspdir', os.path.join(d, 'drop')])
+    made = os.listdir(os.path.join(d, 'drop')) if rc == 0 else []
+    report('files with no command convert when nobody can answer the prompt', rc == 0 and len(made) == 1 and 'repacked as one title' in out, out[-300:] if rc else '')
+
+    # Slow settings, so the build is still running when it gets stopped.
+    stopped = os.path.join(d, 'stopped')
+    os.makedirs(stopped)
+    p = subprocess.Popen([TOOL, 'convert', '-k', KEYS, base, update, '--level', '12', '--blocksize', '4K', '--nspdir', stopped], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
+    seen = False
+    for _ in range(200):
+        seen = any(n.endswith('.part') for n in os.listdir(stopped))
+        if seen or p.poll() is not None:
+            break
+        time.sleep(0.05)
+    time.sleep(1)
+    running = p.poll() is None
+    if running:
+        p.send_signal(signal.CTRL_BREAK_EVENT)
+    p.wait(60)
+    time.sleep(0.5)
+    left = os.listdir(stopped)
+    report('stopping a build leaves no partial or temporary file', seen and running and not left, f'seen={seen} running={running} left={left}')
 
 
 def section_matrix():

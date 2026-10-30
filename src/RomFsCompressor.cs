@@ -189,6 +189,8 @@ internal static class RomFsCompressor
         private readonly List<CompressionEntry> _entries = [];
         private long _lz4Blocks;
         private long _storedBlocks;
+        private long _storedRunEnd = -1;
+        private long _storedRunSize;
 
         public long Position { get; private set; }
 
@@ -206,24 +208,22 @@ internal static class RomFsCompressor
         public void AddStored(long virtualOffset, byte[] buffer, int offset, int length)
         {
             // Consecutive stored blocks share one entry: raw entries are random accessible and have no size limit.
-            int last = _entries.Count - 1;
-            if (last >= 0 && _entries[last].Type == CompressionType.None
-                && _entries[last].PhysicalOffset + _entries[last].PhysicalSize == Position
-                && _entries[last].PhysicalSize + (long)length <= MaxStoredRun)
+            // As in retail NCAs, a raw entry's physical size is -1, because the firmware never reads it.
+            if (_storedRunEnd == Position && _storedRunSize + length <= MaxStoredRun)
             {
-                var entry = _entries[last];
-                entry.PhysicalSize += length;
-                _entries[last] = entry;
+                _storedRunSize += length;
             }
             else
             {
                 Align(PhysicalAlignment);
                 _entries.Add(new CompressionEntry
                 {
-                    VirtualOffset = virtualOffset, PhysicalOffset = Position, Type = CompressionType.None, PhysicalSize = length,
+                    VirtualOffset = virtualOffset, PhysicalOffset = Position, Type = CompressionType.None, PhysicalSize = -1,
                 });
+                _storedRunSize = length;
             }
             Write(buffer, offset, length);
+            _storedRunEnd = Position;
             _storedBlocks++;
         }
 

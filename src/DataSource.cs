@@ -70,7 +70,7 @@ internal sealed class FileSource(string path, long length) : DataSource
     }
 }
 
-/// <summary>A flushed temporary file that is read back through its own handle.</summary>
+/// <summary>A file that is already open, read through its own handle without moving any file position.</summary>
 internal sealed class HandleSource(SafeFileHandle handle, long length) : DataSource
 {
     public override long Length => length;
@@ -82,9 +82,21 @@ internal sealed class HandleSource(SafeFileHandle handle, long length) : DataSou
         {
             int n = RandomAccess.Read(handle, buffer.AsSpan(bufferOffset + done, count - done), offset + done);
             if (n <= 0)
-                throw new ToolException("Temporary compressed data ended early");
+                throw new ToolException("A file ended earlier than expected");
             done += n;
         }
+    }
+}
+
+internal sealed class SubSource(DataSource inner, long start, long length) : DataSource
+{
+    public override long Length => length;
+
+    public override void Read(long offset, byte[] buffer, int bufferOffset, int count)
+    {
+        if (offset < 0 || offset + count > length)
+            throw new ArgumentOutOfRangeException(nameof(offset));
+        inner.Read(start + offset, buffer, bufferOffset, count);
     }
 }
 

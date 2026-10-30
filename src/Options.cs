@@ -8,10 +8,13 @@ internal sealed class Options
     public const uint CompressionMinSystemVersion = 12u << 26;
 
     public string? KeysetPath;
+    public List<string> Inputs = [];
     public string NspDir = "hacbrewpack_nsp";
+    public bool NspDirSet;
     public string NcaDir = "hacbrewpack_nca";
     public string? TempDir;
     public string? OutputPath;
+    public string? OutDir;
     public string ExefsDir = "exefs";
     public string RomfsDir = "romfs";
     public string LogoDir = "logo";
@@ -27,7 +30,8 @@ internal sealed class Options
     public int KeyGeneration = 1;
     public byte[] KeyAreaKey = Enumerable.Repeat((byte)0x04, 16).ToArray();
     public uint SdkVersion = 0x000C1100;
-    public uint TitleVersion;
+    public bool SdkVersionSet;
+    public uint? TitleVersion;
     public uint? RequiredSystemVersion;
     public ulong TitleId;
     public string? TitleName;
@@ -62,10 +66,17 @@ internal sealed class Options
                 return args[++i];
             }
 
+            if (!arg.StartsWith('-'))
+            {
+                o.Inputs.Add(args[i]);
+                continue;
+            }
+
             switch (arg)
             {
                 case "-k" or "--keyset": o.KeysetPath = Value(); break;
-                case "--nspdir": o.NspDir = Value(); break;
+                case "--nspdir": o.NspDir = Value(); o.NspDirSet = true; break;
+                case "--outdir": o.OutDir = Value(); break;
                 case "--ncadir": o.NcaDir = Value(); break;
                 case "--tempdir": o.TempDir = Value(); break;
                 case "--backupdir": Value(); break; // accepted for compatibility: source files are never modified, so nothing needs a backup
@@ -84,7 +95,7 @@ internal sealed class Options
                 case "--nopatchnacplogo": o.NoPatchNacpLogo = true; break;
                 case "--keygeneration": o.KeyGeneration = ParseInt(Value(), 1, 32, arg); break;
                 case "--keyareakey": o.KeyAreaKey = NcaCrypto.ParseHex(Value(), 16, arg); break;
-                case "--sdkversion": o.SdkVersion = (uint)NcaCrypto.ParseHexU64(Value(), arg); break;
+                case "--sdkversion": o.SdkVersion = (uint)NcaCrypto.ParseHexU64(Value(), arg); o.SdkVersionSet = true; break;
                 case "--titleid": o.TitleId = NcaCrypto.ParseHexU64(Value(), arg); break;
                 case "--titlename": o.TitleName = Value(); break;
                 case "--titlepublisher": o.TitlePublisher = Value(); break;
@@ -131,11 +142,26 @@ internal sealed class Options
     }
 
     public const string Usage = """
-        Usage: hacbrewpacklz [options...]
+        Usage: hacbrewpacklz [options...]                                build an NSP from folders
+               hacbrewpacklz convert [options...] <nsp or folder>...     rebuild NSPs as compressed NSPs
+               hacbrewpacklz extract [options...] <nsp or folder>...     extract NSPs to folders
                hacbrewpacklz verify -k <keyset> <file.nsp> [--romfsdir <dir>] [--exefsdir <dir>]
 
         Builds an installable NSP like hacBrewPack, with the RomFS section of the Program NCA stored LZ4 compressed
-        through the NCA compression layer. Files in the input directories are never modified.
+        through the NCA compression layer. Input files and folders are never modified.
+
+        Dropping NSP files or folders onto the program asks whether to compress or extract them. Put prod.keys beside
+        the program, or use -k.
+
+        Converting and extracting:
+        Folders are searched for .nsp files, including subfolders. An update given with its base game is applied to it,
+        so the result is one title: the newest update wins and a repacked title holds no ticket. DLC stays separate. An
+        update without its base game can't be processed. Output goes beside the input unless you choose otherwise.
+
+        --nspdir                 convert: set output nsp directory
+        -o, --output             convert: set output nsp filepath, for a single title
+        --outdir                 extract: set output directory
+        --verify                 convert: check each finished NSP
 
         Options:
         -k, --keyset             Set keyset filepath, default looks for keys.dat, keys.txt, keys.ini and prod.keys
@@ -171,9 +197,11 @@ internal sealed class Options
         --titleid                Use specified titleid for creating ncas and patch titleid in npdm and nacp
         --titlename              Change title name in nacp for all languages, max size is 512 bytes
         --titlepublisher         Change title publisher in nacp for all languages, max size is 256 bytes
-        --titleversion           Set title version in the content meta in hex, default 0
+        --titleversion           Set title version in the content meta in hex,
+                                 default 0, or the source's version when converting
         --requiredsystemversion  Set required system version in the content meta in hex,
-                                 default 30000000 (12.0.0) when compressing, otherwise 0
+                                 default 30000000 (12.0.0) when compressing, otherwise 0,
+                                 or the source's if higher when converting
         --nopatchnacplogo        Skip changing logo handling to auto in NACP
         """;
 }

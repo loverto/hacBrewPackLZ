@@ -31,11 +31,14 @@ internal static class BucketTree
     public const uint Magic = 0x52544B42; // "BKTR"
     public const uint Version = 1;
 
-    public static int EntrySetCount(int entries) => DivideUp(entries, EntriesPerSet);
+    public delegate void EntryVisitor(int index, ReadOnlySpan<byte> entry);
 
-    public static int L2NodeCount(int entries)
+    public static int EntrySetCount(int entries, int entrySize = EntrySize) =>
+        DivideUp(entries, (NodeSize - NodeHeaderSize) / entrySize);
+
+    public static int L2NodeCount(int entries, int entrySize = EntrySize)
     {
-        int sets = EntrySetCount(entries);
+        int sets = EntrySetCount(entries, entrySize);
         if (sets <= OffsetsPerNode)
             return 0;
         int estimate = DivideUp(sets, OffsetsPerNode);
@@ -44,9 +47,54 @@ internal static class BucketTree
         return DivideUp(sets - (OffsetsPerNode - (estimate - 1)), OffsetsPerNode);
     }
 
-    public static long NodeStorageSize(int entries) => (1 + L2NodeCount(entries)) * (long)NodeSize;
+    public static long NodeStorageSize(int entries, int entrySize = EntrySize) =>
+        (1 + L2NodeCount(entries, entrySize)) * (long)NodeSize;
 
-    public static long EntryStorageSize(int entries) => EntrySetCount(entries) * (long)NodeSize;
+    public static long EntryStorageSize(int entries, int entrySize = EntrySize) =>
+        EntrySetCount(entries, entrySize) * (long)NodeSize;
+
+    /// <summary>Checks the 0x10 byte header stored in an NCA FS header and returns its entry count.</summary>
+    public static int ReadHeader(ReadOnlySpan<byte> header, string what)
+    {
+        if (BinaryPrimitives.ReadUInt32LittleEndian(header) != Magic || BinaryPrimitives.ReadUInt32LittleEndian(header[4..]) > Version)
+            throw new ToolException($"{what} has an invalid BKTR table header");
+        int entries = BinaryPrimitives.ReadInt32LittleEndian(header[8..]);
+        if (entries <= 0)
+            throw new ToolException($"{what} has an empty BKTR table");
+        return entries;
+    }
+
+    /// <summary>
+    /// Visits every entry of a table of any entry size, in order, and returns the table's end offset. Retail tables can
+    /// be padded larger than they need to be, so only the node and entry storage sizes are trusted.
+    /// </summary>
+    public static long EnumerateEntries(byte[] table, int entrySize, int entryCount, string what, EntryVisitor visit)
+    {
+        long entryStorage = NodeStorageSize(entryCount, entrySize);
+        int sets = EntrySetCount(entryCount, entrySize);
+        if (entryStorage + sets * (long)NodeSize > table.Length)
+            throw new ToolException($"{what} has a BKTR table smaller than its entry count needs");
+
+        int perSet = (NodeSize - NodeHeaderSize) / entrySize;
+        int seen = 0;
+        long end = 0;
+        for (int set = 0; set < sets; set++)
+        {
+            var node = table.AsSpan((int)(entryStorage + set * (long)NodeSize), NodeSize);
+            int index = BinaryPrimitives.ReadInt32LittleEndian(node);
+            int count = BinaryPrimitives.ReadInt32LittleEndian(node[4..]);
+            long setEnd = BinaryPrimitives.ReadInt64LittleEndian(node[8..]);
+            if (index != set || count <= 0 || count > perSet || seen + count > entryCount || setEnd < end)
+                throw new ToolException($"{what} has a damaged BKTR entry set");
+            for (int i = 0; i < count; i++)
+                visit(seen + i, node.Slice(NodeHeaderSize + i * entrySize, entrySize));
+            seen += count;
+            end = setEnd;
+        }
+        if (seen != entryCount)
+            throw new ToolException($"{what} has {seen} BKTR entries, its header says {entryCount}");
+        return end;
+    }
 
     /// <summary>Returns node storage followed by entry storage.</summary>
     public static byte[] Build(List<CompressionEntry> entries, long virtualSize)

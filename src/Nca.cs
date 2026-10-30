@@ -10,6 +10,8 @@ internal enum NcaContentType : byte
     Meta = 1,
     Control = 2,
     Manual = 3,
+    Data = 4,
+    PublicData = 5,
 }
 
 internal sealed class NcaSection
@@ -17,6 +19,7 @@ internal sealed class NcaSection
     public required byte[] FsHeader { get; init; }
     public required DataSource Data { get; init; }
     public required bool Encrypted { get; init; }
+    public ulong UpperIv { get; init; }
 }
 
 internal sealed record NcaInfo(byte[] Hash, long Size)
@@ -196,7 +199,8 @@ internal sealed class NcaWriter(byte[] headerKey, byte[] keyAreaEncryptionKey, b
     private const int HeaderRegionSize = 0xC00;
 
     /// <summary>Encrypts and streams one NCA to <paramref name="output"/> and returns its SHA-256 and size.</summary>
-    public NcaInfo Write(Stream output, NcaContentType contentType, ulong titleId, NcaSection?[] sections, RSA? signer, ProgressReporter? progress)
+    public NcaInfo Write(Stream output, NcaContentType contentType, ulong titleId, NcaSection?[] sections, RSA? signer, ProgressReporter? progress,
+        int contentIndex = 0, uint? sdkOverride = null)
     {
         var header = new byte[HeaderRegionSize];
         var h = header.AsSpan();
@@ -207,7 +211,8 @@ internal sealed class NcaWriter(byte[] headerKey, byte[] keyAreaEncryptionKey, b
         if (keyGeneration >= 3)
             h[0x220] = (byte)keyGeneration;
         BinaryPrimitives.WriteUInt64LittleEndian(h[0x210..], titleId);
-        BinaryPrimitives.WriteUInt32LittleEndian(h[0x21C..], sdkVersion);
+        BinaryPrimitives.WriteInt32LittleEndian(h[0x218..], contentIndex);
+        BinaryPrimitives.WriteUInt32LittleEndian(h[0x21C..], sdkOverride ?? sdkVersion);
 
         long position = HeaderRegionSize;
         var sizes = new long[sections.Length];
@@ -249,7 +254,7 @@ internal sealed class NcaWriter(byte[] headerKey, byte[] keyAreaEncryptionKey, b
         {
             if (sections[i] is not { } section)
                 continue;
-            using var ctr = section.Encrypted ? new AesCtrTransform(sectionKey, 0) : null;
+            using var ctr = section.Encrypted ? new AesCtrTransform(sectionKey, section.UpperIv) : null;
             for (long done = 0; done < sizes[i];)
             {
                 int n = (int)Math.Min(ChunkSize, sizes[i] - done);

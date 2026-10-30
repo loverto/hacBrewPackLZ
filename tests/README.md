@@ -17,11 +17,12 @@ By default the tests expect `..\_tools\hacbrewpacklz\hacbrewpacklz.exe`, `..\_to
 ## Sections
 
 ```
-python tests\matrix.py diff options edges matrix l2
+python tests\matrix.py batch diff options edges matrix l2
 ```
 
 | Section | What it proves |
 |---|---|
+| `batch` | Converting, merging and extracting. `make_patch_test.py` generates a base game, update and DLC in the retail layout (ticket, AES-CTR-Ex regions, indirect table), with plain and compressed variants, and no game files are needed. Merged files must match both the new source files and LibHac's own patching. Also covers updates on the wrong base, updates alone, folders, and stopping a build part way |
 | `diff` | With `--nocompress`, every NCA is byte-identical to hacBrewPack's across its options. Input files stay untouched. The patched NPDM and NACP match hacBrewPack's, and NCA signature 2 verifies against the patched ACID key |
 | `options` | Crypto, key generation and title options work with compression on, and bad input is rejected cleanly |
 | `edges` | Empty RomFS, tiny files, all zeros, raw runs over the 64 MiB cap, Unicode names, 6000 files |

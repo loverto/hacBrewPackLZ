@@ -62,7 +62,7 @@ internal sealed class Verifier
         return Path.Combine(options.NspDir, $"{titleId:x16}.nsp");
     }
 
-    private static int Check(string path, Keyset keyset, string? romfs, string? exefs)
+    public static int Check(string path, Keyset keyset, string? romfs, string? exefs)
     {
         if (!File.Exists(path))
             throw new ToolException($"'{path}' not found");
@@ -160,6 +160,12 @@ internal sealed class Verifier
         if (BinaryPrimitives.ReadUInt32LittleEndian(h[0x21C..]) < 0x000B0000)
             Fail("SDK version is below the 000B0000 minimum the firmware accepts");
 
+        if (h.Slice(0x230, 0x10).IndexOfAnyExcept((byte)0) >= 0)
+        {
+            Pass("uses a title key from a ticket, so its sections weren't checked");
+            return;
+        }
+
         int generation = Math.Max(h[0x206], h[0x220]);
         int index = generation > 0 ? generation - 1 : 0;
         var kaek = _keyset.TryKeyAreaKeyApplication(index);
@@ -202,6 +208,9 @@ internal sealed class Verifier
                     break;
                 case 3:
                     VerifyRomFsSection(i, fsHeader, section, contentType);
+                    break;
+                case 5 or 6:
+                    Pass($"section {i}: uses a SHA-3 hash tree, which wasn't checked");
                     break;
                 default:
                     Fail($"section {i}: unexpected hash type {fsHeader[3]}");
@@ -292,37 +301,35 @@ internal sealed class Verifier
             return;
         }
 
-        const int Levels = 6;
-        const int Block = IvfcBuilder.BlockSize;
-        var offsets = new long[Levels];
-        var sizes = new long[Levels];
-        for (int l = 0; l < Levels; l++)
+        int levels = BinaryPrimitives.ReadInt32LittleEndian(f[0x14..]) - 1;
+        if (levels < 1 || levels > 6)
+        {
+            Fail($"section {index}: unexpected IVFC layer count");
+            return;
+        }
+        var offsets = new long[levels];
+        var sizes = new long[levels];
+        var blockSizes = new int[levels];
+        for (int l = 0; l < levels; l++)
         {
             offsets[l] = BinaryPrimitives.ReadInt64LittleEndian(f[(0x18 + l * 0x18)..]);
             sizes[l] = BinaryPrimitives.ReadInt64LittleEndian(f[(0x20 + l * 0x18)..]);
-            if (BinaryPrimitives.ReadInt32LittleEndian(f[(0x28 + l * 0x18)..]) != IvfcBuilder.BlockOrder)
-                Fail($"section {index}: unexpected IVFC block order at level {l}");
+            blockSizes[l] = 1 << BinaryPrimitives.ReadInt32LittleEndian(f[(0x28 + l * 0x18)..]);
         }
 
-        var master = section.ReadBytes(offsets[0], (int)sizes[0]);
-        if (!SHA256.HashData(master).AsSpan().SequenceEqual(f.Slice(0xC8, 0x20)))
+        // The header's master hash covers level 0, each level's hashes cover the next, and the last level is the data.
+        var parent = f.Slice(0xC8, 0x20).ToArray();
+        for (int l = 0; l < levels; l++)
         {
-            Fail($"section {index}: IVFC master hash mismatch");
-            return;
-        }
-
-        var parent = master;
-        for (int l = 1; l < Levels; l++)
-        {
-            bool last = l == Levels - 1;
-            byte[]? child = last ? null : section.ReadBytes(offsets[l], (int)sizes[l]);
-            var buffer = new byte[Block];
-            long blocks = (sizes[l] + Block - 1) / Block;
+            int block = blockSizes[l];
+            byte[]? child = l == levels - 1 ? null : section.ReadBytes(offsets[l], (int)sizes[l]);
+            var buffer = new byte[block];
+            long blocks = (sizes[l] + block - 1) / block;
             for (long b = 0; b < blocks; b++)
             {
-                int n = (int)Math.Min(Block, sizes[l] - b * Block);
-                section.Read(offsets[l] + b * Block, buffer, 0, n);
-                Array.Clear(buffer, n, Block - n);
+                int n = (int)Math.Min(block, sizes[l] - b * block);
+                section.Read(offsets[l] + b * block, buffer, 0, n);
+                Array.Clear(buffer, n, block - n);
                 if ((b + 1) * 0x20 > parent.Length ||
                     !SHA256.HashData(buffer).AsSpan().SequenceEqual(parent.AsSpan((int)(b * 0x20), 0x20)))
                 {
@@ -335,7 +342,7 @@ internal sealed class Verifier
         }
         Pass($"section {index}: IVFC hash tree valid");
 
-        var data = new SubStream(section, offsets[Levels - 1], sizes[Levels - 1]);
+        var data = new SubStream(section, offsets[levels - 1], sizes[levels - 1]);
         IVirtualReader reader;
         long tableOffset = BinaryPrimitives.ReadInt64LittleEndian(f[0x178..]);
         long tableSize = BinaryPrimitives.ReadInt64LittleEndian(f[0x180..]);
@@ -382,12 +389,13 @@ internal sealed class Verifier
         {
             long virtualSize = end - entry.VirtualOffset;
             bool isLz4 = entry.Type == CompressionType.Lz4;
+            long physicalSize = isLz4 ? entry.PhysicalSize : virtualSize;
             if (entry.PhysicalOffset < 0 || entry.PhysicalOffset < previousPhysicalEnd)
             {
                 Fail($"section {index}: entry at 0x{entry.VirtualOffset:x} overlaps the previous one");
                 return null;
             }
-            if (entry.PhysicalOffset + entry.PhysicalSize > tableOffset)
+            if (entry.PhysicalOffset + physicalSize > tableOffset)
             {
                 Fail($"section {index}: entry at 0x{entry.VirtualOffset:x} runs past the data area");
                 return null;
@@ -415,7 +423,8 @@ internal sealed class Verifier
             }
             else if (entry.Type == CompressionType.None)
             {
-                if (entry.PhysicalSize != virtualSize)
+                // The firmware never reads a raw entry's physical size: retail NCAs have -1 there.
+                if (entry.PhysicalSize != -1 && entry.PhysicalSize != virtualSize)
                 {
                     Fail($"section {index}: raw entry at 0x{entry.VirtualOffset:x} has mismatched sizes");
                     return null;
@@ -427,8 +436,8 @@ internal sealed class Verifier
                 Fail($"section {index}: entry at 0x{entry.VirtualOffset:x} has unexpected type {(int)entry.Type}");
                 return null;
             }
-            physicalTotal += entry.PhysicalSize;
-            previousPhysicalEnd = entry.PhysicalOffset + entry.PhysicalSize;
+            physicalTotal += physicalSize;
+            previousPhysicalEnd = entry.PhysicalOffset + physicalSize;
             entries.Add((entry, end));
         }
 
@@ -471,7 +480,7 @@ internal sealed class Verifier
         var fileTable = ReadTable(reader, Field(7), Field(8));
         long partition = Field(9);
         long imageEnd = Field(7) + Field(8);
-        if (imageEnd != reader.Length)
+        if (imageEnd > reader.Length)
             Fail($"section {index}: RomFS ends at 0x{imageEnd:x}, the storage is 0x{reader.Length:x}");
 
         var found = new Dictionary<string, (long offset, long size)>(StringComparer.Ordinal);
