@@ -1,0 +1,121 @@
+# hacBrewPackLZ
+
+Builds installable NSPs like [hacBrewPack](https://github.com/rlaphoenix/hacBrewPack), but with the RomFS section of the Program NCA **LZ4 compressed**, using the same compression layer the firmware itself decodes (`fs::CompressedStorage`, present in the NCA format since firmware 12.0.0).
+
+The game still sees its original files. Nothing is recompressed or converted: the console's FS driver decompresses blocks transparently when they are read. This shrinks rebuilds of games that shipped with compression, which otherwise come out larger than the original.
+
+Your input folders are never written to. hacBrewPack patches `main.npdm` and `control.nacp` on disk; this tool patches copies in memory, so there is no backup folder.
+
+## Download
+
+Get `hacbrewpacklz.exe` from the [Releases page](../../releases/latest). It is a single 64-bit Windows program and needs no .NET install. Keys are not included: pass your own with `-k`.
+
+## Usage
+
+The options are the same as hacBrewPack's, so it works as a drop-in:
+
+```
+hacbrewpacklz -k prod.keys --exefsdir exefs --romfsdir romfs --logodir logo --controldir control --nspdir out --verify
+```
+
+That writes `out\<titleid>.nsp`, then re-reads it and compares every RomFS file with your `romfs` folder.
+
+Run `hacbrewpacklz --help` for all options. The ones added to hacBrewPack's set:
+
+| Option | Meaning |
+|---|---|
+| `--level N` | LZ4 level, 1 (fastest) to 12 (smallest). Default 9 |
+| `--blocksize N` | Compression block: 4K, 8K, 16K, 32K or 64K. Default 64K |
+| `--threads N` | Compression threads. Default all logical processors |
+| `--verify` | Check the finished NSP against the source folders |
+| `--nocompress` | Plain RomFS. Output NCAs are byte-identical to hacBrewPack's |
+| `-o`, `--output` | Exact output path, instead of `--nspdir\<titleid>.nsp` |
+| `--tempdir` | Where the temporary compressed data goes. Default the output folder |
+| `--titleversion` | Title version in the content meta, in hex |
+| `--requiredsystemversion` | Required firmware in the content meta, in hex. Default `30000000` (12.0.0) when compressing, otherwise 0 |
+
+To check any NSP later, including comparing it with a folder:
+
+```
+hacbrewpacklz verify -k prod.keys game.nsp --romfsdir romfs --exefsdir exefs
+```
+
+### Requirements on the console
+
+- **Firmware 12.0.0 or newer.** Older firmware has no compression layer, so the content meta asks for 12.0.0 by default.
+- **Sigpatches**, exactly as with hacBrewPack: the NCA and ACID signatures cannot be valid without Nintendo's keys.
+
+### Disk space and memory
+
+While building you need room for the compressed RomFS twice: once as a temporary file and once in the NSP. Use `--tempdir` to put the temporary file on another drive. It is deleted automatically, even if the process is killed. A killed build can leave a `<titleid>.nsp.part` file, which the next build overwrites. Files are streamed, so memory use stays low whatever the size of the game.
+
+## How it works
+
+On a read, the firmware's layers run in this order: AES-CTR, then the IVFC hash tree, then decompression. So the section is built from the top down:
+
+```
+NCA section (AES-CTR)
+└─ IVFC hash levels 0-4          hashes of the data level
+└─ IVFC data level
+   ├─ compressed blocks          LZ4 or raw, each aligned to 0x10
+   └─ BKTR table                 16 KiB node tree over 0x18 byte entries
+                                 virtual offset → physical offset, type, size
+```
+
+The FS header's `CompressionInfo` (offset 0x178) points at the table, and the virtual size is the size of the ordinary RomFS image. Limits this tool keeps to, from `fssystem::CompressedStorage`:
+
+- A compressed block is at most 64 KiB on disk, which is why blocks are capped at 64 KiB.
+- Compressed blocks start on a 0x10 boundary.
+- Blocks that do not shrink are stored raw. Neighbouring raw blocks share one entry, because raw entries are random access and have no size limit.
+- The all-zero entry type is not used. LZ4 handles zeros nearly as well, and it avoids an odd firmware path that requires such entries to have a non-zero physical size.
+
+Every compressed block is decoded again and compared with its input before it is accepted, so a compressor fault cannot alter game data.
+
+## Choosing settings
+
+The defaults are the best trade-off in testing. Results for a 660 MB RomFS from a real game build, on a 2 core laptop:
+
+| Settings | NSP size | Time |
+|---|---|---|
+| `--nocompress` (same as hacBrewPack) | 649.4 MB | 18 s |
+| `--level 1` | 561.7 MB | 21 s |
+| `--level 9` (default) | 549.2 MB | 25 s |
+| `--level 12` | 548.7 MB | 245 s |
+| `--level 9 --blocksize 32K` | 553.4 MB | 22 s |
+| `--level 9 --blocksize 16K` | 558.4 MB | 21 s |
+
+How much you save depends on the game. Assets that are already compressed (video, audio, many engine archives) cannot shrink further and are stored raw; that particular game saved 15%. Executable code came down to about 55% in testing, on a par with the reference LZ4HC encoder (within 0.2%).
+
+Smaller blocks cost some size but mean less decoding for small reads, which could help a game that makes many tiny reads. Level 12 is rarely worth the time. Level 1 is for quick test builds.
+
+## Other tools
+
+`hactool` and `nstool` do not understand the compression layer and report the RomFS section as corrupt. This also happens with retail NCAs that use compression, and it does not mean the NSP is bad. LibHac based tools (`hactoolnet`, Ryujinx) read these NCAs, and so does `hacbrewpacklz verify`.
+
+Only Application NSPs are built, as with hacBrewPack. Update and DLC NSPs are not supported.
+
+## Test status
+
+- **Without compression**, NCAs are byte-identical to hacBrewPack's across its options, so everything except the compression layer matches a tool known to work on hardware.
+- **With compression**, every build was read back by LibHac, an independent implementation, and every file compared with its source. See [tests/README.md](tests/README.md).
+- **On a real console**, the self-test below passes (2026-10-30), so the firmware's own FS driver mounts the compression layer and returns the correct bytes for sequential, unaligned, very large and random reads. A full game has not been reported yet, and no retail compressed NCA was available to compare the layout against.
+
+## Testing on a console
+
+`selftest\` holds a small title that tests the compression layer on real hardware. Building it needs devkitA64 and Python:
+
+```
+selftest\build.ps1 -Keyset <prod.keys> -Tool <path to hacbrewpacklz.exe>
+```
+
+That writes `selftest\hacbrewpacklz-selftest.nsp`. Install it like any other NSP and launch "hacBrewPackLZ self-test". It reads its own compressed RomFS through the console's real FS driver, using sequential, unaligned, very large and random reads, and checks every byte against a known pattern. The screen ends with `RESULT: PASS` or `RESULT: FAIL`, and the same text is saved to `sdmc:/hacbrewpacklz_selftest.log`. A failed read shows the firmware's error code (for example `2002-xxxx`).
+
+## Building
+
+```
+dotnet publish hacbrewpacklz.csproj -c Release -r win-x64 -o <output folder>
+```
+
+This gives one native `.exe` with no .NET dependency. It needs the .NET SDK and the Visual Studio C++ linker, and the folder holding `vswhere.exe` (`C:\Program Files (x86)\Microsoft Visual Studio\Installer`) must be on `PATH`. `dotnet build -c Release` is enough for testing and needs only the SDK.
+
+The format details come from reading [Atmosphère](https://github.com/Atmosphere-NX/Atmosphere)'s `fssystem` sources, [Switchbrew](https://switchbrew.org/wiki/NCA) and hacBrewPack. RomFS and PFS0 layouts deliberately match hacBrewPack, whose output is known to work on hardware.

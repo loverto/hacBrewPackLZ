@@ -1,0 +1,17 @@
+# Build output
+bin/
+obj/
+selftest/build/
+tests/out/
+tests/libhac/
+__pycache__/
+
+# Never commit keys, or console and game content
+*.keys
+keys.dat
+keys.txt
+keys.ini
+*.nsp
+*.nsz
+*.xci
+*.nca

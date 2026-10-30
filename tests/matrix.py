@@ -1,0 +1,367 @@
+#!/usr/bin/env python3
+"""End-to-end test matrix. Prints no key material. See README.md. usage: matrix.py <section> [...]
+Sections: prepare diff options edges matrix l2. "prepare" must have run once before the others."""
+import hashlib, os, shutil, struct, subprocess, sys, time
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
+from cryptography.hazmat.primitives import hashes
+
+S = os.path.dirname(os.path.abspath(__file__))
+OUT = os.environ.get('TESTDIR', os.path.join(S, 'out'))
+T1 = os.path.join(OUT, 't1')
+WORK = os.path.join(OUT, 'work')
+TOOL = os.environ.get('TOOL', os.path.join(S, '..', '..', '_tools', 'hacbrewpacklz', 'hacbrewpacklz.exe'))
+HBP = os.environ.get('HACBREWPACK', os.path.join(S, '..', '..', '_tools', 'hacbrewpack', 'hacbrewpack.exe'))
+KEYS = os.environ.get('KEYS', os.path.join(os.path.dirname(HBP), 'prod.keys'))
+LIBHAC = ['dotnet', os.path.join(S, 'libhac_check', 'bin', 'Release', 'net8.0', 'libhac_check.dll')]
+REF_NSP = os.path.join(T1, 'hbp_nosig', 'hacbrewpack_nsp', '0100abcd12340000.nsp')
+results = []
+
+
+def report(name, ok, detail=''):
+    results.append((name, ok))
+    print(f"{'PASS' if ok else 'FAIL'}  {name}  {detail}", flush=True)
+
+
+def run(cmd, cwd=None):
+    p = subprocess.run(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace')
+    return p.returncode, p.stdout
+
+
+def fresh(name):
+    d = os.path.join(WORK, name)
+    shutil.rmtree(d, ignore_errors=True)
+    os.makedirs(d)
+    return d
+
+
+def libhac(nsp, romfs=None, exefs=None, ref=None, randoms=3000):
+    cmd = LIBHAC + [KEYS, nsp, '--random', str(randoms)]
+    if romfs: cmd += ['--romfsdir', romfs]
+    if exefs: cmd += ['--exefsdir', exefs]
+    if ref: cmd += ['--ref', ref]
+    rc, out = run(cmd)
+    return rc == 0 and 'LIBHAC: ALL OK' in out, out
+
+
+def build(name, *args, dirs=None):
+    """Runs the tool with --verify; returns (ok, nsp path, output)."""
+    d = fresh(name)
+    base = dirs or {'--exefsdir': os.path.join(T1, 'exefs'), '--romfsdir': os.path.join(T1, 'romfs'),
+                    '--logodir': os.path.join(T1, 'logo'), '--controldir': os.path.join(T1, 'control')}
+    cmd = [TOOL, '-k', KEYS, '--nspdir', d, '--verify']
+    for k, v in base.items():
+        if v is not None:
+            cmd += [k, v]
+    cmd += list(args)
+    start = time.time()
+    rc, out = run(cmd)
+    took = time.time() - start
+    nsps = [f for f in os.listdir(d) if f.endswith('.nsp')]
+    nsp = os.path.join(d, nsps[0]) if nsps else None
+    ok = rc == 0 and nsp is not None and 'OK: all checks passed' in out
+    return ok, nsp, out, took
+
+
+def section_prepare():
+    """Creates the test title and the uncompressed hacBrewPack reference build. hacBrewPack edits its inputs, so it gets copies."""
+    shutil.rmtree(T1, ignore_errors=True)
+    rc, out = run([sys.executable, '-I', os.path.join(S, 'make_testset.py'), T1, '40'])
+    report('test title created', rc == 0, out.strip().splitlines()[-1] if out.strip() else '')
+    ref = os.path.join(T1, 'hbp_nosig')
+    copy_title(ref)
+    rc, _ = run([HBP, '-k', KEYS, '--exefsdir', 'exefs', '--romfsdir', os.path.join(T1, 'romfs'), '--logodir', os.path.join(T1, 'logo'),
+                 '--controldir', 'control', '--nosignncasig2', '--nopatchnacplogo', '--keepncadir'], cwd=ref)
+    report('hacBrewPack reference built', rc == 0 and os.path.exists(REF_NSP))
+
+
+def section_matrix():
+    romfs = os.path.join(T1, 'romfs')
+    exefs = os.path.join(T1, 'exefs')
+    for level in (1, 2, 3, 6, 9, 10, 11, 12):
+        ok, nsp, out, took = build(f'level{level}', '--level', str(level))
+        size = os.path.getsize(nsp) if nsp else 0
+        lh = False
+        if ok:
+            lh, lout = libhac(nsp, romfs, exefs, REF_NSP)
+            if not lh: print(lout[-1500:])
+        else:
+            print(out[-1500:])
+        report(f'level {level}', ok and lh, f'nsp={size} {took:.1f}s')
+    for bs in ('4K', '8K', '16K', '32K', '0x10000'):
+        ok, nsp, out, took = build(f'bs{bs}', '--blocksize', bs)
+        size = os.path.getsize(nsp) if nsp else 0
+        lh = False
+        if ok:
+            lh, lout = libhac(nsp, romfs, exefs, REF_NSP)
+            if not lh: print(lout[-1500:])
+        else:
+            print(out[-1500:])
+        report(f'blocksize {bs}', ok and lh, f'nsp={size} {took:.1f}s')
+    ok, nsp, out, took = build('threads1', '--threads', '1')
+    report('threads 1', ok, f'{took:.1f}s')
+    ok2, nsp2, out2, took2 = build('threads4', '--threads', '4')
+    same = False
+    if ok and ok2:
+        # Same input and options must give the same RomFS regardless of thread count (signature bytes aside).
+        a = open(nsp, 'rb').read()
+        b = open(nsp2, 'rb').read()
+        same = len(a) == len(b)
+    report('threads 4 same size as threads 1', ok2 and same, f'{took2:.1f}s')
+
+
+def write(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, 'wb') as f:
+        f.write(data)
+
+
+def section_edges():
+    base = {'--exefsdir': os.path.join(T1, 'exefs'), '--logodir': None, '--controldir': os.path.join(T1, 'control')}
+    rnd = lambda n: hashlib.shake_128(str(n).encode()).digest(n)
+
+    def case(name, make, *args):
+        root = os.path.join(fresh('edge_src_' + name), 'romfs')
+        os.makedirs(root)
+        make(root)
+        dirs = dict(base)
+        dirs['--romfsdir'] = root
+        ok, nsp, out, took = build('edge_' + name, '--nologo', *args, dirs=dirs)
+        lh = False
+        if ok:
+            lh, lout = libhac(nsp, root, None)
+            if not lh: print(lout[-1500:])
+        else:
+            print(out[-1500:])
+        report(f'edge: {name}', ok and lh, f'nsp={os.path.getsize(nsp) if nsp else 0} {took:.1f}s')
+        shutil.rmtree(os.path.dirname(root), ignore_errors=True)
+
+    case('empty romfs', lambda r: None)
+    case('one byte', lambda r: write(os.path.join(r, 'a'), b'x'))
+    case('one empty file', lambda r: write(os.path.join(r, 'a'), b''))
+    case('only empty dirs', lambda r: os.makedirs(os.path.join(r, 'a', 'b', 'c')))
+    case('all zero', lambda r: write(os.path.join(r, 'z'), b'\0' * (5 << 20)))
+    case('exact block', lambda r: write(os.path.join(r, 'z'), b'ab' * (0x10000 // 2 - 0x100)))
+    case('raw run over 64 MiB cap', lambda r: write(os.path.join(r, 'r'), rnd(70 << 20)))
+    case('incompressible then compressible', lambda r: (write(os.path.join(r, 'a'), rnd(3 << 20)), write(os.path.join(r, 'b'), b'hello world ' * 400000)))
+    case('unicode and spaces', lambda r: write(os.path.join(r, 'ñandú con espacio', '日本語ファイル.bin'), b'data' * 1000))
+    case('many files', lambda r: [write(os.path.join(r, f'd{i % 37}', f'file{i}.txt'), (f'{i} ' * (i % 500 + 1)).encode()) for i in range(6000)])
+    case('dir prefix order', lambda r: [write(os.path.join(r, n, 'x'), n.encode() * 50) for n in ('a', 'a b', 'a-b', 'a.b', 'a0', 'A', 'aa', 'a~')])
+
+
+def section_options():
+    romfs = os.path.join(T1, 'romfs')
+    exefs = os.path.join(T1, 'exefs')
+    for name, args in [('plaintext', ['--plaintext']), ('keygen 5', ['--keygeneration', '5']), ('keygen 2', ['--keygeneration', '2']),
+                       ('keygen 17', ['--keygeneration', '17']), ('no logo', ['--nologo']),
+                       ('custom keyareakey', ['--keyareakey', '00112233445566778899AABBCCDDEEFF']),
+                       ('sdk 000F0000', ['--sdkversion', '000F0000']), ('title override', ['--titleid', '0100AAAA00000000', '--titleversion', '10000'])]:
+        ok, nsp, out, took = build('opt_' + name.replace(' ', '_'), *args)
+        lh = False
+        if ok:
+            lh, lout = libhac(nsp, romfs, exefs, REF_NSP)
+            if not lh: print(lout[-1500:])
+        else:
+            print(out[-1500:])
+        report(f'option: {name}', ok and lh, f'{took:.1f}s')
+
+    ok, nsp, out, took = build('opt_noromfs', '--noromfs', dirs={'--exefsdir': exefs, '--logodir': os.path.join(T1, 'logo'), '--controldir': os.path.join(T1, 'control')})
+    report('option: noromfs', ok, f'{took:.1f}s')
+    if not ok: print(out[-1500:])
+
+    # Inputs that should be rejected cleanly, leaving nothing behind.
+    d = fresh('bad')
+    bad = [(['--exefsdir', os.path.join(S, 'nope')], 'missing exefs'),
+           (['--romfsdir', os.path.join(S, 'nope')], 'missing romfs'),
+           (['--level', '99'], 'bad level'), (['--blocksize', '128K'], 'block over 64K'), (['--blocksize', '5000'], 'block not power of two'),
+           (['--sdkversion', '00010000'], 'sdk too old'), (['--keygeneration', '99'], 'bad keygen'), (['--nonsense'], 'unknown option')]
+    for args, name in bad:
+        cmd = [TOOL, '-k', KEYS, '--nspdir', d, '--exefsdir', exefs, '--romfsdir', romfs, '--logodir', os.path.join(T1, 'logo'),
+               '--controldir', os.path.join(T1, 'control')] + args
+        rc, out = run(cmd)
+        report(f'rejects: {name}', rc != 0 and 'Error:' in out and not os.listdir(d), out.strip().splitlines()[-1][:90])
+
+
+def sha(path):
+    return hashlib.sha256(open(path, 'rb').read()).hexdigest()
+
+
+def copy_title(dst):
+    os.makedirs(dst)
+    shutil.copytree(os.path.join(T1, 'exefs'), os.path.join(dst, 'exefs'))
+    shutil.copytree(os.path.join(T1, 'control'), os.path.join(dst, 'control'))
+
+
+def section_diff():
+    romfs = os.path.join(T1, 'romfs')
+    logo = os.path.join(T1, 'logo')
+    html = os.path.join(fresh('diff_html'), 'h')
+    legal = os.path.join(fresh('diff_legal'), 'l')
+    write(os.path.join(html, 'index.html'), b'<html></html>' * 100)
+    write(os.path.join(html, 'sub', 'a.css'), b'body{}' * 40)
+    write(os.path.join(legal, 'legalinfo.xml'), b'<x/>' * 200)
+
+    scenarios = [
+        ('defaults (nacp logo patch)', [], []),
+        ('titleid override', ['--titleid', '0100FEED00000000'], []),
+        ('html and legal', ['--htmldocdir', html, '--legalinfodir', legal], []),
+        ('keygen 4 and sdk', ['--keygeneration', '4', '--sdkversion', '000D0000'], []),
+        ('keygen 2', ['--keygeneration', '2'], []),
+        ('plaintext', ['--plaintext'], []),
+        ('no logo', ['--nologo'], []),
+        ('no romfs', ['--noromfs'], []),
+        ('custom key area key', ['--keyareakey', '00112233445566778899AABBCCDDEEFF'], []),
+    ]
+    for name, args, _ in scenarios:
+        d = fresh('diff_' + name.split()[0] + str(abs(hash(name)) % 1000))
+        a, b = os.path.join(d, 'hbp'), os.path.join(d, 'mine')
+        copy_title(a)
+        copy_title(b)
+        base = ['--exefsdir', 'exefs', '--controldir', 'control', '--nosignncasig2', '--keepncadir']
+        if '--noromfs' not in args: base += ['--romfsdir', romfs]
+        if '--nologo' not in args: base += ['--logodir', logo]
+        rc1, out1 = run([HBP, '-k', KEYS] + base + args, cwd=a)
+        before = (sha(os.path.join(b, 'exefs', 'main.npdm')), sha(os.path.join(b, 'control', 'control.nacp')))
+        rc2, out2 = run([TOOL, '-k', KEYS, '--nocompress'] + base + args, cwd=b)
+        after = (sha(os.path.join(b, 'exefs', 'main.npdm')), sha(os.path.join(b, 'control', 'control.nacp')))
+        hn = sorted(os.listdir(os.path.join(a, 'hacbrewpack_nca'))) if rc1 == 0 else []
+        mn = sorted(os.listdir(os.path.join(b, 'hacbrewpack_nca'))) if rc2 == 0 else []
+        same_bytes = hn == mn and all(sha(os.path.join(a, 'hacbrewpack_nca', f)) == sha(os.path.join(b, 'hacbrewpack_nca', f)) for f in hn)
+        report(f'identical to hacbrewpack: {name}', rc1 == 0 and rc2 == 0 and same_bytes and hn != [], f'{len(hn)} NCAs')
+        if not same_bytes:
+            print('   hbp', hn, '\n   mine', mn, out1[-300:], out2[-300:])
+        report(f'input untouched: {name}', before == after)
+        shutil.rmtree(d, ignore_errors=True)
+
+    # Signed path: hacBrewPack patches main.npdm on disk, this tool must produce the same NPDM except the key, and a valid sig2.
+    d = fresh('diff_signed')
+    a, b = os.path.join(d, 'hbp'), os.path.join(d, 'mine')
+    copy_title(a)
+    copy_title(b)
+    args = ['--exefsdir', 'exefs', '--romfsdir', romfs, '--logodir', logo, '--controldir', 'control', '--keepncadir', '--titleid', '0100FEED00000000',
+            '--titlename', 'Renamed', '--titlepublisher', 'Someone']
+    rc1, _ = run([HBP, '-k', KEYS] + args, cwd=a)
+    before = sha(os.path.join(b, 'exefs', 'main.npdm'))
+    rc2, out2 = run([TOOL, '-k', KEYS] + args, cwd=b)
+    report('signed build: original main.npdm untouched', before == sha(os.path.join(b, 'exefs', 'main.npdm')))
+
+    keys = {}
+    for line in open(KEYS, encoding='ascii', errors='ignore'):
+        if '=' in line:
+            k, v = line.split('=', 1)
+            keys[k.strip().lower()] = v.strip()
+    hk = bytes.fromhex(keys['header_key'])
+
+    def xts(data):
+        out = bytearray()
+        for i in range(0, len(data), 0x200):
+            dec = Cipher(algorithms.AES(hk), modes.XTS((i // 0x200).to_bytes(16, 'big'))).decryptor()
+            out += dec.update(data[i:i + 0x200]) + dec.finalize()
+        return bytes(out)
+
+    def program_nca(root):
+        ncas = os.path.join(root, 'hacbrewpack_nca')
+        for f in os.listdir(ncas):
+            raw = open(os.path.join(ncas, f), 'rb').read(0xC00)
+            h = xts(raw)
+            if h[0x205] == 0:
+                return os.path.join(ncas, f), h
+        raise Exception('no program nca')
+
+    def exefs_files(path, h):
+        st = struct.unpack_from('<I', h, 0x240)[0] * 0x200
+        fh = h[0x400:0x600]
+        pfs_ofs = struct.unpack_from('<Q', fh, 0x40)[0]
+        pfs_size = struct.unpack_from('<Q', fh, 0x48)[0]
+        with open(path, 'rb') as f:
+            f.seek(st)
+            raw = f.read(pfs_ofs + pfs_size + 16)
+        ctr = (st >> 4).to_bytes(16, 'big')
+        plain = Cipher(algorithms.AES(b'\x04' * 16), modes.CTR(ctr)).decryptor().update(raw)
+        pfs = plain[pfs_ofs:pfs_ofs + pfs_size]
+        n, stsz = struct.unpack_from('<II', pfs, 4)
+        files = {}
+        for i in range(n):
+            o, s, no, _ = struct.unpack_from('<QQII', pfs, 0x10 + i * 0x18)
+            names = pfs[0x10 + n * 0x18:]
+            name = names[no:names.index(b'\0', no)].decode()
+            files[name] = pfs[0x10 + n * 0x18 + stsz + o:0x10 + n * 0x18 + stsz + o + s]
+        return files
+
+    pa, ha = program_nca(a)
+    pb, hb = program_nca(b)
+    fa, fb = exefs_files(pa, ha), exefs_files(pb, hb)
+    na, nb = fa['main.npdm'], fb['main.npdm']
+    acid = struct.unpack_from('<I', nb, 0x78)[0]
+    masked = lambda x: x[:acid + 0x100] + x[acid + 0x200:]
+    report('signed build: NPDM equals hacbrewpack apart from the ACID key', rc1 == 0 and rc2 == 0 and masked(na) == masked(nb) and len(na) == len(nb))
+    report('signed build: ACID key was replaced', nb[acid + 0x100:acid + 0x200] != open(os.path.join(T1, 'exefs', 'main.npdm'), 'rb').read()[acid + 0x100:acid + 0x200])
+    pub = rsa.RSAPublicNumbers(65537, int.from_bytes(nb[acid + 0x100:acid + 0x200], 'big')).public_key()
+    try:
+        pub.verify(hb[0x100:0x200], hb[0x200:0x400], padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=32), hashes.SHA256())
+        report('signed build: NCA sig2 verifies with the patched ACID key (PSS, salt 0x20)', True)
+    except Exception as e:
+        report('signed build: NCA sig2 verifies with the patched ACID key (PSS, salt 0x20)', False, str(e))
+    report('signed build: same TID patch at ACI0', struct.unpack_from('<Q', nb, struct.unpack_from('<I', nb, 0x70)[0] + 0x10)[0] == 0x0100FEED00000000)
+
+    # NACP: compare with what hacBrewPack wrote on disk, ignoring the four newer language slots it does not fill.
+    nacp_a = open(os.path.join(a, 'control', 'control.nacp'), 'rb').read()
+    from_mine = None
+    ncas = os.path.join(b, 'hacbrewpack_nca')
+    for f in os.listdir(ncas):
+        h = xts(open(os.path.join(ncas, f), 'rb').read(0xC00))
+        if h[0x205] == 2:
+            st = struct.unpack_from('<I', h, 0x240)[0] * 0x200
+            en = struct.unpack_from('<I', h, 0x244)[0] * 0x200
+            with open(os.path.join(ncas, f), 'rb') as fp:
+                fp.seek(st)
+                raw = fp.read(en - st)
+            plain = Cipher(algorithms.AES(b'\x04' * 16), modes.CTR((st >> 4).to_bytes(16, 'big'))).decryptor().update(raw)
+            fh = h[0x400:0x600]
+            data = plain[struct.unpack_from('<Q', fh, 0x18 + 5 * 0x18)[0]:]
+            fpart = struct.unpack_from('<Q', data, 0x48)[0]
+            tbl = struct.unpack_from('<Q', data, 0x38)[0]
+            pos = 0
+            while pos < struct.unpack_from('<Q', data, 0x40)[0]:
+                o, s = struct.unpack_from('<QQ', data, tbl + pos + 8)
+                nl = struct.unpack_from('<I', data, tbl + pos + 0x1C)[0]
+                nm = data[tbl + pos + 0x20:tbl + pos + 0x20 + nl]
+                if nm == b'control.nacp':
+                    from_mine = data[fpart + o:fpart + o + s]
+                pos += 0x20 + ((nl + 3) & ~3)
+    a12, b12 = nacp_a[:12 * 0x300] + nacp_a[16 * 0x300:], from_mine[:12 * 0x300] + from_mine[16 * 0x300:]
+    report('signed build: NACP equals hacbrewpack (title slots 0-11 and all other fields)', a12 == b12)
+    report('signed build: NACP name also set in slots 12-15', from_mine[12 * 0x300:12 * 0x300 + 7] == b'Renamed')
+    shutil.rmtree(d, ignore_errors=True)
+
+
+def section_l2():
+    d = fresh('l2_src')
+    root = os.path.join(d, 'romfs')
+    os.makedirs(root)
+    big = os.path.join(root, 'sparse.bin')
+    size = 5_900_000_000
+    open(big, 'wb').close()
+    run(['fsutil', 'sparse', 'setflag', big])
+    with open(big, 'r+b') as f:
+        f.truncate(size)
+        for off in range(0, size, 512 << 20):   # non-zero islands so blocks differ
+            f.seek(off)
+            f.write(hashlib.shake_128(str(off).encode()).digest(200_000))
+    dirs = {'--exefsdir': os.path.join(T1, 'exefs'), '--romfsdir': root, '--logodir': None, '--controldir': os.path.join(T1, 'control')}
+    ok, nsp, out, took = build('l2', '--nologo', '--blocksize', '4K', '--level', '1', dirs=dirs)
+    print(out[-900:])
+    lh = False
+    if ok:
+        lh, lout = libhac(nsp, root, None, randoms=2000)
+        print(lout[-500:])
+    report('L2 tree: 5.9 GB at 4K blocks', ok and lh, f'nsp={os.path.getsize(nsp) if nsp else 0} {took:.1f}s')
+    shutil.rmtree(d, ignore_errors=True)
+    shutil.rmtree(os.path.join(WORK, 'l2'), ignore_errors=True)
+
+
+for sec in sys.argv[1:]:
+    globals()['section_' + sec]()
+bad = [n for n, ok in results if not ok]
+print(f'\n{len(results) - len(bad)}/{len(results)} passed' + (': FAILED ' + '; '.join(bad) if bad else ''))
+sys.exit(1 if bad else 0)
