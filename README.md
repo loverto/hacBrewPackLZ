@@ -8,7 +8,22 @@ Your input folders are never written to. hacBrewPack patches `main.npdm` and `co
 
 ## Download
 
-Get `hacbrewpacklz.exe` from the [Releases page](../../releases/latest). It is a single 64-bit Windows program and needs no .NET install. Keys are not included: pass your own with `-k`.
+Get a build from this repository's Releases page. Each one is a single file and needs no .NET install. Keys are not included: pass your own with `-k`.
+
+| File | For | Status |
+|---|---|---|
+| `hacbrewpacklz.exe` | Windows x64 | Passes the full test suite |
+| `hacbrewpacklz-linux-x64` | Linux x64, with OpenSSL installed | Output is byte-identical to the Windows build's |
+| `hacbrewpacklz-macos-arm64` | Mac with Apple silicon | Not yet run on a Mac |
+| `hacbrewpacklz-macos-x64` | Mac with an Intel processor | Not yet run on a Mac |
+
+On Linux, run `chmod +x hacbrewpacklz-linux-x64` first.
+
+The Mac builds are unsigned, and macOS won't run an unsigned program on Apple silicon. Sign your copy once, in the folder that holds it, using the file name you downloaded:
+
+```
+xattr -d com.apple.quarantine hacbrewpacklz-macos-arm64; chmod +x hacbrewpacklz-macos-arm64; codesign -s - hacbrewpacklz-macos-arm64
+```
 
 ## Usage
 
@@ -99,6 +114,8 @@ Only Application NSPs are built, as with hacBrewPack. Update and DLC NSPs are no
 - **Without compression**, NCAs are byte-identical to hacBrewPack's across its options, so everything except the compression layer matches a tool known to work on hardware.
 - **With compression**, every build was read back by LibHac, an independent implementation, and every file compared with its source. See [tests/README.md](tests/README.md).
 - **On a real console**, the self-test below passes (2026-10-30), so the firmware's own FS driver mounts the compression layer and returns the correct bytes for sequential, unaligned, very large and random reads. A full game has not been reported yet, and no retail compressed NCA was available to compare the layout against.
+- **On Linux**, run under WSL1, the x64 build produced NCAs byte-identical to the Windows build's from the same input, and `verify` passed.
+- **On Mac**, the builds have never been run. They have only been confirmed to be valid programs for their processors.
 
 ## Testing on a console
 
@@ -117,6 +134,12 @@ dotnet publish hacbrewpacklz.csproj -c Release -r win-x64 -o <output folder>
 ```
 
 This gives one native `.exe` with no .NET dependency. It needs the .NET SDK and the Visual Studio C++ linker, and the folder holding `vswhere.exe` (`C:\Program Files (x86)\Microsoft Visual Studio\Installer`) must be on `PATH`. `dotnet build -c Release` is enough for testing and needs only the SDK.
+
+Native compilation can't target Linux or Mac from Windows, so those builds bundle the .NET runtime instead, which needs only the SDK. Use `-r linux-x64`, `-r osx-x64` or `-r osx-arm64`:
+
+```
+dotnet publish hacbrewpacklz.csproj -c Release -r linux-x64 -o <output folder> -p:PublishAot=false -p:SelfContained=true -p:PublishSingleFile=true -p:PublishTrimmed=true -p:EnableCompressionInSingleFile=true
+```
 
 The format details come from reading [Atmosphère](https://github.com/Atmosphere-NX/Atmosphere)'s `fssystem` sources, [Switchbrew](https://switchbrew.org/wiki/NCA) and hacBrewPack. RomFS and PFS0 layouts deliberately match hacBrewPack, whose output is known to work on hardware.
 
