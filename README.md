@@ -119,3 +119,7 @@ dotnet publish hacbrewpacklz.csproj -c Release -r win-x64 -o <output folder>
 This gives one native `.exe` with no .NET dependency. It needs the .NET SDK and the Visual Studio C++ linker, and the folder holding `vswhere.exe` (`C:\Program Files (x86)\Microsoft Visual Studio\Installer`) must be on `PATH`. `dotnet build -c Release` is enough for testing and needs only the SDK.
 
 The format details come from reading [Atmosphère](https://github.com/Atmosphere-NX/Atmosphere)'s `fssystem` sources, [Switchbrew](https://switchbrew.org/wiki/NCA) and hacBrewPack. RomFS and PFS0 layouts deliberately match hacBrewPack, whose output is known to work on hardware.
+
+## License
+
+GPL-2.0. See [LICENSE](LICENSE).
