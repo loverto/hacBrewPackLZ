@@ -106,12 +106,11 @@ internal sealed class MainWindow : AppWindow
             || (state.KeyProblem is null) != (_state.KeyProblem is null) || (state.Summary is null) != (_state.Summary is null)
             || (state.LastOutput is null) != (_state.LastOutput is null) || (state.Issues.Length == 0) != (_state.Issues.Length == 0);
 
-        // Finished work that was only reported in text is worth showing right away.
-        if (_lastActivity is SessionActivity.Verifying or SessionActivity.Building && !state.IsBusy && !_showDetails)
-            ToggleDetails();
-        if (state.Activity is SessionActivity.Verifying or SessionActivity.Building && !_showDetails)
-            ToggleDetails();
-        if (state.Activity == SessionActivity.Analyzing && state.Rows.Length == 0 && !_showDetails)
+        // Work that's only reported in text is worth showing as it starts and ends. In between, the button decides.
+        bool started = state.Activity != _lastActivity && (state.Activity is SessionActivity.Verifying or SessionActivity.Building
+            || (state.Activity == SessionActivity.Analyzing && state.Rows.Length == 0));
+        bool finished = _lastActivity is SessionActivity.Verifying or SessionActivity.Building && !state.IsBusy;
+        if ((started || finished) && !_showDetails)
             ToggleDetails();
         _lastActivity = state.Activity;
 
@@ -191,15 +190,16 @@ internal sealed class MainWindow : AppWindow
         PlaceRight(_showOutput, !busy && _state.LastOutput is not null);
         _statusRight = x;
 
-        // Details drawer, then the list takes what's left.
+        // Details drawer, which is only there while its button is, then the list takes what's left.
         int listBottom = barY - S(8);
-        _log.Visible = _showDetails;
-        if (_showDetails)
+        bool showLog = _showDetails && _details.Visible;
+        if (showLog)
         {
             int logHeight = Math.Clamp((listBottom - top) / 2, S(100), S(220));
             _log.Bounds = new Rect(pad, listBottom - logHeight, width - pad * 2, logHeight);
             listBottom -= logHeight + S(10);
         }
+        _log.Visible = showLog;
 
         _list.FooterHeight = _list.IsEmpty ? 0 : 56;
         _list.Bounds = new Rect(pad, top, width - pad * 2, listBottom - top);

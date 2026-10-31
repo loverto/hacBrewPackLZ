@@ -319,10 +319,22 @@ internal abstract unsafe class NativeWindow
 internal abstract class Widget
 {
     private Rect _bounds;
+    private bool _visible = true;
 
     public AppWindow Window { get; set; } = null!;
-    public bool Visible { get; set; } = true;
     public bool Enabled { get; set; } = true;
+
+    public bool Visible
+    {
+        get => _visible;
+        set
+        {
+            if (_visible == value)
+                return;
+            _visible = value;
+            VisibilityChanged();
+        }
+    }
 
     /// <summary>Set for widgets in a scrolled area, which only show and respond inside it.</summary>
     public Rect? ClipTo { get; set; }
@@ -1175,6 +1187,8 @@ internal sealed class LogView : Widget
 
     private void Place()
     {
+        if (_edit == IntPtr.Zero)
+            return;
         var inner = Bounds.Inset(S(10), S(8));
         Win32.SetWindowPos(_edit, IntPtr.Zero, inner.X, inner.Y, inner.W, inner.H,
             Win32.SWP_NOZORDER | Win32.SWP_NOACTIVATE | (Visible ? Win32.SWP_SHOWWINDOW : Win32.SWP_HIDEWINDOW));

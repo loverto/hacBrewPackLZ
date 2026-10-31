@@ -31,6 +31,7 @@ user32.SendMessageW.restype = ctypes.c_ssize_t
 user32.SetWindowPos.argtypes = [wt.HWND, wt.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wt.UINT]
 user32.GetClientRect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
 user32.IsWindow.argtypes = [wt.HWND]
+user32.IsWindowVisible.argtypes = [wt.HWND]
 user32.GetWindowTextW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
 SendText = ctypes.WinDLL('user32').SendMessageW
 SendText.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPCWSTR]
@@ -335,9 +336,19 @@ def walk_compress(tool, keys, nsp):
     report('compressing makes an NSP beside the input', len(made) == 1, str(os.listdir(folder)))
     shot(window, 'compressed')
 
+    # The log is a text box of its own lying over the list, so it has to really go when Details is clicked again.
+    log = user32.FindWindowExW(window, None, 'EDIT', None)
     click(window, *layout.details())
     time.sleep(0.3)
     shot(window, 'details')
+    report('Details opens the log', bool(log) and bool(user32.IsWindowVisible(log)))
+    click(window, *layout.details())
+    time.sleep(0.3)
+    shot(window, 'details_closed')
+    report('clicking Details again closes it', bool(log) and not user32.IsWindowVisible(log))
+    click(window, *layout.details())
+    time.sleep(0.3)
+    report('and clicking again opens it', bool(log) and bool(user32.IsWindowVisible(log)))
 
     # Pressing Compress and Analyze again must not disturb what's finished: there's nothing left for them to do.
     click(window, *layout.compress())
