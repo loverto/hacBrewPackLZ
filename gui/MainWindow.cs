@@ -290,8 +290,10 @@ internal sealed class MainWindow : AppWindow
             if (s.Progress is { } progress)
             {
                 _progress.Fraction = progress.Total > 0 ? (double)progress.Done / progress.Total : 1;
-                var parts = new List<string> { progress.Label, $"{ProgressReporter.Format(progress.Done)} of {ProgressReporter.Format(progress.Total)}" };
-                if (progress.BytesPerSecond > 0)
+                var parts = new List<string> { progress.Label };
+                if (progress.ShowSizes)
+                    parts.Add($"{ProgressReporter.Format(progress.Done)} of {ProgressReporter.Format(progress.Total)}");
+                if (progress.ShowSizes && progress.BytesPerSecond > 0)
                     parts.Add($"{progress.BytesPerSecond / 1048576:0} MB/s");
                 if (Terminal.TimeLeft(progress) is { Length: > 0 } left)
                     parts.Add(left);
@@ -327,14 +329,14 @@ internal sealed class MainWindow : AppWindow
 
     private void AddFiles()
     {
-        var files = FileDialogs.OpenFiles(Handle, "Add NSP files", "NSP files", "*.nsp", multiple: true);
+        var files = FileDialogs.OpenFiles(Handle, "Add game files", "Game files", GameArchive.DialogFilter, multiple: true);
         if (files.Count > 0)
             _session.AddInputs(files);
     }
 
     private void AddFolder()
     {
-        var folders = FileDialogs.OpenFolders(Handle, "Add folders to search for NSP files", multiple: true);
+        var folders = FileDialogs.OpenFolders(Handle, "Add folders to search for game files", multiple: true);
         if (folders.Count > 0)
             _session.AddInputs(folders);
     }
@@ -416,7 +418,7 @@ internal sealed class MainWindow : AppWindow
     private static string? EmptyToNull(string value) => value.Length > 0 ? value : null;
 
     private void ShowAbout() => Win32.MessageBoxW(Handle,
-        $"{AppInfo.Name} {AppInfo.Version}\n\nBuilds and converts NSP files with the game data LZ4 compressed through the NCA compression layer. Your original files are never changed.\n\nFree software under the GNU General Public License, version 2.",
+        $"{AppInfo.Name} {AppInfo.Version}\n\nBuilds NSP files, and converts NSP, NSZ, XCI and XCZ files to them, with the game data LZ4 compressed through the NCA compression layer. Your original files are never changed.\n\nFree software under the GNU General Public License, version 2.",
         $"About {AppInfo.Name}", Win32.MB_OK | Win32.MB_ICONINFORMATION);
 
     private void ShowLastOutput()

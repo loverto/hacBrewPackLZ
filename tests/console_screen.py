@@ -180,6 +180,8 @@ def main():
     keys = os.path.abspath(sys.argv[2])
     source = os.path.abspath(sys.argv[3])
     SHOTS = os.path.abspath(sys.argv[4]) if len(sys.argv) > 4 else None
+    if SHOTS:
+        os.makedirs(SHOTS, exist_ok=True)
 
     work = tempfile.mkdtemp(prefix='hbplz_screen_', dir=os.path.dirname(source) if '--beside' in sys.argv else None)
     nsp = os.path.join(work, 'A Test Game [0123456789ABCDEF].nsp')
@@ -188,10 +190,10 @@ def main():
     console = Console(TOOL, keys, [])
     try:
         console.resize(1000, 560)
-        report('home screen opens', console.wait_for('Drop NSP files or folders'), ' / '.join(console.rows()))
+        report('home screen opens', console.wait_for('Drop game files or folders'), ' / '.join(console.rows()))
         time.sleep(2)
         report('stays open by itself', console.alive())
-        check_layout(console, 'empty home screen', ['hacBrewPackLZ', 'Drop NSP files or folders', 'Options'])
+        check_layout(console, 'empty home screen', ['hacBrewPackLZ', 'Drop game files or folders', 'Options'])
         console.shot('home_empty')
 
         console.type(f'"{nsp}"')
@@ -275,14 +277,14 @@ def main():
         kernel32.CloseHandle(console.output)
         kernel32.CloseHandle(console.input)
         kernel32.FreeConsole()
-        subprocess.run(['taskkill', '/PID', str(console.pid), '/F'], capture_output=True)
+        subprocess.run(['taskkill', '/PID', str(console.pid), '/F'], capture_output=True, stdin=subprocess.DEVNULL)
         started = time.time()
         try:
             console.host.wait(5)
             print(f'window closed {time.time() - started:.1f} s after the program ended')
         except subprocess.TimeoutExpired:
             report('the window closes when the program ends', False)
-            result = subprocess.run(['taskkill', '/PID', str(console.host.pid), '/F'], capture_output=True, text=True, errors='replace')
+            result = subprocess.run(['taskkill', '/PID', str(console.host.pid), '/F'], capture_output=True, text=True, errors='replace', stdin=subprocess.DEVNULL)
             print('taskkill:', result.stdout.strip(), result.stderr.strip())
             console.host.wait(30)
             print(f'window closed {time.time() - started:.1f} s after the program ended')

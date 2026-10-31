@@ -35,8 +35,12 @@ user32.GetWindowTextW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
 SendText = ctypes.WinDLL('user32').SendMessageW
 SendText.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPCWSTR]
 SendText.restype = ctypes.c_ssize_t
+GetText = ctypes.WinDLL('user32').SendMessageW
+GetText.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPWSTR]
+GetText.restype = ctypes.c_ssize_t
 
 WM_SETTEXT = 0x000C
+WM_GETTEXT = 0x000D
 WM_CLOSE = 0x0010
 WM_KEYDOWN = 0x0100
 WM_COMMAND = 0x0111
@@ -47,6 +51,7 @@ SWP_NOMOVE = 2
 SWP_NOZORDER = 4
 VK_ESCAPE = 0x1B
 IDOK = 1
+IDCANCEL = 2
 IDYES = 6
 
 WINDOW_CLASS = 'hacBrewPackLZ.Window'
@@ -168,16 +173,24 @@ def open_gui(tool, cwd, inputs, **env):
     return process, window
 
 
+def stop_process(process):
+    # Along with the crash handler, if that's what is holding it open, so no dialog stays behind on the desktop.
+    subprocess.run(['taskkill', '/PID', str(process.pid), '/T', '/F'], capture_output=True, stdin=subprocess.DEVNULL)
+    process.wait(8)
+
+
 def finish(process, window):
     if window and user32.IsWindow(window):
         close(window)
     try:
-        process.wait(15)
-        return True
+        code = process.wait(15)
     except subprocess.TimeoutExpired:
-        process.terminate()
-        process.wait(8)
+        stop_process(process)
+        report('the program ends when closed', False)
         return False
+    if code != 0:
+        report('the program ends cleanly', False, f'exit code {code & 0xFFFFFFFF:#x}')
+    return code == 0
 
 
 def walk_empty(tool, keys):
@@ -369,13 +382,28 @@ def walk_stop(tool, keys, large, work):
     deadline = time.time() + 20
     while process.poll() is None and time.time() < deadline:
         time.sleep(0.2)
-    report('then it stops and closes', process.poll() is not None)
+    report('then it stops and closes', process.poll() == 0, str(process.poll()))
     left = os.listdir(folder)
     report('and leaves nothing behind', not left, str(left))
     if process.poll() is None:
-        process.terminate()
-        process.wait(8)
+        stop_process(process)
     write_settings()
+
+
+def type_name(edit, name):
+    """
+    The picker empties its name box once it has loaded, which can take a while on a busy PC, so this checks it stays.
+    OK must wait for that too: pressed any earlier, Windows' picker hangs and even Cancel won't close it, in any program.
+    """
+    buffer = ctypes.create_unicode_buffer(1024)
+    deadline = time.time() + 20
+    while time.time() < deadline:
+        SendText(edit, WM_SETTEXT, 0, name)
+        time.sleep(1)
+        GetText(edit, WM_GETTEXT, 1024, buffer)
+        if buffer.value == name:
+            return True
+    return False
 
 
 def walk_dialog(tool, keys, nsp):
@@ -385,23 +413,31 @@ def walk_dialog(tool, keys, nsp):
     time.sleep(0.8)
     x, y = Layout(window).empty_buttons()
     click(window, x - 150, y)
-    dialog = find('#32770', 'Add NSP files', 5)
+    dialog = find('#32770', 'Add game files', 5)
     report('the add files picker opens', bool(dialog))
     if dialog:
         shot(dialog, 'picker')
-        edit_parent = dialog
+        edit = dialog
         for cls in ('ComboBoxEx32', 'ComboBox', 'Edit'):
-            edit_parent = user32.FindWindowExW(edit_parent, None, cls, None)
-            if not edit_parent:
-                break
-        if edit_parent:
-            SendText(edit_parent, WM_SETTEXT, 0, nsp)
+            edit = user32.FindWindowExW(edit, None, cls, None) if edit else None
+        typed = bool(edit) and type_name(edit, nsp)
+        report('its name box takes a path', typed)
+
+        user32.PostMessageW(window, WM_CLOSE, 0, 0)
+        time.sleep(0.5)
+        report('the main window stays open while the picker is', bool(user32.IsWindow(window)))
+
+        if typed:
             user32.PostMessageW(dialog, WM_COMMAND, IDOK, 0)
-            time.sleep(3)
-            shot(window, 'picked')
-        else:
-            user32.PostMessageW(dialog, WM_CLOSE, 0, 0)
-    finish(process, window)
+        deadline = time.time() + 15
+        while typed and user32.IsWindow(dialog) and time.time() < deadline:
+            time.sleep(0.05)
+        report('the picker takes the file', typed and not user32.IsWindow(dialog))
+        if user32.IsWindow(dialog):
+            user32.PostMessageW(dialog, WM_COMMAND, IDCANCEL, 0)
+        time.sleep(3)
+        shot(window, 'picked')
+    report('closes after the picker', finish(process, window))
 
 
 def walk_no_keys(tool, nsp, work):
@@ -444,6 +480,7 @@ def main():
     extra = sys.argv[7:]
 
     os.makedirs(work_root, exist_ok=True)
+    os.makedirs(shots, exist_ok=True)
     work = tempfile.mkdtemp(prefix='hbplz_gui_', dir=work_root)
     settings = os.path.join(work, 'settings.txt')
     write_settings()

@@ -40,15 +40,19 @@ internal static class Analyzer
     {
         var tally = new Tally();
         long output = NspWriter.HeaderSize(job.Contents.Count);
-        foreach (var content in job.Contents)
+        try
         {
-            long nca = NcaWriter.HeaderRegionSize;
-            for (int i = 0; i < content.Primary.Sections.Length; i++)
+            foreach (var content in job.Contents)
             {
-                if (content.SectionAt(i) is { } source)
-                    nca += NcaWriter.AlignToSector(SectionSize(content, source, options, tally));
+                long nca = NcaWriter.HeaderRegionSize;
+                foreach (int i in content.SectionsInFileOrder())
+                    nca += NcaWriter.AlignToSector(SectionSize(content, content.SectionAt(i)!.Value, options, tally));
+                output += nca;
             }
-            output += nca;
+        }
+        finally
+        {
+            job.ReleaseMemory();
         }
 
         var meta = job.Main.Meta;
@@ -171,7 +175,8 @@ internal static class Analyzer
         switch (TitleConverter.Plan(content, source, options))
         {
             case SectionPlan.CompressRomFs:
-                return CompressedRomFsSize(owner.OpenRomFsImage(section, original, verify: false), options, tally);
+                bool inOrder = owner.ReadsInOrder || original?.ReadsInOrder == true;
+                return CompressedRomFsSize(owner.OpenRomFsImage(section, original, verify: false), options, tally, inOrder);
             case SectionPlan.RebuildRomFs:
                 return PlainRomFsSize(owner.OpenRomFsImage(section, original, verify: false).Length, tally);
             case SectionPlan.RebuildPfs0:
@@ -199,9 +204,9 @@ internal static class Analyzer
         return NcaSections.RomFsSectionSize(image);
     }
 
-    private static long CompressedRomFsSize(DataSource image, Options options, Tally tally)
+    private static long CompressedRomFsSize(DataSource image, Options options, Tally tally, bool inOrder = false)
     {
-        var sample = Sample(image, options);
+        var sample = Sample(image, options, inOrder);
         tally.RomFs += image.Length;
         tally.Stored += sample.Stored;
         tally.Variance += sample.Margin * sample.Margin;
@@ -218,8 +223,9 @@ internal static class Analyzer
     /// <summary>
     /// Walks the image with a golden ratio stride, which stays evenly spread however soon it stops and reaches every
     /// region exactly once. A slow disk gets the minimum sample, and a fast one a far larger sample in about the same time.
+    /// A solid NCZ can only be read from front to back, so that takes a single sweep, of however long the whole file takes.
     /// </summary>
-    private static SampleResult Sample(DataSource image, Options options)
+    private static SampleResult Sample(DataSource image, Options options, bool inOrder)
     {
         long regions = (image.Length + RegionSize - 1) / RegionSize;
         if (regions == 0)
@@ -229,10 +235,11 @@ internal static class Analyzer
         while (GreatestCommonDivisor(stride, regions) != 1)
             stride++;
 
-        var progress = new ProgressReporter("Sampling RomFS", MinRegions * (long)RegionSize);
+        var progress = new ProgressReporter("Sampling RomFS", MinRegions * (long)RegionSize, showSizes: false);
         var clock = Stopwatch.StartNew();
         var samples = new List<RegionResult>();
-        var input = new byte[BatchRegions * RegionSize];
+        int batch = inOrder ? MinRegions : BatchRegions;
+        var input = new byte[Math.Min(batch, regions) * RegionSize];
         long position = image.Length.GetHashCode() & int.MaxValue;
         SampleResult result;
 
@@ -244,21 +251,30 @@ internal static class Analyzer
         }
 
         Report(0);
-        do
+        if (inOrder)
+            NczSource.BeginSinglePass();
+        try
         {
-            ReadAndCompress(image, options, regions, ref position, stride, input, samples, Report);
-            result = Summarize(samples, image.Length, regions);
+            do
+            {
+                ReadAndCompress(image, options, regions, batch, ref position, stride, input, samples, Report);
+                result = Summarize(samples, image.Length, regions);
+            }
+            while (!inOrder && samples.Count < Math.Min(regions, MaxRegions)
+                && (samples.Count < MinRegions || (clock.Elapsed.TotalSeconds < TimeBudgetSeconds && result.Margin > result.Stored * GoodEnoughMargin)));
         }
-        while (samples.Count < Math.Min(regions, MaxRegions)
-            && (samples.Count < MinRegions || (clock.Elapsed.TotalSeconds < TimeBudgetSeconds && result.Margin > result.Stored * GoodEnoughMargin)));
+        finally
+        {
+            NczSource.EndSinglePass();
+        }
         image.Release();
         progress.Done();
         return result;
     }
 
-    private static void ReadAndCompress(DataSource image, Options options, long regions, ref long position, long stride, byte[] input, List<RegionResult> samples, Action<int> report)
+    private static void ReadAndCompress(DataSource image, Options options, long regions, int batch, ref long position, long stride, byte[] input, List<RegionResult> samples, Action<int> report)
     {
-        int count = (int)Math.Min(BatchRegions, regions - samples.Count);
+        int count = (int)Math.Min(batch, regions - samples.Count);
         var chosen = new long[count];
         for (int i = 0; i < count; i++)
         {
@@ -272,8 +288,17 @@ internal static class Analyzer
         for (int i = 0; i < count; i++)
         {
             long offset = chosen[i] * RegionSize;
-            lengths[i] = (int)Math.Min(RegionSize, image.Length - offset);
-            image.Read(offset, input, i * RegionSize, lengths[i]);
+            int length = (int)Math.Min(RegionSize, image.Length - offset);
+
+            // An update can jump back to earlier data in its base game. That region is left out rather than reading it all again.
+            try
+            {
+                image.Read(offset, input, i * RegionSize, length);
+                lengths[i] = length;
+            }
+            catch (NczRewindException)
+            {
+            }
             report(samples.Count + i + 1);
         }
 
@@ -294,12 +319,14 @@ internal static class Analyzer
             }
             results[i] = new RegionResult(chosen[i], lengths[i], stored, lz4, raw);
         });
-        samples.AddRange(results);
+        samples.AddRange(results.Where(r => r.Length > 0));
     }
 
     private static SampleResult Summarize(List<RegionResult> samples, long imageSize, long regions)
     {
         double sampled = samples.Sum(s => (double)s.Length);
+        if (sampled == 0)
+            throw new ToolException("Couldn't read any of the game data to take a sample of it");
         double ratio = samples.Sum(s => (double)s.Stored) / sampled;
         double scale = imageSize / sampled;
 

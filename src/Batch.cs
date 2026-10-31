@@ -28,7 +28,7 @@ internal readonly record struct SectionSource(NcaFile Owner, NcaFsSection Sectio
 
 internal sealed class TitleItem
 {
-    public required NspArchive Nsp { get; init; }
+    public required GameArchive Archive { get; init; }
     public required ContentMeta Meta { get; init; }
     public required NcaFile MetaNca { get; init; }
 }
@@ -37,6 +37,19 @@ internal sealed class TitleItem
 internal sealed record ContentPair(byte Type, byte IdOffset, NcaFile? Base, NcaFile? Patch)
 {
     public NcaFile Primary => Patch ?? Base!;
+
+    /// <summary>
+    /// Section numbers in the order the sections lie in the file, which needn't be the order they're numbered in. Going
+    /// through them like this means a solid NCZ gets read from front to back only once.
+    /// </summary>
+    public IEnumerable<int> SectionsInFileOrder() =>
+        Enumerable.Range(0, Primary.Sections.Length).Where(i => SectionAt(i) is not null).OrderBy(i => SectionAt(i)!.Value.Section.Offset);
+
+    public void ReleaseMemory()
+    {
+        Base?.ReleaseMemory();
+        Patch?.ReleaseMemory();
+    }
 
     public SectionSource? SectionAt(int index)
     {
@@ -53,12 +66,14 @@ internal sealed class TitleJob
     public required TitleItem Main { get; init; }
     public TitleItem? Update { get; init; }
     public required List<ContentPair> Contents { get; init; }
+    public required long InputBytes { get; init; }
     public string? TitleName { get; init; }
 
     public bool IsBaseGame => Main.Meta.Type == Cnmt.MetaApplication;
-    public long InputBytes => Main.Nsp.Length + (Update is { } u && u.Nsp != Main.Nsp ? u.Nsp.Length : 0);
 
-    public string DisplayName => TitleName ?? Path.GetFileNameWithoutExtension(Main.Nsp.FilePath);
+    public void ReleaseMemory() => Contents.ForEach(c => c.ReleaseMemory());
+
+    public string DisplayName => TitleName ?? Path.GetFileNameWithoutExtension(Main.Archive.FilePath);
 
     public string Detail
     {
@@ -80,7 +95,7 @@ internal sealed class TitleJob
         var meta = Main.Meta;
         if (IsBaseGame && TitleName is { } name)
             return $"{LocalNames.ForOutputName(name)} [{meta.TitleId:X16}][v{version}]";
-        string stem = LocalNames.ForOutputName(Path.GetFileNameWithoutExtension(Main.Nsp.FilePath));
+        string stem = LocalNames.ForOutputName(Path.GetFileNameWithoutExtension(Main.Archive.FilePath));
         return sharedFile ? $"{stem} [{meta.TitleId:X16}]" : stem;
     }
 }
@@ -92,7 +107,7 @@ internal sealed class TitleSet : IDisposable
 
     private readonly Keyset _keyset;
     private readonly TicketStore _tickets;
-    private readonly List<NspArchive> _archives = [];
+    private readonly List<GameArchive> _archives = [];
     private readonly List<TitleItem> _items = [];
 
     public List<TitleJob> Jobs { get; } = [];
@@ -108,7 +123,7 @@ internal sealed class TitleSet : IDisposable
     public bool IsInputPath(string path) =>
         _archives.Any(a => string.Equals(Path.GetFullPath(a.FilePath), Path.GetFullPath(path), StringComparison.OrdinalIgnoreCase));
 
-    public bool SharesFile(TitleJob job) => _items.Count(i => i.Nsp == job.Main.Nsp && i.Meta.Type != Cnmt.MetaPatch) > 1;
+    public bool SharesFile(TitleJob job) => _items.Count(i => i.Archive == job.Main.Archive && i.Meta.Type != Cnmt.MetaPatch) > 1;
 
     public static TitleSet Load(IEnumerable<string> inputs, Keyset keyset)
     {
@@ -125,7 +140,7 @@ internal sealed class TitleSet : IDisposable
             archive.Dispose();
     }
 
-    /// <summary>Turns files and folders into a list of files, searching folders and subfolders for .nsp files.</summary>
+    /// <summary>Turns files and folders into a list of files, searching folders and subfolders for game files.</summary>
     public static List<string> Expand(IEnumerable<string> inputs, List<string> notes, List<InputIssue> problems)
     {
         var files = new List<string>();
@@ -141,7 +156,7 @@ internal sealed class TitleSet : IDisposable
             if (Directory.Exists(input))
             {
                 var everywhere = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, MatchCasing = MatchCasing.CaseInsensitive, AttributesToSkip = 0 };
-                var found = Directory.EnumerateFiles(input, "*.nsp", everywhere).OrderBy(p => p, StringComparer.OrdinalIgnoreCase).ToList();
+                var found = Directory.EnumerateFiles(input, "*", everywhere).Where(GameArchive.IsGameFile).OrderBy(p => p, StringComparer.OrdinalIgnoreCase).ToList();
                 // Output from an earlier run sits beside its source, and would otherwise count as a second copy of the title.
                 int skipped = found.RemoveAll(p => Path.GetFileName(p).Contains(OwnOutputMarker, StringComparison.OrdinalIgnoreCase));
                 if (skipped > 0)
@@ -151,10 +166,6 @@ internal sealed class TitleSet : IDisposable
             else if (!File.Exists(input))
             {
                 problems.Add(new InputIssue(input, $"'{input}' not found"));
-            }
-            else if (Path.GetExtension(input).ToLowerInvariant() is ".nsz" or ".xci" or ".xcz")
-            {
-                problems.Add(new InputIssue(input, $"'{Path.GetFileName(input)}': only .nsp files are supported"));
             }
             else
             {
@@ -168,7 +179,7 @@ internal sealed class TitleSet : IDisposable
     {
         try
         {
-            var nsp = new NspArchive(path);
+            var nsp = new GameArchive(path);
             _archives.Add(nsp);
             _tickets.AddFrom(nsp);
 
@@ -183,7 +194,7 @@ internal sealed class TitleSet : IDisposable
                 var pfs = nca.OpenPfs0(section, null);
                 var cnmt = pfs.Files.FirstOrDefault(f => f.Name.EndsWith(".cnmt", StringComparison.OrdinalIgnoreCase))
                     ?? throw new ToolException($"{entry.Name} holds no .cnmt file");
-                _items.Add(new TitleItem { Nsp = nsp, MetaNca = nca, Meta = ContentMeta.Parse(pfs.ReadAll(cnmt), entry.Name) });
+                _items.Add(new TitleItem { Archive = nsp, MetaNca = nca, Meta = ContentMeta.Parse(pfs.ReadAll(cnmt), entry.Name) });
             }
         }
         catch (Exception e) when (e is ToolException or IOException or UnauthorizedAccessException or CryptographicException)
@@ -218,19 +229,19 @@ internal sealed class TitleSet : IDisposable
 
         foreach (var update in updates.Where(u => !used.Contains(u)))
         {
-            Problems.Add(new InputIssue(update.Nsp.FilePath, $"'{Path.GetFileName(update.Nsp.FilePath)}' is an update (v{update.Meta.Version}) without its base game {update.Meta.LinkedId:X16}. " +
+            Problems.Add(new InputIssue(update.Archive.FilePath, $"'{Path.GetFileName(update.Archive.FilePath)}' is an update (v{update.Meta.Version}) without its base game {update.Meta.LinkedId:X16}. " +
                          "Updates can't be rebuilt alone: add the base game to the same run"));
         }
 
         foreach (var other in _items.Where(i => i.Meta.Type is not (Cnmt.MetaApplication or Cnmt.MetaPatch or Cnmt.MetaAddOnContent)))
-            Problems.Add(new InputIssue(other.Nsp.FilePath, $"'{Path.GetFileName(other.Nsp.FilePath)}' holds content meta type 0x{other.Meta.Type:x2}, which isn't supported"));
+            Problems.Add(new InputIssue(other.Archive.FilePath, $"'{Path.GetFileName(other.Archive.FilePath)}' holds content meta type 0x{other.Meta.Type:x2}, which isn't supported"));
     }
 
     private TitleItem NewestAndNoteOthers(IEnumerable<TitleItem> items, string kind)
     {
         var ordered = items.OrderByDescending(i => i.Meta.Version).ToList();
         foreach (var older in ordered.Skip(1))
-            Notes.Add($"Using {kind} v{ordered[0].Meta.Version} of {ordered[0].Meta.TitleId:X16}, ignoring v{older.Meta.Version} in '{Path.GetFileName(older.Nsp.FilePath)}'");
+            Notes.Add($"Using {kind} v{ordered[0].Meta.Version} of {ordered[0].Meta.TitleId:X16}, ignoring v{older.Meta.Version} in '{Path.GetFileName(older.Archive.FilePath)}'");
         return ordered[0];
     }
 
@@ -255,12 +266,31 @@ internal sealed class TitleSet : IDisposable
                 }
             }
 
-            Jobs.Add(new TitleJob { Main = main, Update = update, Contents = contents, TitleName = ReadTitleName(contents) });
+            Jobs.Add(new TitleJob { Main = main, Update = update, Contents = contents, InputBytes = InputBytesOf(main, update), TitleName = ReadTitleName(contents) });
         }
         catch (Exception e) when (e is ToolException or IOException or UnauthorizedAccessException or CryptographicException)
         {
-            Problems.Add(new InputIssue(main.Nsp.FilePath, $"'{Path.GetFileName(main.Nsp.FilePath)}': {e.Message}"));
+            Problems.Add(new InputIssue(main.Archive.FilePath, $"'{Path.GetFileName(main.Archive.FilePath)}': {e.Message}"));
         }
+    }
+
+    /// <summary>The size of the files a title came from, or if a file holds other titles too, just this title's share of it.</summary>
+    private long InputBytesOf(TitleItem main, TitleItem? update)
+    {
+        long total = 0;
+        var items = update is null ? [main] : new[] { main, update };
+        foreach (var archive in items.Select(i => i.Archive).Distinct())
+        {
+            if (!_items.Any(i => i.Archive == archive && i != main && i != update))
+            {
+                total += archive.Length;
+                continue;
+            }
+            var mine = items.Where(i => i.Archive == archive).SelectMany(i => i.Meta.Records).Select(r => r.Id);
+            total += archive.Entries.Where(e => mine.Contains(Path.GetFileNameWithoutExtension(e.Name), StringComparer.OrdinalIgnoreCase)).Sum(e => e.Size);
+            total += items.Where(i => i.Archive == archive).Sum(i => archive.Find(i.MetaNca.Name)?.Size ?? 0);
+        }
+        return total;
     }
 
     private static bool IsCopied(ContentMetaRecord record) =>
@@ -269,15 +299,16 @@ internal sealed class TitleSet : IDisposable
     private NcaFile OpenContent(TitleItem item, ContentMetaRecord record)
     {
         string name = record.Id + ".nca";
-        var entry = item.Nsp.Find(name);
-        if (entry is null)
-        {
-            string file = Path.GetFileName(item.Nsp.FilePath);
-            throw new ToolException(item.Nsp.Find(record.Id + ".ncz") is not null
-                ? $"'{file}' holds NSZ compressed content, which isn't supported. Decompress it to a plain NSP first"
-                : $"'{file}' is missing {name}, which its content meta lists");
-        }
-        return new NcaFile(item.Nsp.Open(entry), name, _keyset, _tickets);
+        if (item.Archive.Find(name) is { } entry)
+            return new NcaFile(item.Archive.Open(entry), name, _keyset, _tickets);
+
+        string compressed = record.Id + ".ncz";
+        if (item.Archive.Find(compressed) is not { } packed)
+            throw new ToolException($"'{Path.GetFileName(item.Archive.FilePath)}' is missing {name}, which its content meta lists");
+        var source = new NczSource(item.Archive.Open(packed), compressed);
+        if (source.Length != record.Size)
+            throw new ToolException($"{compressed} would decompress to {source.Length} bytes, but its content meta says {record.Size}. The file is damaged");
+        return new NcaFile(source, name, _keyset, _tickets);
     }
 
     private static string? ReadTitleName(List<ContentPair> contents)
@@ -327,7 +358,7 @@ internal static class Batch
         if (options.TitleId != 0 || options.TitleName is not null || options.TitlePublisher is not null || options.NoRomfs || options.NoLogo)
             throw new ToolException("--titleid, --titlename, --titlepublisher, --noromfs and --nologo only apply when building from folders");
         if (options.Inputs.Count == 0)
-            throw new ToolException("No .nsp files or folders given");
+            throw new ToolException("No game files or folders given");
 
         using var set = TitleSet.Load(options.Inputs, keyset);
         PrintPlan(set);
@@ -475,11 +506,13 @@ internal sealed class TitleConverter
         Directory.CreateDirectory(directory);
         string tempDir = _options.TempDir ?? directory;
         Directory.CreateDirectory(tempDir);
+        NczSource.SpoolFolder = tempDir;
 
         bool compressed = false;
         var records = new List<ContentRecord>();
-        using (var nsp = new NspWriter(path, job.Contents.Count))
+        try
         {
+            using var nsp = new NspWriter(path, job.Contents.Count);
             foreach (var content in job.Contents)
                 records.Add(new ContentRecord(WriteContent(nsp, content, tempDir, ref compressed), content.Type, content.IdOffset));
 
@@ -492,6 +525,10 @@ internal sealed class TitleConverter
             nsp.Finish();
             if (_options.KeepNcaDir)
                 nsp.ExportNcas(_options.NcaDir);
+        }
+        finally
+        {
+            job.ReleaseMemory();
         }
 
         long output = new FileInfo(path).Length;
@@ -512,7 +549,7 @@ internal sealed class TitleConverter
             return exact;
         }
 
-        string directory = _options.NspDirSet ? _options.NspDir : Path.GetDirectoryName(Path.GetFullPath(job.Main.Nsp.FilePath))!;
+        string directory = _options.NspDirSet ? _options.NspDir : Path.GetDirectoryName(Path.GetFullPath(job.Main.Archive.FilePath))!;
         string stem = job.Stem(version, set.SharesFile(job));
         string suffix = !_options.Compress ? "" : stem.EndsWith(']') ? "[LZ4]" : " [LZ4]";
         string path = Path.Combine(directory, stem + suffix + ".nsp");
@@ -537,11 +574,8 @@ internal sealed class TitleConverter
         bool signed = false;
         try
         {
-            for (int i = 0; i < sections.Length; i++)
-            {
-                if (content.SectionAt(i) is { } source)
-                    sections[i] = BuildSection(content, source, tempDir, temporary, ref compressed, ref signed);
-            }
+            foreach (int i in content.SectionsInFileOrder())
+                sections[i] = BuildSection(content, content.SectionAt(i)!.Value, tempDir, temporary, ref compressed, ref signed);
 
             return nsp.WriteNca(_writer, Label(content), primary.ContentType, primary.ProgramId, sections, signed ? _signer : null,
                 ".nca", primary.ContentIndex, Sdk(primary));
@@ -660,27 +694,33 @@ internal sealed class TitleExtractor(Options options)
     /// <returns>The folder the files went to and how much was written.</returns>
     public (string path, long bytes) Run(TitleJob job, TitleSet set)
     {
-        string parent = options.OutDir ?? Path.GetDirectoryName(Path.GetFullPath(job.Main.Nsp.FilePath))!;
+        string parent = options.OutDir ?? Path.GetDirectoryName(Path.GetFullPath(job.Main.Archive.FilePath))!;
         uint version = job.Update?.Meta.Version ?? job.Main.Meta.Version;
         string root = Path.GetFullPath(Path.Combine(parent, job.Stem(version, set.SharesFile(job))));
         Directory.CreateDirectory(root);
+        NczSource.SpoolFolder = parent;
 
         long files = 0, bytes = 0;
         var buffer = new byte[CopyBufferSize];
-        foreach (var content in job.Contents)
+        try
         {
-            for (int i = 0; i < content.Primary.Sections.Length; i++)
+            foreach (var content in job.Contents)
             {
-                if (content.SectionAt(i) is not { } source)
-                    continue;
-                var (owner, section, original) = source;
-                string folder = Path.Combine(root, FolderFor(content, i));
-                var (count, size) = section.FsType == NcaFsSection.FsPartition
-                    ? ExtractPfs0(owner, section, original, folder, buffer)
-                    : ExtractRomFs(owner, section, original, folder, buffer);
-                files += count;
-                bytes += size;
+                foreach (int i in content.SectionsInFileOrder())
+                {
+                    var (owner, section, original) = content.SectionAt(i)!.Value;
+                    string folder = Path.Combine(root, FolderFor(content, i));
+                    var (count, size) = section.FsType == NcaFsSection.FsPartition
+                        ? ExtractPfs0(owner, section, original, folder, buffer)
+                        : ExtractRomFs(owner, section, original, folder, buffer);
+                    files += count;
+                    bytes += size;
+                }
             }
+        }
+        finally
+        {
+            job.ReleaseMemory();
         }
         Ui.Success($"Extracted {files} files ({ProgressReporter.Format(bytes)}) to: {root}");
         return (root, bytes);

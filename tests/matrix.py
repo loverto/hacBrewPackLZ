@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """End-to-end test matrix. Prints no key material. See README.md. usage: matrix.py <section> [...]
-Sections: prepare batch analyze diff options edges matrix l2. "prepare" must have run once before the others."""
+Sections: prepare batch analyze formats zstd diff options edges matrix l2. "prepare" must have run once before the others."""
 import hashlib, os, re, shutil, signal, struct, subprocess, sys, time
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
@@ -130,6 +130,147 @@ def section_analyze():
     before = set(os.listdir(d))
     rc, out = run([TOOL, 'analyze', '-k', KEYS] + dirs, cwd=d)
     report('analyze leaves nothing behind', rc == 0 and set(os.listdir(d)) == before, str(os.listdir(d)))
+
+
+def section_zstd():
+    """The decoder against the real library, on every kind of frame, then on damaged copies of them."""
+    corpus = os.path.join(fresh('zstd'), 'corpus')
+    rc, out = run([sys.executable, os.path.join(S, 'make_zstd_corpus.py'), corpus, os.path.join(T1, 'romfs')])
+    report('corpus made by the real library', rc == 0, out.strip().splitlines()[-1][:90] if out.strip() else '')
+    if rc != 0:
+        return
+    check = os.path.join(S, 'zstd_check', 'bin', 'Release', 'net8.0', 'zstd_check.dll')
+    rc, out = run(['dotnet', check, corpus])
+    report('every frame decodes to exactly what went in', rc == 0 and 'ZSTD: ALL OK' in out, out.strip().splitlines()[-1][:120] if rc == 0 else out[-500:])
+    rc, out = run(['dotnet', check, corpus, '--fuzz', '40'])
+    report('damaged copies are refused or decoded, with no crash', rc == 0 and 'ZSTD: ALL OK' in out, '' if rc == 0 else f'exit {rc} ' + out[-400:])
+    shutil.rmtree(corpus, ignore_errors=True)
+
+
+def nsp_hashes(folder):
+    return sorted(sha(os.path.join(folder, f)) for f in os.listdir(folder) if f.endswith('.nsp'))
+
+
+def section_formats():
+    """Whatever form a game arrives in, the same NSP has to come out, and the same files."""
+    fixed = ['--nosignncasig2']
+    for variant in ('plain', 'compressed_update', 'compressed_both'):
+        d = fresh('formats_' + variant)
+        rc, out = run([sys.executable, '-I', os.path.join(S, 'make_patch_test.py'), KEYS, TOOL, T1, d, variant])
+        if rc != 0:
+            report(f'{variant}: test title generated', False, out[-300:])
+            continue
+        base, update, dlc, romfs_new = [os.path.join(d, n) for n in ('base.nsp', 'update.nsp', 'dlc.nsp', 'romfs_new')]
+
+        def make(kind, *inputs):
+            target = os.path.join(d, 'made_' + kind)
+            rc, out = run([sys.executable, os.path.join(S, 'make_game_files.py'), KEYS, target, kind, *inputs])
+            if rc != 0:
+                report(f'{variant}: made {kind} files', False, out[-400:])
+                return None
+            return target
+
+        reference = {}
+        for name, args in (('compressed', fixed), ('plain', fixed + ['--nocompress'])):
+            target = os.path.join(d, 'reference_' + name)
+            rc, out = run([TOOL, 'convert', '-k', KEYS, base, update, dlc, '--nspdir', target] + args)
+            reference[name] = nsp_hashes(target) if rc == 0 else None
+            report(f'{variant}: reference from NSPs, {name}', rc == 0 and len(reference[name]) == 2, out[-300:] if rc else '')
+
+        solid = make('solid', base, update, dlc)
+        block = make('block', base, update, dlc)
+        forms = {}
+        if solid:
+            forms['solid NSZ'] = [os.path.join(solid, f) for f in os.listdir(solid)]
+            forms['solid NSZ update on an NSP base'] = [base, os.path.join(solid, 'update.nsz'), os.path.join(solid, 'dlc.nsz')]
+        if block:
+            forms['block NSZ'] = [os.path.join(block, f) for f in os.listdir(block)]
+            forms['NSP update on a block NSZ base'] = [os.path.join(block, 'base.nsz'), update, os.path.join(block, 'dlc.nsz')]
+        for kind, name, file in (('xci', 'XCI', 'out.xci'), ('xci-key', 'XCI with a key area', 'out.xci'), ('xcz', 'block XCZ', 'out.xcz'), ('xcz-solid', 'solid XCZ', 'out.xcz')):
+            made = make(kind, base, update, dlc)
+            if made:
+                forms[name] = [os.path.join(made, file)]
+
+        for name, inputs in forms.items():
+            for mode, args in (('compressed', fixed), ('plain', fixed + ['--nocompress'])):
+                target = os.path.join(d, 'out')
+                shutil.rmtree(target, ignore_errors=True)
+                rc, out = run([TOOL, 'convert', '-k', KEYS, *inputs, '--nspdir', target, '--verify'] + args)
+                same = rc == 0 and nsp_hashes(target) == reference[mode]
+                report(f'{variant}: {name} gives the same NSPs, {mode}', same and out.count('OK: all checks passed') == 2, out[-400:] if not same else '')
+
+            rc, out = run([TOOL, 'analyze', '-k', KEYS, *inputs, '--nocompress'])
+            target_sizes = sorted(int(m) for m in re.findall(r'In bytes:\s+(\d+) \+/- 0', out))
+            plain_target = os.path.join(d, 'plain_sizes')
+            shutil.rmtree(plain_target, ignore_errors=True)
+            run([TOOL, 'convert', '-k', KEYS, *inputs, '--nspdir', plain_target, '--nocompress'] + fixed)
+            real_sizes = sorted(os.path.getsize(os.path.join(plain_target, f)) for f in os.listdir(plain_target))
+            report(f'{variant}: {name} estimate is exact without compression', rc == 0 and target_sizes[:2] == real_sizes, f'{target_sizes} {real_sizes}')
+
+            rc, out = run([TOOL, 'analyze', '-k', KEYS, *inputs])
+            report(f'{variant}: {name} can be analyzed', rc == 0 and 'In bytes:' in out, out[-300:] if rc else '')
+
+            x = os.path.join(d, 'x')
+            shutil.rmtree(x, ignore_errors=True)
+            rc, out = run([TOOL, 'extract', '-k', KEYS, *inputs, '--outdir', x])
+            roots = [r for r in os.listdir(x) if not r.upper().startswith('DLC')] if rc == 0 else []
+            same = any(os.path.isdir(os.path.join(x, r, 'romfs')) and tree_hashes(os.path.join(x, r, 'romfs')) == tree_hashes(romfs_new) for r in roots)
+            report(f'{variant}: {name} extracts to the new files', rc == 0 and same, out[-300:] if not same else '')
+            shutil.rmtree(x, ignore_errors=True)
+        shutil.rmtree(d, ignore_errors=True)
+
+    d = fresh('formats_broken')
+    rc, out = run([sys.executable, '-I', os.path.join(S, 'make_patch_test.py'), KEYS, TOOL, T1, d, 'plain'])
+    base = os.path.join(d, 'base.nsp')
+    made = os.path.join(d, 'made')
+    run([sys.executable, os.path.join(S, 'make_game_files.py'), KEYS, made, 'solid', base])
+    run([sys.executable, os.path.join(S, 'make_game_files.py'), KEYS, os.path.join(d, 'blocks'), 'block', base])
+    run([sys.executable, os.path.join(S, 'make_game_files.py'), KEYS, os.path.join(d, 'cart'), 'xci', base])
+
+    def damaged(name, source, change, wanted):
+        path = os.path.join(d, name)
+        data = bytearray(open(source, 'rb').read())
+        data = change(data)
+        open(path, 'wb').write(data)
+        target = os.path.join(d, 'out_' + name.replace('.', '_'))
+        rc, out = run([TOOL, 'convert', '-k', KEYS, path, '--nspdir', target])
+        left = os.listdir(target) if os.path.isdir(target) else []
+        report(f'refuses {wanted}', rc != 0 and not [f for f in left if f.endswith('.nsp')], out.strip().splitlines()[-1][:110] if out.strip() else '')
+
+    def flip_late(data):
+        data[len(data) - 30000] ^= 0xFF
+        return data
+
+    solid = os.path.join(made, 'base.nsz')
+    block = os.path.join(d, 'blocks', 'base.nsz')
+    cart = os.path.join(d, 'cart', 'out.xci')
+    damaged('flipped_solid.nsz', solid, flip_late, 'a solid NSZ with a damaged byte')
+    damaged('flipped_block.nsz', block, flip_late, 'a block NSZ with a damaged byte')
+    damaged('short.nsz', solid, lambda x: x[:len(x) // 2], 'an NSZ cut in half')
+    damaged('short.xci', cart, lambda x: x[:len(x) // 2], 'an XCI cut in half')
+
+    def no_secure(data):
+        root = 0xF000
+        at = data.index(b'secure\0', root)
+        data[at:at + 6] = b'public'
+        return data
+
+    damaged('nosecure.xci', cart, no_secure, 'an XCI with no secure partition')
+
+    # The first partition listed is the update one, which isn't used, so it can run past the end of the file.
+    overlong = bytearray(open(cart, 'rb').read())
+    struct.pack_into('<Q', overlong, 0xF000 + 0x10 + 8, len(overlong) * 2)
+    path = os.path.join(d, 'overlong.xci')
+    open(path, 'wb').write(overlong)
+    target = os.path.join(d, 'out_overlong')
+    rc, out = run([TOOL, 'convert', '-k', KEYS, path, '--nspdir', target])
+    report('takes an XCI whose unused partition runs past its end', rc == 0 and len(nsp_hashes(target)) == 1, out[-300:] if rc else '')
+
+    rubbish = os.path.join(d, 'rubbish.nsp')
+    open(rubbish, 'wb').write(b'this is not a game file' * 100)
+    rc, out = run([TOOL, 'convert', '-k', KEYS, rubbish, '--nspdir', os.path.join(d, 'r')])
+    report('says what it wants when given something else', rc != 0 and 'is not an NSP, NSZ, XCI or XCZ' in out, out.strip().splitlines()[-1][:110])
+    shutil.rmtree(d, ignore_errors=True)
 
 
 def section_prepare():

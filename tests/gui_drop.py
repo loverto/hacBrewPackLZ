@@ -4,7 +4,7 @@ A drag only works with a mouse button down, so this moves the pointer over an em
 the button there for about two seconds, then lets go and puts the pointer back. It only runs on a PC nobody is using,
 and waits until no key or mouse has been touched for half a minute.
 
-    python tests\\gui_drop.py <hacbrewpacklz-gui.exe> <keys folder> <small.nsp> [folder for screenshots]
+    python tests\\gui_drop.py <hacbrewpacklz-gui.exe> <keys folder> <small game file> [folder for screenshots]
 """
 import ctypes
 import ctypes.wintypes as wt
@@ -31,6 +31,11 @@ user32.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
 user32.GetCursorPos.argtypes = [ctypes.POINTER(wt.POINT)]
 user32.PostMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
 user32.SetForegroundWindow.argtypes = [wt.HWND]
+user32.SetWindowPos.argtypes = [wt.HWND, wt.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wt.UINT]
+user32.WindowFromPoint.argtypes = [wt.POINT]
+user32.WindowFromPoint.restype = wt.HWND
+user32.GetAncestor.argtypes = [wt.HWND, wt.UINT]
+user32.GetAncestor.restype = wt.HWND
 
 shell32.SHParseDisplayName.argtypes = [wt.LPCWSTR, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p), wt.ULONG, ctypes.POINTER(wt.ULONG)]
 shell32.SHCreateShellItemArrayFromIDLists.argtypes = [wt.UINT, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p)]
@@ -47,6 +52,11 @@ MOUSE_LEFT_DOWN = 0x0002
 MOUSE_LEFT_UP = 0x0004
 IDLE_NEEDED = 30
 IDLE_WAIT_LIMIT = 600
+HWND_TOPMOST = -1
+SWP_NOSIZE = 1
+SWP_NOMOVE = 2
+SWP_NOACTIVATE = 0x10
+GA_ROOT = 2
 BHID_DATA_OBJECT = '{B8C0BD9F-ED24-455C-83E6-D5390C4FE8C4}'
 IID_DATA_OBJECT = '{0000010E-0000-0000-C000-000000000046}'
 
@@ -135,8 +145,8 @@ def main():
     shots = os.path.abspath(sys.argv[4]) if len(sys.argv) > 4 else None
 
     work = tempfile.mkdtemp(prefix='hbplz_drop_')
-    nsp = os.path.join(work, 'A Dropped Game [0123456789ABCDEF].nsp')
-    shutil.copyfile(source, nsp)
+    game = os.path.join(work, 'A Dropped Game [0123456789ABCDEF]' + os.path.splitext(source)[1])
+    shutil.copyfile(source, game)
     settings = os.path.join(work, 'settings.txt')
     environment = dict(os.environ, HACBREWPACKLZ_SETTINGS=settings)
 
@@ -164,6 +174,16 @@ def main():
     original = wt.POINT()
     user32.GetCursorPos(ctypes.byref(original))
     target = (rect.left + rect.right) // 2, (rect.top + rect.bottom) // 2
+
+    # Started in the background, the window can open behind others, and then one of those would get the drop.
+    user32.SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE)
+    time.sleep(0.3)
+    if user32.GetAncestor(user32.WindowFromPoint(wt.POINT(*target)), GA_ROOT) != window:
+        print('SKIPPED: another window stays in front of the GUI')
+        process.kill()
+        shutil.rmtree(work, ignore_errors=True)
+        return 3
+
     result = [None, 0]
     dropped = threading.Event()
 
@@ -197,7 +217,7 @@ def main():
     helper.update()
 
     def start_drag(_event):
-        data = data_object_for(nsp)
+        data = data_object_for(game)
         threading.Thread(target=nudge, daemon=True).start()
         drag = DropSource(2.0, hold)
         effect = wt.DWORD()
@@ -232,11 +252,13 @@ def main():
 
     user32.PostMessageW(window, 0x0010, 0, 0)
     try:
-        process.wait(10)
+        clean = process.wait(10) == 0
     except subprocess.TimeoutExpired:
-        process.terminate()
+        subprocess.run(['taskkill', '/PID', str(process.pid), '/T', '/F'], capture_output=True, stdin=subprocess.DEVNULL)
+        clean = False
+    print('PASS: it closes cleanly' if clean else 'FAIL: it did not close cleanly')
     shutil.rmtree(work, ignore_errors=True)
-    return 0 if ok else 1
+    return 0 if ok and clean else 1
 
 
 if __name__ == '__main__':

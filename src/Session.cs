@@ -563,8 +563,8 @@ internal sealed class Session : IUiSink, IDisposable
             _rows = [];
             foreach (var job in set.Jobs)
             {
-                string key = $"{job.Main.Nsp.FilePath}|{job.Update?.Nsp.FilePath}|{job.Main.Meta.TitleId:X16}";
-                var paths = job.Update is { } update ? new[] { job.Main.Nsp.FilePath, update.Nsp.FilePath } : [job.Main.Nsp.FilePath];
+                string key = $"{job.Main.Archive.FilePath}|{job.Update?.Archive.FilePath}|{job.Main.Meta.TitleId:X16}";
+                var paths = job.Update is { } update ? new[] { job.Main.Archive.FilePath, update.Archive.FilePath } : [job.Main.Archive.FilePath];
                 var row = new TitleRow(key, job.DisplayName, job.Detail, job.InputBytes, paths);
                 if (previous.TryGetValue(key, out var known))
                     row = known with { Name = row.Name, Detail = row.Detail, InputBytes = row.InputBytes, Files = paths };

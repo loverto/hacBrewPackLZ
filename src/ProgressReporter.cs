@@ -2,7 +2,7 @@ using System.Diagnostics;
 
 namespace HacBrewPackLz;
 
-internal sealed class ProgressReporter(string label, long total, bool showOutputSize = false)
+internal sealed class ProgressReporter(string label, long total, bool showOutputSize = false, bool showSizes = true)
 {
     private readonly Stopwatch _clock = Stopwatch.StartNew();
     private long _lastReport = -1;
@@ -15,7 +15,7 @@ internal sealed class ProgressReporter(string label, long total, bool showOutput
         if (_lastReport >= 0 && now - _lastReport < Ui.Sink.ProgressInterval.TotalMilliseconds)
             return;
         _lastReport = now;
-        Ui.Sink.Progress(new ProgressSnapshot(label, done, total, output, showOutputSize, now > 0 ? done / (now / 1000.0) : 0));
+        Ui.Sink.Progress(new ProgressSnapshot(label, done, total, output, showOutputSize, now > 0 ? done / (now / 1000.0) : 0, showSizes));
     }
 
     public void Done() => Ui.Sink.ProgressDone(label, _clock.Elapsed);

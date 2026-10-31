@@ -568,7 +568,8 @@ internal abstract class AppWindow : NativeWindow
                 OnMessageFromWorker();
                 return 0;
             case Win32.WM_CLOSE:
-                if (OnClosing())
+                // Whatever is open over this window goes first.
+                if (Win32.IsWindowEnabled(Handle) && OnClosing())
                     Win32.DestroyWindow(Handle);
                 return 0;
             case Win32.WM_DESTROY:

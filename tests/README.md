@@ -1,6 +1,6 @@
 # Tests
 
-These check the tool against independent implementations instead of against itself. They need Python with the `cryptography` package, the .NET SDK, `hacbrewpack.exe`, a keyset and a copy of Ryujinx.
+These check the tool against independent implementations instead of against itself. They need Python with the `cryptography` and `zstandard` packages, the .NET SDK, `hacbrewpack.exe`, a keyset and a copy of Ryujinx.
 
 ## Setup
 
@@ -9,6 +9,7 @@ LibHac is the independent NCA reader. It comes out of a Ryujinx release, so noth
 ```
 python tests\bundle_extract.py <path to Ryujinx.exe> tests\libhac LibHac
 dotnet build tests\libhac_check\libhac_check.csproj -c Release
+dotnet build tests\zstd_check\zstd_check.csproj -c Release
 python tests\matrix.py prepare
 ```
 
@@ -17,13 +18,15 @@ By default the tests expect `..\_tools\hacbrewpacklz\hacbrewpacklz.exe`, `..\_to
 ## Sections
 
 ```
-python tests\matrix.py batch analyze diff options edges matrix l2
+python tests\matrix.py batch analyze formats zstd diff options edges matrix l2
 ```
 
 | Section | What it proves |
 |---|---|
 | `batch` | Converting, merging and extracting. `make_patch_test.py` generates a base game, update and DLC in the retail layout (ticket, AES-CTR-Ex regions, indirect table), with plain and compressed variants, and no game files are needed. Merged files must match both the new source files and LibHac's own patching. Also covers updates on the wrong base, updates alone, folders, and stopping a build part way |
 | `analyze` | The size estimate against what really gets written: exact to the byte wherever nothing needs guessing, including without compression, and otherwise within its own margin. It also writes nothing |
+| `formats` | `make_game_files.py` turns the generated titles into solid and block NSZ, XCI with and without a key area, and solid and block XCZ, using the real Zstandard library. Whatever form a game arrives in, the same NSP must come out byte for byte, the same files must be extracted, and damaged or cut short files must be refused |
+| `zstd` | The Zstandard decoder against files from the real library, covering every level, checksums, long distance matching, threads, several frames and many small blocks, whole and as a stream. Then damaged copies, which must be refused or decoded without crashing. Build `zstd_check` first |
 | `diff` | With `--nocompress`, every NCA is byte-identical to hacBrewPack's across its options. Input files stay untouched. The patched NPDM and NACP match hacBrewPack's, and NCA signature 2 verifies against the patched ACID key |
 | `options` | Crypto, key generation and title options work with compression on, and bad input is rejected cleanly |
 | `edges` | Empty RomFS, tiny files, all zeros, raw runs over the 64 MiB cap, Unicode names, 6000 files |
@@ -47,9 +50,9 @@ These open real windows for a while, so they aren't part of the matrix.
 ```
 python tests\console_screen.py <hacbrewpacklz.exe> <folder with prod.keys> <small.nsp> [folder for screenshots]
 python tests\gui_shots.py <hacbrewpacklz-gui.exe> <folder with prod.keys> <small.nsp> <large.nsp> <work folder> <folder for screenshots> [paths to list]...
-python tests\gui_drop.py <hacbrewpacklz-gui.exe> <folder with prod.keys> <small.nsp> [folder for screenshots]
+python tests\gui_drop.py <hacbrewpacklz-gui.exe> <folder with prod.keys> <small game file> [folder for screenshots]
 ```
 
-`console_screen.py` opens the home screen in a real console window, drops a path on it, analyzes and compresses, and resizes the window from large to tiny, checking every time that nothing wrapped or reached the edge. `gui_shots.py` walks through every window of the GUI with clicks sent directly to it, including a real job, Stop, and closing the window part way through, and saves a screenshot of each state to look over. `gui_drop.py` drags a file onto the GUI with a real OLE drag, which briefly moves the mouse pointer. They use temporary copies and their own settings, so they don't touch your files or your options.
+`console_screen.py` opens the home screen in a real console window, drops a path on it, analyzes and compresses, and resizes the window from large to tiny, checking every time that nothing wrapped or reached the edge. `gui_shots.py` walks through every window of the GUI with clicks sent directly to it, including a real job, Stop, and closing the window part way through, and saves a screenshot of each state to look over. The program must end with exit code 0 every time. `gui_drop.py` drags a file onto the GUI with a real OLE drag, which briefly moves the mouse pointer. They use temporary copies and their own settings, so they don't touch your files or your options.
 
 Three environment variables help with this kind of testing: `HACBREWPACKLZ_SETTINGS` points at another settings file, and for the GUI, `HACBREWPACKLZ_GUI_THEME=light` or `dark` and `HACBREWPACKLZ_GUI_DPI=144` force a look without changing Windows' settings.

@@ -5,77 +5,6 @@ using Microsoft.Win32.SafeHandles;
 
 namespace HacBrewPackLz;
 
-/// <summary>An NSP opened for reading. The file is never written to.</summary>
-internal sealed class NspArchive : IDisposable
-{
-    public sealed record Entry(string Name, long Offset, long Size);
-
-    private readonly SafeFileHandle _handle;
-    private readonly HandleSource _file;
-
-    public string FilePath { get; }
-    public long Length { get; }
-    public List<Entry> Entries { get; } = [];
-
-    public NspArchive(string path)
-    {
-        FilePath = path;
-        // Sharing delete: a list of inputs in the console screen or the GUI shouldn't stop anyone tidying up their files.
-        _handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
-        Length = RandomAccess.GetLength(_handle);
-        _file = new HandleSource(_handle, Length);
-        try
-        {
-            ReadHeader();
-        }
-        catch
-        {
-            _handle.Dispose();
-            throw;
-        }
-    }
-
-    public DataSource Open(Entry entry) => new SubSource(_file, entry.Offset, entry.Size);
-
-    public Entry? Find(string name) =>
-        Entries.FirstOrDefault(e => e.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
-
-    public void Dispose() => _handle.Dispose();
-
-    private void ReadHeader()
-    {
-        var head = new byte[0x10];
-        if (Length < head.Length)
-            throw new ToolException($"'{FilePath}' is too small to be an NSP");
-        _file.Read(0, head, 0, head.Length);
-        if (!head.AsSpan(0, 4).SequenceEqual("PFS0"u8))
-            throw new ToolException($"'{FilePath}' is not an NSP (no PFS0 header)");
-
-        int count = BinaryPrimitives.ReadInt32LittleEndian(head.AsSpan(4));
-        int nameTable = BinaryPrimitives.ReadInt32LittleEndian(head.AsSpan(8));
-        long tableSize = count * 0x18L + nameTable;
-        if (count < 0 || count > 0x10000 || nameTable < 0 || 0x10 + tableSize > Length)
-            throw new ToolException($"'{FilePath}' has a damaged NSP header");
-
-        var table = new byte[tableSize];
-        _file.Read(0x10, table, 0, table.Length);
-        long dataStart = 0x10 + tableSize;
-        var names = table.AsSpan(count * 0x18);
-        for (int i = 0; i < count; i++)
-        {
-            var e = table.AsSpan(i * 0x18);
-            long offset = BinaryPrimitives.ReadInt64LittleEndian(e);
-            long size = BinaryPrimitives.ReadInt64LittleEndian(e[8..]);
-            int nameOffset = BinaryPrimitives.ReadInt32LittleEndian(e[0x10..]);
-            if (offset < 0 || size < 0 || dataStart + offset + size > Length || nameOffset < 0 || nameOffset >= nameTable)
-                throw new ToolException($"'{FilePath}' has a damaged NSP entry");
-            var name = names[nameOffset..];
-            int end = name.IndexOf((byte)0);
-            Entries.Add(new Entry(Encoding.UTF8.GetString(end >= 0 ? name[..end] : name), dataStart + offset, size));
-        }
-    }
-}
-
 /// <summary>Title keys from the tickets inside the given NSPs, and from title.keys beside the keyset.</summary>
 internal sealed class TicketStore(Keyset keyset)
 {
@@ -84,7 +13,7 @@ internal sealed class TicketStore(Keyset keyset)
     private readonly Dictionary<string, byte[]> _encryptedKeys = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _personalized = new(StringComparer.OrdinalIgnoreCase);
 
-    public void AddFrom(NspArchive nsp)
+    public void AddFrom(GameArchive nsp)
     {
         foreach (var entry in nsp.Entries)
         {
@@ -184,6 +113,7 @@ internal sealed class NcaFile
     private const int KeyIndexCtr = 2;
 
     private readonly DataSource _raw;
+    private readonly NczSource? _ncz;
     private readonly Keyset _keyset;
     private readonly TicketStore _tickets;
     private byte[]? _contentKey;
@@ -199,9 +129,13 @@ internal sealed class NcaFile
     public int GenerationIndex => Math.Max(Math.Max(Header[0x206], Header[0x220]) - 1, 0);
     public bool HasRightsId => Header.AsSpan(0x230, 0x10).IndexOfAnyExcept((byte)0) >= 0;
 
+    /// <summary>Data that can only be read efficiently from front to back, which is the case for a solid NCZ.</summary>
+    public bool ReadsInOrder => _ncz is { IsSolid: true };
+
     public NcaFile(DataSource raw, string name, Keyset keyset, TicketStore tickets)
     {
         _raw = raw;
+        _ncz = raw as NczSource;
         _keyset = keyset;
         _tickets = tickets;
         Name = name;
@@ -227,8 +161,12 @@ internal sealed class NcaFile
             if (!SHA256.HashData(fsHeader).AsSpan().SequenceEqual(Header.AsSpan(0x280 + i * 0x20, 0x20)))
                 throw new ToolException($"{name} section {i} has a damaged FS header");
             Sections[i] = new NcaFsSection { Index = i, Offset = start, Size = end - start, Header = fsHeader };
+            _ncz?.KeepIfSmall(start, end - start);
         }
     }
+
+    /// <summary>Lets go of what a compressed source holds on to. It's picked up again if the NCA is read again.</summary>
+    public void ReleaseMemory() => _ncz?.ReleaseMemory();
 
     /// <summary>The section's bytes after decryption, with no other layers applied.</summary>
     public DataSource OpenPhysical(NcaFsSection section)
@@ -236,7 +174,11 @@ internal sealed class NcaFile
         if (section.HasSparse)
             throw new ToolException($"{Name} section {section.Index} uses a sparse layer, which isn't supported");
 
+        // An NCZ holds its sections decrypted, so neither keys nor tickets come into it.
         var raw = new SubSource(_raw, section.Offset, section.Size);
+        if (_ncz is not null)
+            return raw;
+
         switch (section.Encryption)
         {
             case NcaFsSection.EncryptNone:
@@ -305,7 +247,7 @@ internal sealed class NcaFile
             throw new ToolException($"{Name} section {section.Index} has an update table outside the section");
 
         DataSource raw = new SubSource(_raw, section.Offset, section.Size);
-        if (section.Encryption != NcaFsSection.EncryptNone)
+        if (section.Encryption != NcaFsSection.EncryptNone && _ncz is null)
             raw = new AesCtrSource(raw, ContentKey, section.Offset, section.UpperIv);
         var table = new byte[size];
         raw.Read(offset, table, 0, table.Length);

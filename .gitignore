@@ -14,4 +14,7 @@ keys.ini
 *.nsp
 *.nsz
 *.xci
+*.xcz
 *.nca
+*.ncz
+*.zst

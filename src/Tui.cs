@@ -231,9 +231,9 @@ internal sealed class Tui
             message.Add(("", ""));
             message.Add(("", ""));
         }
-        message.Add(("Drop NSP files or folders on this window", Sgr.Strong));
+        message.Add(("Drop game files or folders on this window", Sgr.Strong));
         message.Add(("", ""));
-        message.Add(("Your originals are never changed. New files go beside them.", Sgr.Dim));
+        message.Add(("NSP, NSZ, XCI and XCZ. Your originals are never changed.", Sgr.Dim));
 
         int top = rows.Count + Math.Max((bottom - rows.Count - message.Count) / 2, 0);
         Pad(rows, top);
@@ -353,7 +353,10 @@ internal sealed class Tui
                 return line.Add("Reading files" + Terminal.Ellipsis, Sgr.Dim).ToString();
             case SessionActivity.Analyzing:
                 string title = s.CurrentCount > 0 ? $"Analyzing {s.CurrentIndex} of {s.CurrentCount}: {s.CurrentTitle}" : "Analyzing";
-                return line.Add(title + Terminal.Ellipsis, Sgr.Accent).ToString();
+                line.Add(title + Terminal.Ellipsis, Sgr.Accent);
+                if (s.Progress is { Total: > 0 } p)
+                    line.Add($"  {p.Done * 100.0 / p.Total:0}%  {Terminal.TimeLeft(p)}", Sgr.Dim);
+                return line.ToString();
         }
         var estimated = s.Rows.Where(r => r.Estimate is not null && r.State != RowState.Done).ToList();
         if (estimated.Count > 0)
@@ -395,8 +398,10 @@ internal sealed class Tui
             int barWidth = Math.Max(width - Margin * 2, 1);
             rows.Add(new Line(width).To(Margin).AddStyled(Terminal.Bar(barWidth, fraction), barWidth).ToString());
 
-            var details = new List<string> { $"{ProgressReporter.Format(p.Done)} of {ProgressReporter.Format(p.Total)}" };
-            if (p.BytesPerSecond > 0)
+            var details = new List<string>();
+            if (p.ShowSizes)
+                details.Add($"{ProgressReporter.Format(p.Done)} of {ProgressReporter.Format(p.Total)}");
+            if (p.ShowSizes && p.BytesPerSecond > 0)
                 details.Add($"{p.BytesPerSecond / 1048576:0} MB/s");
             if (Terminal.TimeLeft(p) is { Length: > 0 } left)
                 details.Add(left);

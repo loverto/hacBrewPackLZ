@@ -129,8 +129,8 @@ internal sealed class TitleList(Action<TitleRow> remove, Action<InputIssue> remo
 
         int middle = Bounds.Y + Bounds.H / 2;
         g.Icon(Glyph.Download, new Rect(Bounds.X, middle - S(96), Bounds.W, S(44)), 34, DropHover ? p.Accent : p.Faint);
-        g.Text("Drop NSP files or folders here", new Rect(Bounds.X, middle - S(48), Bounds.W, S(28)), Fonts.Hero, p.Text, TextFlags.Line | TextFlags.Center);
-        g.Text("Your originals are never changed. New files go beside them.", new Rect(Bounds.X + S(20), middle - S(18), Bounds.W - S(40), S(22)), Fonts.Body, p.SubText, TextFlags.Line | TextFlags.Center);
+        g.Text("Drop game files or folders here", new Rect(Bounds.X, middle - S(48), Bounds.W, S(28)), Fonts.Hero, p.Text, TextFlags.Line | TextFlags.Center);
+        g.Text("NSP, NSZ, XCI and XCZ. Your originals are never changed.", new Rect(Bounds.X + S(20), middle - S(18), Bounds.W - S(40), S(22)), Fonts.Body, p.SubText, TextFlags.Line | TextFlags.Center);
     }
 
     private void PaintRow(Gfx g, TitleRow row, int index, Rect r, int columnNow, int columnAfter, int columnSaved)

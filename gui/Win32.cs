@@ -276,6 +276,9 @@ internal static unsafe class Win32
     public static extern bool EnableWindow(IntPtr window, bool enable);
 
     [DllImport("user32.dll")]
+    public static extern bool IsWindowEnabled(IntPtr window);
+
+    [DllImport("user32.dll")]
     public static extern bool SetForegroundWindow(IntPtr window);
 
     [DllImport("user32.dll")]

@@ -3,7 +3,7 @@ namespace HacBrewPackLz;
 internal static class AppInfo
 {
     public const string Name = "hacBrewPackLZ";
-    public const string Version = "1.2.0";
+    public const string Version = "1.3.0";
 }
 
 internal enum UiLevel
@@ -16,7 +16,8 @@ internal enum UiLevel
     Error,
 }
 
-internal readonly record struct ProgressSnapshot(string Label, long Done, long Total, long Output, bool ShowOutput, double BytesPerSecond);
+/// <param name="ShowSizes">False when Done and Total only measure how far along it is, and aren't sizes worth showing.</param>
+internal readonly record struct ProgressSnapshot(string Label, long Done, long Total, long Output, bool ShowOutput, double BytesPerSecond, bool ShowSizes = true);
 
 /// <summary>Where the engine's messages and progress go: plain text, the console screen or the GUI.</summary>
 internal interface IUiSink
@@ -60,7 +61,9 @@ internal sealed class PlainSink : IUiSink
     public void Progress(ProgressSnapshot s)
     {
         double percent = s.Total > 0 ? s.Done * 100.0 / s.Total : 100;
-        string line = $"{s.Label}: {percent,5:0.0}%  {ProgressReporter.Format(s.Done)} / {ProgressReporter.Format(s.Total)}  {s.BytesPerSecond / 1048576:0} MB/s";
+        string line = $"{s.Label}: {percent,5:0.0}%";
+        if (s.ShowSizes)
+            line += $"  {ProgressReporter.Format(s.Done)} / {ProgressReporter.Format(s.Total)}  {s.BytesPerSecond / 1048576:0} MB/s";
         if (s.ShowOutput && s.Done > 0)
             line += $"  output {ProgressReporter.Format(s.Output)} ({s.Output * 100.0 / s.Done:0.0}%)";
         Console.WriteLine(line);

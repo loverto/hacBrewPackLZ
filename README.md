@@ -4,7 +4,7 @@ Builds installable NSPs like [hacBrewPack](https://github.com/rlaphoenix/hacBrew
 
 The game still sees its original files. Nothing is recompressed or converted: the console's FS driver decompresses blocks transparently when they are read. This shrinks rebuilds of games that shipped with compression, which otherwise come out larger than the original.
 
-It can also take existing NSPs directly: extract them, convert them to compressed NSPs in batch, repack a base game and its update into a single NSP, and tell you how small the result will be before you commit to it, with no other tools needed.
+It can also take existing game files directly, whether NSP, NSZ, XCI or XCZ: extract them, convert them to compressed NSPs in batch, repack a base game and its update into a single NSP, and tell you how small the result will be before you commit to it, with no other tools needed.
 
 Your input files and folders are never written to. hacBrewPack patches `main.npdm` and `control.nacp` on disk; this tool patches copies in memory, so there is no backup folder.
 
@@ -30,7 +30,7 @@ xattr -d com.apple.quarantine hacbrewpacklz-macos-arm64; chmod +x hacbrewpacklz-
 
 ## Ways to use it
 
-**The GUI** is `hacbrewpacklz-gui.exe`, for Windows. Drop NSP files or folders on it, pick them with **Add files** or **Add folder**, or use **Search a location** to look through a folder or drive and tick the ones you want. Then choose **Analyze**, **Compress** or **Extract**. **Options** has every setting there is, and the **...** menu has building from folders and checking an NSP. It follows Windows' light or dark setting and shows a long job on its taskbar button.
+**The GUI** is `hacbrewpacklz-gui.exe`, for Windows. Drop game files or folders on it, pick them with **Add files** or **Add folder**, or use **Search a location** to look through a folder or drive and tick the ones you want. Then choose **Analyze**, **Compress** or **Extract**. **Options** has every setting there is, and the **...** menu has building from folders and checking an NSP. It follows Windows' light or dark setting and shows a long job on its taskbar button.
 
 **The home screen** is what you get by double clicking `hacbrewpacklz.exe` or dropping files on it. It takes over the console window and stays open until you press Q. It draws itself to fit, so you can resize the window to anything without the text wrapping. Drop files on it, then press a key: **C** compress, **A** analyze, **E** extract, **O** options. On Linux and Mac, `hacbrewpacklz menu` opens it.
 
@@ -69,7 +69,9 @@ On a USB hard drive this took about 10 seconds a title. It reads at least 512 re
 
 Hashes aren't checked while analyzing, since that would mean reading everything, so a damaged file or an update on the wrong base game only shows up when you really convert it.
 
-## Converting and extracting NSPs
+A solid NSZ can only be read from front to back, so analyzing one means going through the whole file once, which takes minutes rather than seconds: 4.5 minutes for a 16 GB game and its update, which estimated 12.17 GB, give or take 567 MB, and really came to 11.94 GB. An NSZ or XCZ will often come out as "larger", too: Zstandard compresses harder than LZ4, but LZ4 is what the console's firmware reads by itself, with no installer unpacking it first.
+
+## Converting and extracting
 
 The easiest way is the GUI or the home screen, above. From a command line:
 
@@ -79,9 +81,12 @@ hacbrewpacklz convert -k prod.keys "D:\My Games" --nspdir "D:\Compressed"
 hacbrewpacklz extract -k prod.keys "Game [BASE].nsp" "Game [UPD].nsp" --outdir "D:\Extracted"
 ```
 
-- **Batch:** folders are searched for `.nsp` files, including subfolders. One failed title doesn't stop the others, and files this tool already compressed are skipped.
+- **What goes in:** NSP, NSZ, XCI and XCZ files, in any mix. The kind is worked out from the file itself, not its name. A base game can be an XCI and its update an NSZ, for example.
+- **Batch:** folders are searched for those files, including subfolders. One failed title doesn't stop the others, and files this tool already compressed are skipped.
 - **Base game and update:** given together, in any order or location, they become one title. The newest update wins. The tool works out which update belongs to which game from the files themselves, not their names.
 - **DLC** is converted to its own NSP.
+- **Cartridge images:** everything in an XCI's secure partition is used, so a cartridge holding a game, its update and DLC gives one NSP for the game with the update applied, and one for each DLC. Its system update partition is ignored. A rebuilt NCA is marked as a download rather than a cartridge, so the result installs like any other NSP.
+- **NSZ and XCZ** need no other tool and no extra steps. Both kinds of `nsz` compression work: block, and solid, which has to be read in order. A solid file needs memory for its window, up to about 256 MB as `nsz` normally writes them, or much more for one made with extreme settings. A game and its update can need each other out of order, and then the decompressed data goes to temporary files as well, in `--tempdir`, or the output folder by default: a 14.5 GB game with a 2 GB update used another 16.5 GB while it ran. Solid files are slower too: that pair took 32 minutes as solid NSZ against 23 as NSP, on a slow laptop with one USB hard drive.
 - **Output** goes beside the input unless you use `--nspdir`, as `Title [TitleID][vVersion][LZ4].nsp`. The originals are never changed.
 - **Extracting** writes `exefs`, `romfs`, `logo`, `control`, `htmldoc` and `legalinfo` folders, the same ones the build mode takes. With an update, you get the updated game's files.
 - **Checks:** every block read from a source NSP is checked against its hash tree, and an update on the wrong base game stops with an error instead of producing a broken NSP.
@@ -94,7 +99,7 @@ What changes in a converted NSP:
 
 **Installing a repacked game:** uninstall the game's old update first, and don't install official updates over it afterwards. An official update is a patch against the original base game, so it can't apply to a repacked one.
 
-Not supported: `.nsz` and `.xci` files, an update without its base game, personalized tickets (add the key to a `title.keys` file beside your keyset instead), and sections with a sparse layer.
+Not supported: an update without its base game, personalized tickets (add the key to a `title.keys` file beside your keyset instead), and sections with a sparse layer.
 
 ## Usage
 
@@ -133,7 +138,7 @@ hacbrewpacklz verify -k prod.keys game.nsp --romfsdir romfs --exefsdir exefs
 
 ### Disk space and memory
 
-While building you need room for the compressed RomFS twice: once as a temporary file and once in the NSP. Use `--tempdir` to put the temporary file on another drive. It is deleted automatically, even if the process is killed. A killed build can leave a `<titleid>.nsp.part` file, which the next build overwrites. Files are streamed, so memory use stays low whatever the size of the game.
+While building you need room for the compressed RomFS twice: once as a temporary file and once in the NSP. Use `--tempdir` to put the temporary file on another drive. It is deleted automatically, even if the process is killed. A killed build can leave a `<titleid>.nsp.part` file, which the next build overwrites. Files are streamed, so memory use stays low whatever the size of the game. A solid NSZ or XCZ can need more of both, as described under [Converting and extracting](#converting-and-extracting).
 
 ## How it works
 
@@ -190,6 +195,8 @@ Only Application NSPs are built, as with hacBrewPack. Update and DLC NSPs are no
 - **On a real console**, the self-test below passes (2026-10-30), so the firmware's own FS driver mounts the compression layer and returns the correct bytes for sequential, unaligned, very large and random reads. A full game has not been reported yet, and no retail compressed NCA was available to compare the layout against.
 - **The home screen** has been driven in a real console window from 133 columns down to a tiny window, with a file dropped on it and a job run, and nothing wrapped or reached the edge.
 - **The GUI** has been walked through window by window with a real job, the Stop button, closing part way through, and a real drag and drop. Being drawn directly on the Windows API, it isn't visible to screen readers.
+- **NSZ, XCI and XCZ**: the tests generate all of them with the real Zstandard library, in every layout, and each must give the same NSP byte for byte as the NSP it came from. A real solid retail NSZ of a base game and its update was also tested: the NSP built from them was identical byte for byte to the one built from the matching NSPs, compressed and uncompressed. No real XCI, XCZ or block NSZ was available to test: those were generated following how `nsz` and cartridge dumps lay them out, so please report any that won't open.
+- **The Zstandard decoder** was written for this tool and checked against the real library on every kind of frame, then on thousands of deliberately damaged copies, which it must refuse or decode without crashing.
 - **On Linux**, run under WSL1, the x64 build produced NCAs byte-identical to the Windows build's from the same input, and `verify` passed.
 - **On Mac**, the builds have never been run. They have only been confirmed to be valid programs for their processors.
 

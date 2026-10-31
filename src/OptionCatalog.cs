@@ -286,19 +286,19 @@ internal static class HelpText
 
         lines.Add(("Usage", UiLevel.Heading));
         Command("hacbrewpacklz", "Open the home screen when double clicked, or build an NSP from folders in a command window.");
-        Command("hacbrewpacklz convert [options] <nsp or folder>...", "Rebuild NSPs as compressed NSPs.");
-        Command("hacbrewpacklz analyze [options] <nsp or folder>...", "Show how large the result would be, without writing anything. With no inputs, the folders of a build.");
-        Command("hacbrewpacklz extract [options] <nsp or folder>...", "Extract NSPs to folders.");
+        Command("hacbrewpacklz convert [options] <file or folder>...", "Rebuild NSP, NSZ, XCI or XCZ files as compressed NSPs.");
+        Command("hacbrewpacklz analyze [options] <file or folder>...", "Show how large the result would be, without writing anything. With no inputs, the folders of a build.");
+        Command("hacbrewpacklz extract [options] <file or folder>...", "Extract NSP, NSZ, XCI or XCZ files to folders.");
         Command("hacbrewpacklz verify -k <keyset> <file.nsp> [--romfsdir <dir>] [--exefsdir <dir>]", "Check a finished NSP, and compare it with folders if given.");
         Command("hacbrewpacklz menu", "Open the home screen.");
 
         Heading("About");
         Paragraph("Builds an installable NSP like hacBrewPack, with the RomFS section of the Program NCA stored LZ4 compressed through the NCA compression layer. Input files and folders are never modified.");
         lines.Add(("", UiLevel.Info));
-        Paragraph("Dropping NSP files or folders onto the program opens them on the home screen. Put prod.keys beside the program, or use -k.");
+        Paragraph("Dropping game files or folders onto the program opens them on the home screen. Put prod.keys beside the program, or use -k.");
 
         Heading("Converting, analyzing and extracting");
-        Paragraph("Folders are searched for .nsp files, including subfolders. An update given with its base game is applied to it, so the result is one title: the newest update wins and a repacked title holds no ticket. DLC stays separate. An update without its base game can't be processed. Output goes beside the input unless you choose otherwise.");
+        Paragraph("Folders are searched for .nsp, .nsz, .xci and .xcz files, including subfolders. An update given with its base game is applied to it, so the result is one title: the newest update wins and a repacked title holds no ticket. DLC stays separate. An update without its base game can't be processed. Output goes beside the input unless you choose otherwise.");
 
         foreach (var group in OptionCatalog.Groups)
         {

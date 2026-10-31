@@ -337,9 +337,13 @@ internal sealed class ConsoleSink : IUiSink
         double fraction = s.Total > 0 ? (double)s.Done / s.Total : 1;
         string label = Terminal.Fit(s.Label, Math.Max(width - 6, 0));
         string percent = $"{fraction * 100,4:0}%";
-        var extras = new List<string> { $"{ProgressReporter.Format(s.Done)} / {ProgressReporter.Format(s.Total)}" };
-        if (s.BytesPerSecond > 0)
+        var extras = new List<string>();
+        if (s.ShowSizes)
+            extras.Add($"{ProgressReporter.Format(s.Done)} / {ProgressReporter.Format(s.Total)}");
+        if (s.ShowSizes && s.BytesPerSecond > 0)
             extras.Add($"{s.BytesPerSecond / 1048576:0} MB/s");
+        if (Terminal.TimeLeft(s) is { Length: > 0 } left)
+            extras.Add(left);
         if (s.ShowOutput && s.Done > 0)
             extras.Add($"output {s.Output * 100.0 / s.Done:0}%");
 

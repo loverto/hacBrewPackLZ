@@ -346,7 +346,7 @@ internal sealed class FormWindow : AppWindow
     }
 }
 
-/// <summary>Looks through a location for NSP files, to pick which ones to add.</summary>
+/// <summary>Looks through a location for game files, to pick which ones to add.</summary>
 internal sealed class SearchWindow : AppWindow
 {
     private static string? s_lastLocation;
@@ -490,10 +490,12 @@ internal sealed class SearchWindow : AppWindow
         };
         try
         {
-            foreach (string path in Directory.EnumerateFiles(root, "*.nsp", options))
+            foreach (string path in Directory.EnumerateFiles(root, "*", options))
             {
                 if (token.IsCancellationRequested)
                     return;
+                if (!GameArchive.IsGameFile(path))
+                    continue;
                 long size = 0;
                 try
                 {
@@ -606,7 +608,7 @@ internal sealed class FoundList(Action changed) : Widget
             g.StrokeRound(Bounds, S(10), p.Accent, S(2));
         if (Files.Count == 0)
         {
-            g.Text("No NSP files to show", Bounds, Fonts.Body, p.Faint, TextFlags.Line | TextFlags.Center);
+            g.Text("No game files to show", Bounds, Fonts.Body, p.Faint, TextFlags.Line | TextFlags.Center);
             return;
         }
 
