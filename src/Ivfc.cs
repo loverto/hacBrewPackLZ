@@ -85,6 +85,19 @@ internal sealed class IvfcBuilder
     /// <summary>hacBrewPack always appends padding, even a whole block when the size is already aligned.</summary>
     public static long PadSize(long size) => BlockSize - size % BlockSize;
 
+    /// <summary>The total size of the hash levels over a data level of this many bytes, as <see cref="Finish"/> lays them out.</summary>
+    public static long HashLevelsSize(long dataSize)
+    {
+        long total = 0, level = dataSize;
+        for (int i = 0; i < HashLevelCount; i++)
+        {
+            long hashes = (level + BlockSize - 1) / BlockSize * HashSize;
+            level = hashes + PadSize(hashes);
+            total += level;
+        }
+        return total;
+    }
+
     private static byte[] PadLevel(ReadOnlySpan<byte> hashes)
     {
         var level = new byte[hashes.Length + PadSize(hashes.Length)];

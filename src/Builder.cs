@@ -13,6 +13,8 @@ internal sealed class Builder
 
     private NspWriter _nsp = null!;
 
+    public string? OutputPath { get; private set; }
+
     public Builder(Options options, Keyset keyset)
     {
         _options = options;
@@ -30,7 +32,7 @@ internal sealed class Builder
         var npdm = Npdm.Load(Path.Combine(_options.ExefsDir, "main.npdm"), _options.TitleId, modulus, out ulong titleId);
         var nacp = Nacp.Load(Path.Combine(_options.ControlDir, "control.nacp"), _options.TitleId, _options.TitleName,
             _options.TitlePublisher, !_options.NoPatchNacpLogo);
-        CheckDirectories();
+        CheckDirectories(_options);
 
         string nspPath = _options.OutputPath ?? Path.Combine(_options.NspDir, $"{titleId:x16}.nsp");
         string nspDir = Path.GetDirectoryName(Path.GetFullPath(nspPath))!;
@@ -40,7 +42,7 @@ internal sealed class Builder
 
         int contentCount = 2 + (_options.HtmlDocDir is null ? 0 : 1) + (_options.LegalInfoDir is null ? 0 : 1);
 
-        Console.WriteLine($"Title ID: {titleId:x16}");
+        Ui.Info($"Title ID: {titleId:x16}");
         CompressionSummary? summary = null;
         var records = new List<ContentRecord>();
         using (_nsp = new NspWriter(nspPath, contentCount))
@@ -62,6 +64,7 @@ internal sealed class Builder
                 _nsp.ExportNcas(_options.NcaDir);
         }
 
+        OutputPath = nspPath;
         PrintSummary(titleId, nspPath, summary);
         return 0;
     }
@@ -70,7 +73,7 @@ internal sealed class Builder
     {
         var sections = new NcaSection?[3];
 
-        Console.WriteLine("Hashing ExeFS");
+        Ui.Detail("Hashing ExeFS");
         sections[0] = NcaSections.Pfs0(BuildPfs0(_options.ExefsDir, new Dictionary<string, byte[]> { ["main.npdm"] = npdm }),
             NcaSections.ExefsHashBlockSize, !_options.Plaintext);
 
@@ -116,7 +119,7 @@ internal sealed class Builder
         _nsp.WriteNca(_writer, "Meta", NcaContentType.Meta, titleId, sections, null, ".cnmt.nca");
     }
 
-    private static ConcatSource BuildPfs0(string directory, IReadOnlyDictionary<string, byte[]>? replacements)
+    public static ConcatSource BuildPfs0(string directory, IReadOnlyDictionary<string, byte[]>? replacements)
     {
         var files = new DirectoryInfo(directory).EnumerateFiles()
             .OrderBy(f => f.Name, StringComparer.OrdinalIgnoreCase)
@@ -126,13 +129,13 @@ internal sealed class Builder
         return Pfs0Builder.Build(files);
     }
 
-    private void CheckDirectories()
+    public static void CheckDirectories(Options options)
     {
-        if (!_options.NoRomfs && !Directory.Exists(_options.RomfsDir))
-            throw new ToolException($"RomFS directory '{_options.RomfsDir}' not found (use --romfsdir or --noromfs)");
-        if (!_options.NoLogo && !Directory.Exists(_options.LogoDir))
-            throw new ToolException($"Logo directory '{_options.LogoDir}' not found (use --logodir or --nologo)");
-        foreach (var dir in new[] { _options.HtmlDocDir, _options.LegalInfoDir })
+        if (!options.NoRomfs && !Directory.Exists(options.RomfsDir))
+            throw new ToolException($"RomFS directory '{options.RomfsDir}' not found (use --romfsdir or --noromfs)");
+        if (!options.NoLogo && !Directory.Exists(options.LogoDir))
+            throw new ToolException($"Logo directory '{options.LogoDir}' not found (use --logodir or --nologo)");
+        foreach (var dir in new[] { options.HtmlDocDir, options.LegalInfoDir })
         {
             if (dir is not null && !Directory.Exists(dir))
                 throw new ToolException($"Directory '{dir}' not found");
@@ -141,26 +144,26 @@ internal sealed class Builder
 
     private void PrintSummary(ulong titleId, string nspPath, CompressionSummary? summary)
     {
-        Console.WriteLine();
-        Console.WriteLine("Summary:");
-        Console.WriteLine();
-        Console.WriteLine($"Title ID: {titleId:x16}");
+        Ui.Info("");
+        Ui.Heading("Summary");
+        Ui.Info("");
+        Ui.Info($"Title ID: {titleId:x16}");
         uint sdk = _options.SdkVersion;
-        Console.WriteLine($"SDK Version: {(sdk >> 24) & 0xFF}.{(sdk >> 16) & 0xFF}.{(sdk >> 8) & 0xFF}.{sdk & 0xFF}");
-        Console.WriteLine($"Section Crypto Type: {(_options.Plaintext ? "Plaintext" : "Regular Crypto")}");
-        Console.WriteLine($"Keygeneration: {_options.KeyGeneration}");
-        Console.WriteLine($"Key area key 2: {Convert.ToHexString(_options.KeyAreaKey)}");
-        Console.WriteLine($"Program NCA RomFS Section: {(_options.NoRomfs ? "No" : summary is null ? "Yes (not compressed)" : "Yes (LZ4 compressed)")}");
-        Console.WriteLine($"Program NCA Logo Section: {(_options.NoLogo ? "No" : "Yes")}");
-        Console.WriteLine($"HtmlDoc NCA: {(_options.HtmlDocDir is null ? "No" : "Yes")}");
-        Console.WriteLine($"LegalInfo NCA: {(_options.LegalInfoDir is null ? "No" : "Yes")}");
+        Ui.Info($"SDK Version: {(sdk >> 24) & 0xFF}.{(sdk >> 16) & 0xFF}.{(sdk >> 8) & 0xFF}.{sdk & 0xFF}");
+        Ui.Info($"Section Crypto Type: {(_options.Plaintext ? "Plaintext" : "Regular Crypto")}");
+        Ui.Info($"Keygeneration: {_options.KeyGeneration}");
+        Ui.Info($"Key area key 2: {Convert.ToHexString(_options.KeyAreaKey)}");
+        Ui.Info($"Program NCA RomFS Section: {(_options.NoRomfs ? "No" : summary is null ? "Yes (not compressed)" : "Yes (LZ4 compressed)")}");
+        Ui.Info($"Program NCA Logo Section: {(_options.NoLogo ? "No" : "Yes")}");
+        Ui.Info($"HtmlDoc NCA: {(_options.HtmlDocDir is null ? "No" : "Yes")}");
+        Ui.Info($"LegalInfo NCA: {(_options.LegalInfoDir is null ? "No" : "Yes")}");
         if (summary is { } s)
         {
-            Console.WriteLine($"RomFS size: {ProgressReporter.Format(s.VirtualSize)}");
-            Console.WriteLine($"RomFS stored as: {ProgressReporter.Format(s.DataSize)} ({s.DataSize * 100.0 / s.VirtualSize:0.0}%, saved {ProgressReporter.Format(Math.Max(s.VirtualSize - s.DataSize, 0))})");
-            Console.WriteLine($"RomFS blocks: {s.Lz4Blocks} LZ4, {s.StoredBlocks} stored raw ({s.EntryCount} table entries, {ProgressReporter.Format(_options.BlockSize)} block size, level {_options.Level})");
+            Ui.Info($"RomFS size: {ProgressReporter.Format(s.VirtualSize)}");
+            Ui.Info($"RomFS stored as: {ProgressReporter.Format(s.DataSize)} ({s.DataSize * 100.0 / s.VirtualSize:0.0}%, saved {ProgressReporter.Format(Math.Max(s.VirtualSize - s.DataSize, 0))})");
+            Ui.Info($"RomFS blocks: {s.Lz4Blocks} LZ4, {s.StoredBlocks} stored raw ({s.EntryCount} table entries, {ProgressReporter.Format(_options.BlockSize)} block size, level {_options.Level})");
         }
-        Console.WriteLine($"Created NSP: {nspPath} ({ProgressReporter.Format(new FileInfo(nspPath).Length)})");
+        Ui.Info($"Created NSP: {nspPath} ({ProgressReporter.Format(new FileInfo(nspPath).Length)})");
     }
 
     private sealed record CompressionSummary(long VirtualSize, long DataSize, long Lz4Blocks, long StoredBlocks, int EntryCount);

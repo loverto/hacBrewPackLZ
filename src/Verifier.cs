@@ -47,7 +47,7 @@ internal sealed class Verifier
         }
         if (file is null)
             throw new ToolException("verify needs an NSP file");
-        return Check(file, Keyset.Load(Program.FindKeyset(keyset)), romfs, exefs);
+        return Check(file, Keyset.Load(Keyset.Find(keyset)), romfs, exefs);
     }
 
     public static int RunAfterBuild(Options options, Keyset keyset)
@@ -68,24 +68,24 @@ internal sealed class Verifier
             throw new ToolException($"'{path}' not found");
         using var nsp = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16);
         var verifier = new Verifier(nsp, keyset, romfs, exefs);
-        Console.WriteLine($"Verifying {path}");
+        Ui.Heading($"Verifying {path}");
         verifier.VerifyNsp();
         if (verifier._failures > 0)
         {
-            Console.WriteLine($"FAILED: {verifier._failures} problem(s) found");
+            Ui.Error($"FAILED: {verifier._failures} problem(s) found");
             return 1;
         }
-        Console.WriteLine("OK: all checks passed");
+        Ui.Success("OK: all checks passed");
         return 0;
     }
 
     private void Fail(string message)
     {
         _failures++;
-        Console.WriteLine($"  FAIL: {message}");
+        Ui.Error($"  FAIL: {message}");
     }
 
-    private void Pass(string message) => Console.WriteLine($"  ok: {message}");
+    private void Pass(string message) => Ui.Detail($"  ok: {message}");
 
     private void VerifyNsp()
     {
@@ -113,7 +113,7 @@ internal sealed class Verifier
 
         foreach (var (name, (offset, size)) in _files.OrderBy(f => f.Value.offset))
         {
-            Console.WriteLine($"{name} ({ProgressReporter.Format(size)})");
+            Ui.Info($"{name} ({ProgressReporter.Format(size)})");
             if (name.EndsWith(".nca", StringComparison.OrdinalIgnoreCase))
                 VerifyNca(name, offset, size);
         }
@@ -131,7 +131,7 @@ internal sealed class Verifier
             if (!_hashes.TryGetValue(name, out var actual) || !actual.AsSpan().SequenceEqual(hash))
                 Fail($"content meta hash of {name} does not match");
             else
-                Console.WriteLine($"cnmt record ok: {name} type {type}");
+                Ui.Detail($"cnmt record ok: {name} type {type}");
         }
     }
 
@@ -603,6 +603,7 @@ internal sealed class Verifier
     {
         using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         var buffer = new byte[1 << 20];
+        var progress = new ProgressReporter("Hashing NCA", size);
         _nsp.Position = offset;
         for (long left = size; left > 0;)
         {
@@ -611,7 +612,9 @@ internal sealed class Verifier
                 throw new ToolException("Unexpected end of NSP");
             sha.AppendData(buffer, 0, n);
             left -= n;
+            progress.Report(size - left, size - left);
         }
+        progress.Done();
         return sha.GetHashAndReset();
     }
 
@@ -638,6 +641,7 @@ internal sealed class Verifier
         {
             if (offset < 0 || offset + count > sectionSize)
                 throw new ToolException("Read outside an NCA section");
+            Ui.Token.ThrowIfCancellationRequested();
 
             long fileOffset = sectionStart + offset;
             int head = (int)(fileOffset & 15);

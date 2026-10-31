@@ -17,12 +17,13 @@ By default the tests expect `..\_tools\hacbrewpacklz\hacbrewpacklz.exe`, `..\_to
 ## Sections
 
 ```
-python tests\matrix.py batch diff options edges matrix l2
+python tests\matrix.py batch analyze diff options edges matrix l2
 ```
 
 | Section | What it proves |
 |---|---|
 | `batch` | Converting, merging and extracting. `make_patch_test.py` generates a base game, update and DLC in the retail layout (ticket, AES-CTR-Ex regions, indirect table), with plain and compressed variants, and no game files are needed. Merged files must match both the new source files and LibHac's own patching. Also covers updates on the wrong base, updates alone, folders, and stopping a build part way |
+| `analyze` | The size estimate against what really gets written: exact to the byte wherever nothing needs guessing, including without compression, and otherwise within its own margin. It also writes nothing |
 | `diff` | With `--nocompress`, every NCA is byte-identical to hacBrewPack's across its options. Input files stay untouched. The patched NPDM and NACP match hacBrewPack's, and NCA signature 2 verifies against the patched ACID key |
 | `options` | Crypto, key generation and title options work with compression on, and bad input is rejected cleanly |
 | `edges` | Empty RomFS, tiny files, all zeros, raw runs over the 64 MiB cap, Unicode names, 6000 files |
@@ -38,3 +39,17 @@ LibHac 0.19's `LibHac.FsSystem.CompressedStorage`, the port of Nintendo's class,
 `host_selftest\switch.h` lets `selftest\source\main.c` run on a PC to check the test program's own logic. Dump a decompressed image with `libhac_check --dump-image`, then build with clang, passing this folder with `-I`.
 
 `dump_nca.py` prints the decrypted header fields of an NCA for debugging.
+
+## The console screen and the GUI
+
+These open real windows for a while, so they aren't part of the matrix.
+
+```
+python tests\console_screen.py <hacbrewpacklz.exe> <folder with prod.keys> <small.nsp> [folder for screenshots]
+python tests\gui_shots.py <hacbrewpacklz-gui.exe> <folder with prod.keys> <small.nsp> <large.nsp> <work folder> <folder for screenshots> [paths to list]...
+python tests\gui_drop.py <hacbrewpacklz-gui.exe> <folder with prod.keys> <small.nsp> [folder for screenshots]
+```
+
+`console_screen.py` opens the home screen in a real console window, drops a path on it, analyzes and compresses, and resizes the window from large to tiny, checking every time that nothing wrapped or reached the edge. `gui_shots.py` walks through every window of the GUI with clicks sent directly to it, including a real job, Stop, and closing the window part way through, and saves a screenshot of each state to look over. `gui_drop.py` drags a file onto the GUI with a real OLE drag, which briefly moves the mouse pointer. They use temporary copies and their own settings, so they don't touch your files or your options.
+
+Three environment variables help with this kind of testing: `HACBREWPACKLZ_SETTINGS` points at another settings file, and for the GUI, `HACBREWPACKLZ_GUI_THEME=light` or `dark` and `HACBREWPACKLZ_GUI_DPI=144` force a look without changing Windows' settings.

@@ -31,9 +31,7 @@ internal sealed class NspWriter : IDisposable
         _path = path;
         _partPath = path + ".part";
         _expectedFiles = contentCount + 1;
-
-        int nameTable = Align(contentCount * (NcaNameLength + 1) + MetaNcaNameLength + 1, 0x20);
-        _dataStart = 0x10 + _expectedFiles * PfsEntrySize + nameTable;
+        _dataStart = HeaderSize(contentCount);
 
         _file = new FileStream(_partPath, FileMode.Create, FileAccess.ReadWrite, FileShare.None, 1 << 20);
         _file.SetLength(_dataStart);
@@ -42,6 +40,12 @@ internal sealed class NspWriter : IDisposable
         // On Windows these also cover Ctrl-Break and closing the console window, so a stopped build leaves no partial file.
         foreach (var signal in new[] { PosixSignal.SIGINT, PosixSignal.SIGQUIT, PosixSignal.SIGHUP, PosixSignal.SIGTERM })
             _signals.Add(PosixSignalRegistration.Create(signal, _ => Abandon()));
+    }
+
+    public static long HeaderSize(int contentCount)
+    {
+        int nameTable = Align(contentCount * (NcaNameLength + 1) + MetaNcaNameLength + 1, 0x20);
+        return 0x10 + (contentCount + 1) * PfsEntrySize + nameTable;
     }
 
     public NcaInfo WriteNca(NcaWriter writer, string label, NcaContentType type, ulong titleId, NcaSection?[] sections, RSA? signer,
@@ -53,7 +57,7 @@ internal sealed class NspWriter : IDisposable
         var info = writer.Write(_file, type, titleId, sections, signer, progress, contentIndex, sdkVersion);
         progress.Done();
         _files.Add((info.Id + extension, start - _dataStart, info.Size));
-        Console.WriteLine($"  {info.Id}{extension} ({ProgressReporter.Format(info.Size)})");
+        Ui.Detail($"  {info.Id}{extension} ({ProgressReporter.Format(info.Size)})");
         return info;
     }
 

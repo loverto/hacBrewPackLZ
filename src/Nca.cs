@@ -39,6 +39,29 @@ internal static class NcaSections
 
     private const int Pfs0Alignment = 0x200;
 
+    public static long Pfs0SectionSize(long pfs0Size, int hashBlockSize)
+    {
+        long table = (pfs0Size + hashBlockSize - 1) / hashBlockSize * 0x20;
+        return Pfs0DataOffset(table) + pfs0Size;
+    }
+
+    public static long RomFsSectionSize(long imageSize)
+    {
+        long data = imageSize + IvfcBuilder.PadSize(imageSize);
+        return IvfcBuilder.HashLevelsSize(data) + data;
+    }
+
+    /// <param name="storedSize">The compressed blocks and raw runs, before the table.</param>
+    public static long CompressedRomFsSectionSize(long storedSize, int tableEntries)
+    {
+        long aligned = (storedSize + IvfcBuilder.BlockSize - 1) & ~(IvfcBuilder.BlockSize - 1L);
+        long data = aligned + BucketTree.NodeStorageSize(tableEntries) + BucketTree.EntryStorageSize(tableEntries);
+        return IvfcBuilder.HashLevelsSize(data) + data;
+    }
+
+    /// <summary>hacBrewPack always pads the table, by a whole 0x200 when it is already aligned.</summary>
+    private static long Pfs0DataOffset(long tableSize) => tableSize + (Pfs0Alignment - tableSize % Pfs0Alignment);
+
     /// <summary>PFS0 section: a SHA-256 table over the partition, then the partition itself.</summary>
     public static NcaSection Pfs0(DataSource pfs0, int hashBlockSize, bool encrypted)
     {
@@ -53,8 +76,7 @@ internal static class NcaSections
         }
         pfs0.Release();
 
-        // hacBrewPack always pads the table, by a whole 0x200 when it is already aligned.
-        long pfs0Offset = table.Length + (Pfs0Alignment - table.Length % Pfs0Alignment);
+        long pfs0Offset = Pfs0DataOffset(table.Length);
 
         var header = NewFsHeader(fsType: 1, hashType: 2, encrypted);
         var h = header.AsSpan();
@@ -194,9 +216,12 @@ internal static class Pfs0Builder
 
 internal sealed class NcaWriter(byte[] headerKey, byte[] keyAreaEncryptionKey, byte[] sectionKey, int keyGeneration, uint sdkVersion)
 {
+    public const int HeaderRegionSize = 0xC00;
+
     private const int SectorSize = 0x200;
     private const int ChunkSize = 1 << 20;
-    private const int HeaderRegionSize = 0xC00;
+
+    public static long AlignToSector(long size) => Align(size, SectorSize);
 
     /// <summary>Encrypts and streams one NCA to <paramref name="output"/> and returns its SHA-256 and size.</summary>
     public NcaInfo Write(Stream output, NcaContentType contentType, ulong titleId, NcaSection?[] sections, RSA? signer, ProgressReporter? progress,

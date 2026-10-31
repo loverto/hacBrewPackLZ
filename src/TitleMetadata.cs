@@ -34,7 +34,7 @@ internal static class Npdm
         if (titleId < MinTitleId || titleId > MaxTitleId)
             throw new ToolException($"Invalid title id {titleId:x16}, the valid range is {MinTitleId:x16} - {MaxTitleId:x16}");
         if (titleId > 0x01FFFFFFFFFFFFFF)
-            Console.WriteLine($"Warning: title id {titleId:x16} is outside the usual application range");
+            Ui.Warn($"Title id {titleId:x16} is outside the usual application range");
 
         if (titleIdOverride != 0)
             BinaryPrimitives.WriteUInt64LittleEndian(npdm.AsSpan(aci0 + 0x10), titleIdOverride);
@@ -174,11 +174,13 @@ internal sealed class ContentMeta
         };
     }
 
+    public int RebuiltSize(int recordCount) => HeaderSize + ExtendedHeaderSize + recordCount * RecordSize + 0x20;
+
     /// <summary>A copy of this content meta with a new version and new content records.</summary>
     public byte[] Rebuild(uint version, uint? requiredSystemVersion, IReadOnlyList<ContentRecord> records)
     {
         int prefix = HeaderSize + ExtendedHeaderSize;
-        var cnmt = new byte[prefix + records.Count * RecordSize + 0x20];
+        var cnmt = new byte[RebuiltSize(records.Count)];
         var c = cnmt.AsSpan();
         Raw.AsSpan(0, prefix).CopyTo(c);
         BinaryPrimitives.WriteUInt32LittleEndian(c[8..], version);
@@ -229,9 +231,11 @@ internal static class Cnmt
         }
     }
 
+    public static int BuiltSize(int recordCount) => 0x20 + 0x10 + recordCount * 0x38 + 0x20;
+
     public static byte[] Build(ulong titleId, uint titleVersion, uint requiredSystemVersion, IReadOnlyList<ContentRecord> records)
     {
-        var cnmt = new byte[0x20 + 0x10 + records.Count * 0x38 + 0x20];
+        var cnmt = new byte[BuiltSize(records.Count)];
         var c = cnmt.AsSpan();
         BinaryPrimitives.WriteUInt64LittleEndian(c, titleId);
         BinaryPrimitives.WriteUInt32LittleEndian(c[8..], titleVersion);

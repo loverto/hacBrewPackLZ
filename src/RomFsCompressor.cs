@@ -43,6 +43,24 @@ internal static class RomFsCompressor
     [ThreadStatic] private static Lz4Encoder? t_encoder;
     [ThreadStatic] private static byte[]? t_check;
 
+    /// <summary>Average padding in front of a compressed block, from the 0x10 alignment.</summary>
+    public const int AveragePadding = 8;
+
+    /// <summary>
+    /// A block has to save more than it costs: splitting a raw run adds table entries and padding, and every read has
+    /// to decode it. Anything that misses this capacity comes back as -1 and is stored raw.
+    /// </summary>
+    public static int CompressCapacity(int length) => length - Math.Max(length / 256, MinimumSaving);
+
+    /// <summary>What a block would take up as a compressed entry with its padding, or 0 if it would be stored raw.</summary>
+    public static int CompressedBlockSize(byte[] input, int offset, int length, int level)
+    {
+        var encoder = t_encoder ??= new Lz4Encoder();
+        var scratch = t_check ??= new byte[Lz4Encoder.MaxBlockSize];
+        int compressed = encoder.Compress(input, offset, length, scratch, 0, CompressCapacity(length), level);
+        return compressed > 0 ? compressed + AveragePadding : 0;
+    }
+
     public static CompressedData Run(DataSource image, FileStream payload, int blockSize, int level, int threads, ProgressReporter progress)
     {
         int blocksPerBatch = Math.Max(threads * 32, 64) * (0x10000 / blockSize);
@@ -141,10 +159,7 @@ internal static class RomFsCompressor
         var encoder = t_encoder ??= new Lz4Encoder();
         var check = t_check ??= new byte[Lz4Encoder.MaxBlockSize];
 
-        // A block has to save more than it costs: splitting a raw run adds table entries and padding, and every read
-        // has to decode it. Anything that misses this capacity comes back as -1 and is stored raw.
-        int capacity = length - Math.Max(length / 256, MinimumSaving);
-        int compressed = encoder.Compress(batch.Input, offset, length, batch.Output, offset, capacity, level);
+        int compressed = encoder.Compress(batch.Input, offset, length, batch.Output, offset, CompressCapacity(length), level);
         if (compressed > 0)
         {
             int decoded = Lz4Decoder.Decode(batch.Output, offset, compressed, check, 0, check.Length);
@@ -178,6 +193,7 @@ internal static class RomFsCompressor
                 if (inner is not OperationCanceledException)
                     throw new ToolException(inner.Message);
             }
+            throw new OperationCanceledException();
         }
     }
 

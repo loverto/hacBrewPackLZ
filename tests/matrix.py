@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """End-to-end test matrix. Prints no key material. See README.md. usage: matrix.py <section> [...]
-Sections: prepare diff options edges matrix l2. "prepare" must have run once before the others."""
-import hashlib, os, shutil, signal, struct, subprocess, sys, time
+Sections: prepare batch analyze diff options edges matrix l2. "prepare" must have run once before the others."""
+import hashlib, os, re, shutil, signal, struct, subprocess, sys, time
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from cryptography.hazmat.primitives import hashes
@@ -61,6 +61,75 @@ def build(name, *args, dirs=None):
     nsp = os.path.join(d, nsps[0]) if nsps else None
     ok = rc == 0 and nsp is not None and 'OK: all checks passed' in out
     return ok, nsp, out, took
+
+
+def estimated(out):
+    """The size in bytes and the margin from the analyze command, for the first title it reports."""
+    found = re.search(r'In bytes:\s+(\d+) \+/- (\d+)', out)
+    return (int(found.group(1)), int(found.group(2))) if found else (None, None)
+
+
+def check_estimate(name, out, actual, exact):
+    size, margin = estimated(out)
+    if size is None:
+        report(name, False, out[-300:])
+    elif exact:
+        report(name, size == actual and margin == 0, f'estimated {size}, made {actual}')
+    else:
+        # Small titles are read completely, leaving only the padding between blocks as an average.
+        slack = margin + max(actual // 200, 256 << 10)
+        report(name, abs(size - actual) <= slack, f'estimated {size} +/- {margin}, made {actual}')
+
+
+def section_analyze():
+    """The estimate is exact wherever nothing needs guessing, and otherwise within its own margin."""
+    dirs = ['--exefsdir', os.path.join(T1, 'exefs'), '--romfsdir', os.path.join(T1, 'romfs'), '--logodir', os.path.join(T1, 'logo'), '--controldir', os.path.join(T1, 'control')]
+    extras = fresh('analyze_extras')
+    html, legal = os.path.join(extras, 'h'), os.path.join(extras, 'l')
+    write(os.path.join(html, 'index.html'), b'<html></html>' * 100)
+    write(os.path.join(legal, 'legalinfo.xml'), b'<x/>' * 200)
+
+    builds = [
+        ('compressed', [], False),
+        ('level 1, 4K blocks', ['--level', '1', '--blocksize', '4K'], False),
+        ('no compression', ['--nocompress'], True),
+        ('no compression, html and legal', ['--nocompress', '--htmldocdir', html, '--legalinfodir', legal], True),
+        ('no compression, no logo', ['--nocompress', '--nologo'], True),
+        ('no RomFS', ['--noromfs'], True),
+    ]
+    for name, args, exact in builds:
+        d = fresh('analyze_build')
+        rc, out = run([TOOL, 'analyze', '-k', KEYS] + dirs + args)
+        rc2, _ = run([TOOL, '-k', KEYS, '--nspdir', d] + dirs + args)
+        made = [f for f in os.listdir(d) if f.endswith('.nsp')]
+        report(f'analyze writes nothing, then build: {name}', rc == 0 and rc2 == 0 and len(made) == 1, out[-300:] if rc else '')
+        if made:
+            check_estimate(f'build estimate: {name}', out, os.path.getsize(os.path.join(d, made[0])), exact)
+
+    for variant in ('plain', 'compressed_update', 'compressed_both'):
+        d = fresh('analyze_' + variant)
+        rc, out = run([sys.executable, '-I', os.path.join(S, 'make_patch_test.py'), KEYS, TOOL, T1, d, variant])
+        if rc != 0:
+            report(f'{variant}: test title generated', False, out[-300:])
+            continue
+        base, update = os.path.join(d, 'base.nsp'), os.path.join(d, 'update.nsp')
+        for name, args, exact in (('compressed', [], False), ('no compression', ['--nocompress'], True), ('unsigned', ['--nocompress', '--nosignncasig2'], True)):
+            rc, out = run([TOOL, 'analyze', '-k', KEYS, base, update] + args)
+            target = os.path.join(d, 'out_' + name.split()[0])
+            rc2, _ = run([TOOL, 'convert', '-k', KEYS, base, update, '--nspdir', target] + args)
+            made = os.listdir(target) if rc2 == 0 else []
+            if rc != 0 or len(made) != 1:
+                report(f'{variant} {name}: analyze and convert', False, out[-300:])
+                continue
+            check_estimate(f'{variant} estimate: {name}', out, os.path.getsize(os.path.join(target, made[0])), exact)
+
+        rc, out = run([TOOL, 'analyze', '-k', KEYS, update])
+        report(f'{variant}: analyze refuses an update alone and says why', 'without its base game' in out)
+
+    d = fresh('analyze_nothing')
+    before = set(os.listdir(d))
+    rc, out = run([TOOL, 'analyze', '-k', KEYS] + dirs, cwd=d)
+    report('analyze leaves nothing behind', rc == 0 and set(os.listdir(d)) == before, str(os.listdir(d)))
 
 
 def section_prepare():

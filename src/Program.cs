@@ -6,41 +6,40 @@ namespace HacBrewPackLz;
 
 internal static class Program
 {
-    private static readonly string[] DefaultKeyNames = ["keys.dat", "keys.txt", "keys.ini", "prod.keys"];
-
     private static int Main(string[] args)
     {
-        // Started by dropping files on it or double clicking: the window would vanish before anyone could read it.
-        bool ownsWindow = OwnsConsoleWindow();
-        if (!Console.IsOutputRedirected)
+        bool isConsole = !Console.IsOutputRedirected;
+        bool canAsk = isConsole && !Console.IsInputRedirected;
+        bool colors = isConsole && Terminal.EnableVirtualTerminal();
+        if (isConsole)
             Console.OutputEncoding = Encoding.UTF8;
-        Console.WriteLine("hacBrewPackLZ v1.1.0");
+
+        // Started by double clicking or by dropping files on it, the window is ours and would vanish when the program ends.
+        bool ownsWindow = OwnsConsoleWindow();
+        if (canAsk && colors)
+        {
+            if (args is ["menu"])
+                return Tui.Run([]);
+            if (ownsWindow && args.All(a => !a.StartsWith('-') && (File.Exists(a) || Directory.Exists(a))))
+                return Tui.Run(args);
+        }
+
+        Ui.Sink = colors ? new ConsoleSink() : new PlainSink();
+        Ui.Heading($"{AppInfo.Name} v{AppInfo.Version}");
 
         int result = 1;
         try
         {
             result = Run(args, ownsWindow);
         }
-        catch (ToolException e)
+        catch (Exception e) when (e is ToolException or IOException or UnauthorizedAccessException or CryptographicException)
         {
-            Console.Error.WriteLine($"Error: {e.Message}");
-        }
-        catch (IOException e)
-        {
-            Console.Error.WriteLine($"Error: {e.Message}");
-        }
-        catch (UnauthorizedAccessException e)
-        {
-            Console.Error.WriteLine($"Error: {e.Message}");
-        }
-        catch (CryptographicException e)
-        {
-            Console.Error.WriteLine($"Error: {e.Message}");
+            Ui.Error($"Error: {e.Message}");
         }
 
-        if (ownsWindow && !Console.IsInputRedirected)
+        if (ownsWindow && canAsk)
         {
-            Console.WriteLine();
+            Ui.Info("");
             Console.Write("Press Enter to close this window");
             Console.ReadLine();
         }
@@ -53,53 +52,34 @@ internal static class Program
             return Verifier.Run(args[1..]);
         if (args.Contains("-h") || args.Contains("--help") || (args.Length == 0 && ownsWindow))
         {
-            Console.WriteLine(Options.Usage);
+            Console.Write(HelpText.Plain(Console.IsOutputRedirected ? 100 : Terminal.Width - 1));
             return 0;
         }
 
         var mode = BatchMode.Ask;
-        if (args.Length > 0 && args[0] == "convert")
+        if (args.Length > 0 && args[0] is "convert" or "extract" or "analyze")
         {
-            mode = BatchMode.Convert;
+            mode = args[0] switch
+            {
+                "convert" => BatchMode.Convert,
+                "extract" => BatchMode.Extract,
+                _ => BatchMode.Analyze,
+            };
             args = args[1..];
         }
-        else if (args.Length > 0 && args[0] == "extract")
-        {
-            mode = BatchMode.Extract;
-            args = args[1..];
-        }
-        bool isBatch = mode != BatchMode.Ask;
 
         var options = Options.Parse(args);
-        var keyset = Keyset.Load(FindKeyset(options.KeysetPath));
-        if (isBatch || options.Inputs.Count > 0)
+        if (mode == BatchMode.Analyze && options.Inputs.Count == 0)
+            return Analyzer.ReportBuild(options);
+
+        var keyset = Keyset.Load(Keyset.Find(options.KeysetPath));
+        if (mode != BatchMode.Ask || options.Inputs.Count > 0)
             return Batch.Run(options, keyset, mode);
 
         int result = new Builder(options, keyset).Run();
         if (result == 0 && options.VerifyAfterBuild)
             result = Verifier.RunAfterBuild(options, keyset);
         return result;
-    }
-
-    public static string FindKeyset(string? path)
-    {
-        if (path is not null)
-        {
-            if (!File.Exists(path))
-                throw new ToolException($"Keyset file '{path}' not found");
-            return path;
-        }
-
-        string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        var candidates = DefaultKeyNames.Select(name => Path.GetFullPath(name))
-            .Concat(DefaultKeyNames.Select(name => Path.Combine(AppContext.BaseDirectory, name)))
-            .Append(Path.Combine(home, ".switch", "prod.keys"));
-        foreach (var candidate in candidates)
-        {
-            if (File.Exists(candidate))
-                return candidate;
-        }
-        throw new ToolException("No keyset file found. Put prod.keys beside this program, or use -k to point at one");
     }
 
     private static bool OwnsConsoleWindow()

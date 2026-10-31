@@ -26,6 +26,38 @@ internal sealed class Keyset
 
     public byte[]? TryTitleKey(string rightsId) => _titleKeys.GetValueOrDefault(rightsId);
 
+    private static readonly string[] DefaultNames = ["keys.dat", "keys.txt", "keys.ini", "prod.keys"];
+
+    /// <summary>Whether a dropped file is meant as a keyset rather than as something to convert.</summary>
+    public static bool LooksLikeKeyFile(string path)
+    {
+        string name = Path.GetFileName(path);
+        return !name.Equals("title.keys", StringComparison.OrdinalIgnoreCase)
+            && (Path.GetExtension(name).Equals(".keys", StringComparison.OrdinalIgnoreCase) || DefaultNames.Contains(name, StringComparer.OrdinalIgnoreCase));
+    }
+
+    /// <summary>The given file, or the first keyset found in the current folder, beside the program, or in ~/.switch.</summary>
+    public static string Find(string? path)
+    {
+        if (path is not null)
+        {
+            if (!File.Exists(path))
+                throw new ToolException($"Keyset file '{path}' not found");
+            return path;
+        }
+
+        string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var candidates = DefaultNames.Select(name => Path.GetFullPath(name))
+            .Concat(DefaultNames.Select(name => Path.Combine(AppContext.BaseDirectory, name)))
+            .Append(Path.Combine(home, ".switch", "prod.keys"));
+        foreach (var candidate in candidates)
+        {
+            if (File.Exists(candidate))
+                return candidate;
+        }
+        throw new ToolException("No keyset file found. Put prod.keys beside this program, or use -k to point at one");
+    }
+
     /// <summary>Also reads title.keys from the same folder when it exists.</summary>
     public static Keyset Load(string path)
     {

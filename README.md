@@ -4,16 +4,17 @@ Builds installable NSPs like [hacBrewPack](https://github.com/rlaphoenix/hacBrew
 
 The game still sees its original files. Nothing is recompressed or converted: the console's FS driver decompresses blocks transparently when they are read. This shrinks rebuilds of games that shipped with compression, which otherwise come out larger than the original.
 
-It can also take existing NSPs directly: extract them, convert them to compressed NSPs in batch, and repack a base game and its update into a single NSP, with no other tools needed.
+It can also take existing NSPs directly: extract them, convert them to compressed NSPs in batch, repack a base game and its update into a single NSP, and tell you how small the result will be before you commit to it, with no other tools needed.
 
 Your input files and folders are never written to. hacBrewPack patches `main.npdm` and `control.nacp` on disk; this tool patches copies in memory, so there is no backup folder.
 
 ## Download
 
-Get a build from this repository's Releases page. Each one is a single file and needs no .NET install. Keys are not included: pass your own with `-k`.
+Get a build from this repository's Releases page. Each one is a single file and needs no .NET install. Keys are not included: put your own `prod.keys` beside the program, or point at it with `-k`.
 
 | File | For | Status |
 |---|---|---|
+| `hacbrewpacklz-gui.exe` | Windows x64, the windowed version | Same engine as the console program |
 | `hacbrewpacklz.exe` | Windows x64 | Passes the full test suite |
 | `hacbrewpacklz-linux-x64` | Linux x64, with OpenSSL installed | Output is byte-identical to the Windows build's |
 | `hacbrewpacklz-macos-arm64` | Mac with Apple silicon | Not yet run on a Mac |
@@ -27,9 +28,50 @@ The Mac builds are unsigned, and macOS won't run an unsigned program on Apple si
 xattr -d com.apple.quarantine hacbrewpacklz-macos-arm64; chmod +x hacbrewpacklz-macos-arm64; codesign -s - hacbrewpacklz-macos-arm64
 ```
 
+## Ways to use it
+
+**The GUI** is `hacbrewpacklz-gui.exe`, for Windows. Drop NSP files or folders on it, pick them with **Add files** or **Add folder**, or use **Search a location** to look through a folder or drive and tick the ones you want. Then choose **Analyze**, **Compress** or **Extract**. **Options** has every setting there is, and the **...** menu has building from folders and checking an NSP. It follows Windows' light or dark setting and shows a long job on its taskbar button.
+
+**The home screen** is what you get by double clicking `hacbrewpacklz.exe` or dropping files on it. It takes over the console window and stays open until you press Q. It draws itself to fit, so you can resize the window to anything without the text wrapping. Drop files on it, then press a key: **C** compress, **A** analyze, **E** extract, **O** options. On Linux and Mac, `hacbrewpacklz menu` opens it.
+
+**The command line** works as before, for scripts and for typing commands yourself. Its output stays in the scrollback, and is plain text when sent to a file or another program.
+
+What you choose in the GUI or on the home screen is remembered in `%APPDATA%\hacBrewPackLZ\settings.txt`. The command line only goes by what you give it.
+
+## Knowing the size beforehand
+
+Analyze tells you how large the finished NSP will be, without writing anything:
+
+```
+hacbrewpacklz analyze -k prod.keys "D:\My Games"
+```
+
+```
+Example Game [0100000000000000]: base v0
+  Now:        4.19 GB
+  After:      about 1.10 GB (give or take 74.1 MB)
+  In bytes:   1181116006 +/- 77698662
+  Saved:      3.09 GB (74%)
+  Game data:  4.16 GB compresses to 1.07 GB (26%)
+```
+
+Everything but the compressed data is worked out exactly from the headers, so without compression the figure is right to the byte. For the compressed data, a spread of regions from across the game is really compressed, with the same encoder, level and block size the real run would use. The margin is measured from how much those regions differ, and should hold 19 times out of 20.
+
+On a USB hard drive this took about 10 seconds a title. It reads at least 512 regions, and a faster disk gets a larger sample in about 4 seconds, which narrows the margin. Five retail games against what really came out:
+
+| Before | Estimate | Actual |
+|---|---|---|
+| 73.3 MB | 36.8 MB | 36.8 MB |
+| 2.81 GB | 2.07 GB, give or take 85 MB | 2.14 GB |
+| 3.88 GB | 1.98 GB, give or take 96 MB | 1.98 GB |
+| 4.19 GB | 1.10 GB, give or take 74 MB | 1.07 GB |
+| 5.75 GB | 5.57 GB, give or take 41 MB | 5.56 GB |
+
+Hashes aren't checked while analyzing, since that would mean reading everything, so a damaged file or an update on the wrong base game only shows up when you really convert it.
+
 ## Converting and extracting NSPs
 
-The easiest way on Windows: put `prod.keys` beside the program, then drop NSP files or folders onto it. It lists what it found and asks whether to compress or extract. From a command line:
+The easiest way is the GUI or the home screen, above. From a command line:
 
 ```
 hacbrewpacklz convert -k prod.keys "Game [BASE].nsp" "Game [UPD].nsp" --verify
@@ -146,6 +188,8 @@ Only Application NSPs are built, as with hacBrewPack. Update and DLC NSPs are no
 - **Repacking retail games**, a base with a classic update (726 files, 6.1 GB) and a retail compressed base with a retail compressed update (2,117 files, 6.7 GB) both came out byte-identical to LibHac's own patching of the originals. The second NSP is smaller than the retail base alone: 2.14 GiB against 2.32 GiB.
 - **Repacked games on a real console**: a repacked retail game has been installed and run on a console, and works (2026-10-30).
 - **On a real console**, the self-test below passes (2026-10-30), so the firmware's own FS driver mounts the compression layer and returns the correct bytes for sequential, unaligned, very large and random reads. A full game has not been reported yet, and no retail compressed NCA was available to compare the layout against.
+- **The home screen** has been driven in a real console window from 133 columns down to a tiny window, with a file dropped on it and a job run, and nothing wrapped or reached the edge.
+- **The GUI** has been walked through window by window with a real job, the Stop button, closing part way through, and a real drag and drop. Being drawn directly on the Windows API, it isn't visible to screen readers.
 - **On Linux**, run under WSL1, the x64 build produced NCAs byte-identical to the Windows build's from the same input, and `verify` passed.
 - **On Mac**, the builds have never been run. They have only been confirmed to be valid programs for their processors.
 
@@ -166,6 +210,12 @@ dotnet publish hacbrewpacklz.csproj -c Release -r win-x64 -o <output folder>
 ```
 
 This gives one native `.exe` with no .NET dependency. It needs the .NET SDK and the Visual Studio C++ linker, and the folder holding `vswhere.exe` (`C:\Program Files (x86)\Microsoft Visual Studio\Installer`) must be on `PATH`. `dotnet build -c Release` is enough for testing and needs only the SDK.
+
+The GUI is built the same way, for Windows only:
+
+```
+dotnet publish gui\hacbrewpacklz-gui.csproj -c Release -r win-x64 -o <output folder>
+```
 
 Native compilation can't target Linux or Mac from Windows, so those builds bundle the .NET runtime instead, which needs only the SDK. Use `-r linux-x64`, `-r osx-x64` or `-r osx-arm64`:
 

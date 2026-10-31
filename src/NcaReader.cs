@@ -20,7 +20,8 @@ internal sealed class NspArchive : IDisposable
     public NspArchive(string path)
     {
         FilePath = path;
-        _handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        // Sharing delete: a list of inputs in the console screen or the GUI shouldn't stop anyone tidying up their files.
+        _handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
         Length = RandomAccess.GetLength(_handle);
         _file = new HandleSource(_handle, Length);
         try
@@ -262,8 +263,9 @@ internal sealed class NcaFile
         return new IndirectSource(original, physical, table, section.IndirectHeader, Name);
     }
 
-    /// <summary>The plain RomFS image of a section, with hash checking and decompression applied.</summary>
-    public DataSource OpenRomFsImage(NcaFsSection section, NcaFile? baseNca)
+    /// <summary>The plain RomFS image of a section, with decompression and normally hash checking applied.</summary>
+    /// <param name="verify">False only for estimates: hash blocks are large, so checking them defeats reading a small sample.</param>
+    public DataSource OpenRomFsImage(NcaFsSection section, NcaFile? baseNca, bool verify = true)
     {
         if (section.FsType != NcaFsSection.FsRomFs)
             throw new ToolException($"{Name} section {section.Index} is not a RomFS");
@@ -273,14 +275,14 @@ internal sealed class NcaFile
         var what = $"{Name} section {section.Index}";
         DataSource data = section.HashType switch
         {
-            NcaFsSection.HashIntegrity or NcaFsSection.HashIntegritySha3 => OpenIntegrityData(section, logical, what, hint),
+            NcaFsSection.HashIntegrity or NcaFsSection.HashIntegritySha3 => OpenIntegrityData(section, logical, what, hint, verify),
             _ => throw new ToolException($"{what} has a RomFS with hash type {section.HashType}, which isn't supported"),
         };
         return section.HasCompression ? OpenCompressed(section, data) : data;
     }
 
-    public Pfs0Archive OpenPfs0(NcaFsSection section, NcaFile? baseNca) =>
-        Pfs0Archive.Open(OpenLogical(section, baseNca), section, $"{Name} section {section.Index}");
+    public Pfs0Archive OpenPfs0(NcaFsSection section, NcaFile? baseNca, bool verify = true) =>
+        Pfs0Archive.Open(OpenLogical(section, baseNca), section, $"{Name} section {section.Index}", verify);
 
     private byte[] ContentKey => _contentKey ??= ResolveContentKey();
 
@@ -310,7 +312,7 @@ internal sealed class NcaFile
         return table;
     }
 
-    private DataSource OpenIntegrityData(NcaFsSection section, DataSource logical, string what, string hint)
+    private DataSource OpenIntegrityData(NcaFsSection section, DataSource logical, string what, string hint, bool wantVerify)
     {
         var h = section.Header.AsSpan();
         if (!h.Slice(0x08, 4).SequenceEqual("IVFC"u8))
@@ -320,9 +322,9 @@ internal sealed class NcaFile
             throw new ToolException($"{what} has {layers} IVFC layers");
 
         // SHA-3 trees exist in the format but SHA-3 isn't available on every OS this runs on: read them unchecked.
-        bool verify = section.HashType == NcaFsSection.HashIntegrity;
-        if (!verify)
-            Console.WriteLine($"Warning: {what} uses a SHA-3 hash tree, so its data can't be checked");
+        bool verify = wantVerify && section.HashType == NcaFsSection.HashIntegrity;
+        if (wantVerify && !verify)
+            Ui.Warn($"{what} uses a SHA-3 hash tree, so its data can't be checked");
 
         byte[] hashes = h.Slice(0xC8, 0x20).ToArray();
         int levels = layers - 1;
@@ -340,11 +342,12 @@ internal sealed class NcaFile
                 var data = new SubSource(logical, offset, size);
                 return verify ? new VerifiedSource(data, hashes, 1 << order, what, hint) : data;
             }
+            if (!verify)
+                continue;
 
             var bytes = new byte[size];
             logical.Read(offset, bytes, 0, bytes.Length);
-            if (verify)
-                VerifiedSource.CheckBlocks(new BytesSource(bytes), 0, size, hashes, 1 << order, what, hint);
+            VerifiedSource.CheckBlocks(new BytesSource(bytes), 0, size, hashes, 1 << order, what, hint);
             hashes = bytes;
         }
         throw new InvalidOperationException();
@@ -751,7 +754,7 @@ internal sealed class Pfs0Archive
         return bytes;
     }
 
-    public static Pfs0Archive Open(DataSource logical, NcaFsSection section, string what)
+    public static Pfs0Archive Open(DataSource logical, NcaFsSection section, string what, bool verify = true)
     {
         if (section.FsType != NcaFsSection.FsPartition)
             throw new ToolException($"{what} is not a PFS0");
@@ -768,7 +771,7 @@ internal sealed class Pfs0Archive
             throw new ToolException($"{what} has an invalid PFS0 layout");
 
         var data = new SubSource(logical, dataOffset, dataSize);
-        if (section.HashType == NcaFsSection.HashSha256)
+        if (verify && section.HashType == NcaFsSection.HashSha256)
         {
             var table = new byte[tableSize];
             logical.Read(tableOffset, table, 0, table.Length);
