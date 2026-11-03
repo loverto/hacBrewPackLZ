@@ -17,21 +17,31 @@
 
 namespace hbp {
 
+sys::Mutex g_socketsMutex;
+bool g_socketsTried = false, g_socketsStarted = false;
+
 /// The network for anything that needs it, started the once.
 bool startSockets() {
-    static sys::Mutex mutex;
-    static bool started = false, tried = false;
-    sys::Lock lock(mutex);
-    if (!tried) {
-        tried = true;
+    sys::Lock lock(g_socketsMutex);
+    if (!g_socketsTried) {
+        g_socketsTried = true;
         // Larger receive buffers than usual, which a game coming in from a PC needs to keep the network busy. Should the system not have
         // the room for them, the usual ones do too, only slower.
         SocketInitConfig config = *socketGetDefaultInitConfig();
         config.tcp_rx_buf_size = 0x40000;
         config.tcp_rx_buf_max_size = 0x200000;
-        started = R_SUCCEEDED(socketInitialize(&config)) || R_SUCCEEDED(socketInitializeDefault());
+        g_socketsStarted = R_SUCCEEDED(socketInitialize(&config)) || R_SUCCEEDED(socketInitializeDefault());
     }
-    return started;
+    return g_socketsStarted;
+}
+
+/// The network keeps some of the app's memory for itself until it's closed, and the homebrew loader can't start another program while it
+/// has, as Restart now after updating needs it to.
+void stopSockets() {
+    sys::Lock lock(g_socketsMutex);
+    if (g_socketsStarted)
+        socketExit();
+    g_socketsStarted = false;
 }
 
 namespace remote {

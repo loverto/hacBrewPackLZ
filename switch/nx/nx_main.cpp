@@ -18,6 +18,7 @@ using namespace hbp;
 
 namespace hbp {
 bool startSockets();
+void stopSockets();
 }
 
 namespace {
@@ -103,6 +104,8 @@ public:
         noteOpening("Closing the network");
         if (_sockets)
             curl_global_cleanup();
+        // Only once nothing's using it: the threads looking for PCs have stopped by now.
+        hbp::stopSockets();
         if (_nifm)
             nifmExit();
         noteOpening("Closing USB drives");
