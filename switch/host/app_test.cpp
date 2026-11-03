@@ -1323,6 +1323,24 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         _putenv_s("HBP_TEST_WORK_MEMORY", "");
     }
 
+    // Opened as an applet, it says so once, and what to do to have all the memory.
+    {
+        auto console = freshConsole();
+        HostPlatform platform(root, keys, console.get());
+        platform.limited = true;
+        App app(platform);
+        app.start();
+        Person person(app, shots);
+        person.waitFor([&] { return !app.snapshot().dialog.empty(); }, 30);
+        App::Snapshot said = app.snapshot();
+        report("opened as an applet, it says so, and how to have all the memory", said.dialog == "Opened as an applet" && said.dialogText.find("hold R") != std::string::npos, said.dialog + ": " + said.dialogText);
+        person.shot("real_applet");
+        person.press(ButtonA);
+        person.waitUntilIdle();
+        person.settle();
+        report("and only the once", app.snapshot().dialog.empty(), app.snapshot().dialog);
+    }
+
     // A compressed game shouldn't have the console ask for it to be updated before it starts.
     {
         Bytes raw(0x20 + 0x10 + 0x20);
@@ -2136,8 +2154,20 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         Person person(app, shots);
         person.waitUntilIdle();
         goToOption(person, app, "Compression");
+        auto shown = [&](const char* label) {
+            for (auto& option : app.snapshot().options) {
+                if (option.rfind(std::string(label) + ":", 0) == 0)
+                    return true;
+            }
+            return false;
+        };
+        report("with compression on, its own settings are there", shown("Minimum saving") && shown("Compression level") && shown("Block size"));
         person.press(ButtonRight);
         person.shot("real_options_no_compression");
+        App::Snapshot off = app.snapshot();
+        report("with it off, they're gone, and the focus stays on it", !shown("Minimum saving") && !shown("Compression level") && !shown("Block size") &&
+            off.optionFocus >= 0 && off.optionFocus < (int)off.options.size() && off.options[(size_t)off.optionFocus].rfind("Compression:", 0) == 0,
+            off.optionFocus >= 0 && off.optionFocus < (int)off.options.size() ? off.options[(size_t)off.optionFocus] : "nothing");
         goToTab(person, app, 0);
         person.waitUntilIdle();
         person.settle();
@@ -2241,6 +2271,13 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         goToTab(person, app, 1);
         person.waitUntilIdle();
         person.settle();
+        // With nothing saved to go by, Y only goes between all and none, and four times round leaves it as it was.
+        std::string offered;
+        for (int i = 0; i < 4; i++) {
+            offered += app.snapshot().tickHint + "; ";
+            person.press(ButtonY);
+        }
+        report("with compression off, Y doesn't offer what's worth it", offered.find("Worth it") == std::string::npos && !app.snapshot().rows.empty() && app.snapshot().rows[0].ticked, offered);
         person.press(ButtonX);
         App::Snapshot asked = app.snapshot();
         report("a game with no update gets asked about", asked.dialog.find("no update") != std::string::npos, asked.dialog);

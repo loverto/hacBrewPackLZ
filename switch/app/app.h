@@ -519,6 +519,7 @@ private:
     void toggleRow(int index);
     void tickAll(bool ticked);
     void tickWorthIt();
+    int tickActionCount() const;
     bool tickActionChangesLocked(TickAction action);
     TickAction nextTickActionLocked();
     static const char* tickActionLabel(TickAction action);
@@ -636,6 +637,8 @@ private:
     std::string _keysProblem;
     bool _dark = true;
     bool _memoryLimited = false;
+    /// Being opened as an applet has been said, as it is once each time.
+    bool _appletSaid = false;
     std::vector<Drive> _drives;
     bool _drivesChanged = false;
 

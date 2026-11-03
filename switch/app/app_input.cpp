@@ -136,8 +136,18 @@ void App::showWhatsWaiting() {
             notes += (notes.empty() ? "" : " ") + note;
         _notes.clear();
     }
-    if (!notes.empty())
+    if (!notes.empty()) {
         showMessage("Last time", notes);
+        return;
+    }
+
+    // Once each time it's opened as an applet, as that's what has it short of memory, and the way round it isn't anything anyone would guess.
+    if (_memoryLimited && !_appletSaid && _screen == Screen::Main) {
+        _appletSaid = true;
+        showMessage("Opened as an applet", format("Opened from the album, the app only gets %s of memory to work with. Big games may not fit, and compressing takes longer, as each new copy has to be read back from the card. "
+                                                  "For all the memory there is, hold R while starting any game: the homebrew menu opens in its place, and this app opened from there gets about 3 GB.",
+                                                  formatSize(sys::workMemory()).c_str()));
+    }
 }
 
 /// A USB drive can come and go at any time. Anything being written to one when it goes fails by itself, and otherwise the lists catch up.
@@ -292,12 +302,21 @@ void App::updateOptions(u32 pressed, const InputState& input, double dt) {
     // Not while one of them is being used, which is what asks for it.
     if (_rebuildOptions) {
         _rebuildOptions = false;
+        // The one that asked for it stays where the focus is, or More or Fewer settings, which changes its name when it's pressed.
+        std::string focused = _optionFocus >= 0 && _optionFocus < (int)_options.size() ? _options[(size_t)_optionFocus].label : "";
         buildOptions();
         _optionFocus = std::min(_optionFocus, (int)_options.size() - 1);
-        for (int i = 0; i < (int)_options.size(); i++) {
-            if (_options[(size_t)i].label == "More settings" || _options[(size_t)i].label == "Fewer settings")
-                _optionFocus = i;
+        int found = -1;
+        for (int i = 0; i < (int)_options.size() && found < 0; i++) {
+            if (_options[(size_t)i].label == focused)
+                found = i;
         }
+        for (int i = 0; i < (int)_options.size() && found < 0; i++) {
+            if (_options[(size_t)i].label == "More settings" || _options[(size_t)i].label == "Fewer settings")
+                found = i;
+        }
+        if (found >= 0)
+            _optionFocus = found;
         _dirty = true;
     }
     if (repeated(input.held, ButtonDown, dt) && _optionFocus < (int)_options.size() - 1) {

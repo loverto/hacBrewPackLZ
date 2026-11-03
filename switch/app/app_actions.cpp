@@ -83,15 +83,19 @@ bool App::tickActionChangesLocked(TickAction action) {
     return false;
 }
 
+/// How many ways the button goes round. With compression off, no game saves anything to go by, so there's nothing between all and none.
+int App::tickActionCount() const { return _settings.compress ? 3 : 2; }
+
 /// What pressing the button would do next, leaving out whatever wouldn't change anything.
 App::TickAction App::nextTickActionLocked() {
     static const TickAction order[] = {TickAction::All, TickAction::None, TickAction::WorthIt};
-    for (int i = 0; i < 3; i++) {
-        TickAction action = order[(_tickStep[_tab] + i) % 3];
+    int count = tickActionCount();
+    for (int i = 0; i < count; i++) {
+        TickAction action = order[(_tickStep[_tab] + i) % count];
         if (tickActionChangesLocked(action))
             return action;
     }
-    return order[_tickStep[_tab] % 3];
+    return order[_tickStep[_tab] % count];
 }
 
 const char* App::tickActionLabel(TickAction action) {
@@ -111,7 +115,7 @@ void App::cycleTicks() {
     {
         sys::Lock lock(_mutex);
         action = nextTickActionLocked();
-        _tickStep[_tab] = ((int)action + 1) % 3;
+        _tickStep[_tab] = ((int)action + 1) % tickActionCount();
     }
     switch (action) {
         case TickAction::All:
@@ -1066,6 +1070,8 @@ void App::buildOptions() {
     add(section, "Compression", "Off, games are repacked just as they are, with an update made part of the game and no ticket needed. That's quicker, and a game only comes out smaller if it had an update.", onOff(_settings.compress), [this](int) {
         _settings.compress = !_settings.compress;
         compressionChanged();
+        // What only goes with compressing comes and goes with it.
+        _rebuildOptions = true;
     });
     add(section, "Compression level", "1 is the fastest and 12 the smallest. 9 is a good balance. Each level has to be analyzed on its own.", [this] { return format("%d", _settings.level); }, [this](int direction) {
         _settings.level = std::max(1, std::min(12, _settings.level + direction));
@@ -1130,6 +1136,13 @@ void App::buildOptions() {
     if (!_settings.moreSettings) {
         _options.erase(std::remove_if(_options.begin(), _options.end(), [](const OptionItem& item) {
             return std::any_of(std::begin(Rarely), std::end(Rarely), [&](const char* label) { return item.label == label; });
+        }), _options.end());
+    }
+    // With compression off, nothing gets compressed or saves anything to go by, so these have nothing to say.
+    static const char* const OnlyWhenCompressing[] = {"Minimum saving", "Compression level", "Block size"};
+    if (!_settings.compress) {
+        _options.erase(std::remove_if(_options.begin(), _options.end(), [](const OptionItem& item) {
+            return std::any_of(std::begin(OnlyWhenCompressing), std::end(OnlyWhenCompressing), [&](const char* label) { return item.label == label; });
         }), _options.end());
     }
     _options.push_back(OptionItem{"", _settings.moreSettings ? "Fewer settings" : "More settings", "Compression level, checking what's written, updates and the rest of what rarely needs changing.", [] { return std::string(); }, [this](int) {
