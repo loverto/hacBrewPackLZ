@@ -4,6 +4,7 @@
 //   app_test -k keys folder shots real base.nsp update.nsp [other.nsp]
 //
 // With UPDATE_DIR set to a folder holding what tools\sign_release.py made for a program.bin of version 9.9.9, updating gets tried too.
+#include <winsock2.h>
 #include <windows.h>
 #include <psapi.h>
 #include <wincodec.h>
@@ -492,6 +493,49 @@ void goToTab(Person& person, App& app, int tab) {
         person.press(forward <= 1 ? ButtonR : ButtonL);
 }
 
+/// A PC that takes the connection and is never heard from again, as one that stops answering would be. Each connection is kept until
+/// it closes.
+class SilentPc {
+public:
+    explicit SilentPc(u16 port) {
+        WSADATA data;
+        WSAStartup(MAKEWORD(2, 2), &data);
+        _listening = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        sockaddr_in here = {};
+        here.sin_family = AF_INET;
+        here.sin_port = htons(port);
+        here.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        bind(_listening, (sockaddr*)&here, sizeof(here));
+        listen(_listening, 8);
+        _thread.start([this] {
+            while (true) {
+                SOCKET taken = accept(_listening, nullptr, nullptr);
+                if (taken == INVALID_SOCKET)
+                    return;
+                sys::Lock lock(_mutex);
+                _taken.push_back(taken);
+            }
+        }, -1, 1 << 16, false);
+    }
+    ~SilentPc() {
+        closesocket(_listening);
+        _thread.join();
+        for (SOCKET taken : _taken)
+            closesocket(taken);
+    }
+
+    int connections() {
+        sys::Lock lock(_mutex);
+        return (int)_taken.size();
+    }
+
+private:
+    SOCKET _listening;
+    sys::Thread _thread;
+    sys::Mutex _mutex;
+    std::vector<SOCKET> _taken;
+};
+
 /// Up and down to an option on the settings tab, wherever it is in the list.
 std::string optionValue(App& app, const std::string& label);
 
@@ -965,6 +1009,58 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         std::vector<remote::Peer> unnamed{peer("Desk", "Desk"), peer("USB", "")};
         remote::preferCable(unnamed);
         report("a PC on the cable that hasn't said its name leaves the network ones alone", unnamed.size() == 2);
+    }
+
+    // While the list of game files waits on a PC that's stopped answering, what's asked for still goes first.
+    auto waitingOnPc = [&] {
+        auto console = freshConsole();
+        sys::removeTree(root + "/sd/games");
+        // Whatever an earlier test left the settings at, PCs on the network are looked in.
+        for (const std::string& path : {root + "/data/settings.txt", root + "/config/settings.txt"}) {
+            if (!sys::exists(path))
+                continue;
+            std::string text = readText(path);
+            size_t at = text.find("frompcnetwork=0");
+            if (at != std::string::npos)
+                writeText(path, text.replace(at, 15, "frompcnetwork=1"));
+        }
+        {
+            HostPlatform platform(root, keys, console.get());
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            person.waitUntilIdle();
+            std::string before = getenv("HBP_TEST_PC") ? getenv("HBP_TEST_PC") : "";
+            {
+                SilentPc silent(25890);
+                _putenv_s("HBP_TEST_PC", "127.0.0.1:25890");
+                _putenv_s("HBP_TEST_PC_NAME", "Silent-PC");
+                goToTab(person, app, 1);
+                person.waitUntilIdle();
+                chooseInMenu(person, app, "Refresh the list");
+                person.waitFor([&] { return app.snapshot().scanning; }, 10);
+                sys::sleepMs(1000);
+                goToTab(person, app, 0);
+                report("with games ticked and game files waiting on a PC", app.snapshot().scanning && app.snapshot().dialog.empty(),
+                    format("%d connections to it, %s", silent.connections(), app.snapshot().dialog.c_str()));
+                double started = sys::now();
+                person.press(ButtonX);
+                person.waitFor([&] { return !app.snapshot().dialog.empty(); }, 60);
+                double waited = sys::now() - started;
+                report("compressing asks straight away all the same", app.snapshot().dialog.find("Compress") == 0 && waited < 5, format("%s after %.1f s", app.snapshot().dialog.c_str(), waited));
+                person.press(ButtonB);
+                _putenv_s("HBP_TEST_PC", before.c_str());
+                _putenv_s("HBP_TEST_PC_NAME", "");
+            }
+            person.waitUntilIdle();
+        }
+    };
+
+    // Only that, for when that's all that needs trying.
+    if (getenv("HBP_TEST_ONLY_WAITING")) {
+        waitingOnPc();
+        printf("%d passed, %d failed\n", g_passes, g_failures);
+        return g_failures > 0 ? 1 : 0;
     }
 
     // Only installing from a PC, for when that's all that needs trying.
@@ -2595,6 +2691,56 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             report("and game files come up afterwards", app.snapshot().dialog.empty() && !app.snapshot().scanning, app.snapshot().dialog);
         }
         sys::removeTree(root + "/sd/slow");
+    }
+
+    waitingOnPc();
+
+    // The same on the list of game files itself, while it comes up again with what was there last time.
+    {
+        const std::string& alone = nsps.size() > 2 ? nsps[2] : nsps[0];
+        sys::makeDirectories(root + "/sd/games");
+        {
+            Bytes bytes = readWhole(alone);
+            sys::File out(root + "/sd/games/alone.nsp", sys::File::Mode::Create);
+            out.write(0, bytes.data(), bytes.size());
+        }
+        sys::makeDirectories(root + "/sd/slow/1/2/3/4/5/6");
+        auto console = freshConsole();
+        {
+            HostPlatform platform(root, keys, console.get());
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            person.waitUntilIdle();
+            goToTab(person, app, 1);
+            person.waitUntilIdle();
+        }
+        {
+            HostPlatform platform(root, keys, console.get());
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            person.waitUntilIdle();
+            _putenv_s("HBP_TEST_SLOW_LIST_MS", "2000");
+            goToTab(person, app, 1);
+            person.waitFor([&] { return app.snapshot().scanning && !app.snapshot().rows.empty(); }, 10);
+            bool anyTicked = false;
+            for (auto& row : app.snapshot().rows)
+                anyTicked = anyTicked || row.ticked;
+            report("with a game file ticked and its list still coming up", anyTicked && app.snapshot().scanning, format("%d rows", (int)app.snapshot().rows.size()));
+            double started = sys::now();
+            person.press(ButtonX);
+            person.waitFor([&] { return !app.snapshot().dialog.empty(); }, 60);
+            double waited = sys::now() - started;
+            std::string dialog = app.snapshot().dialog;
+            report("pressing X on it asks straight away", !dialog.empty() && dialog.find("Nothing") == std::string::npos && waited < 5, format("%s after %.1f s", dialog.c_str(), waited));
+            person.press(ButtonB);
+            _putenv_s("HBP_TEST_SLOW_LIST_MS", "");
+            person.waitUntilIdle();
+            report("and the list comes up afterwards", app.snapshot().dialog.empty() && !app.snapshot().scanning && !app.snapshot().rows.empty(), app.snapshot().dialog);
+        }
+        sys::removeTree(root + "/sd/slow");
+        sys::removeTree(root + "/sd/games");
     }
 
     // The buttons: B to quit, L and R all the way round, and sorting in the menu.

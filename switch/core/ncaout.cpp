@@ -5,6 +5,7 @@
 #include <new>
 
 #include "lz4.h"
+#include "remote.h"
 
 namespace hbp {
 
@@ -162,7 +163,11 @@ void parallelFor(int threads, int count, const std::function<void(int, int)>& wo
 
     std::atomic<int> next{0};
     Failure failure;
+    // The threads that help with it give way whenever the one that asked for it would.
+    std::function<bool()> giveWay = remote::giveWay();
     auto body = [&](int worker) {
+        if (worker > 0)
+            remote::setGiveWay(giveWay);
         failure.guard([&] {
             while (true) {
                 while (sys::workerShouldWait(worker) && next.load() < count && !failure.failed())

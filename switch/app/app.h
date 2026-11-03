@@ -541,6 +541,7 @@ private:
     bool stopAsked() const;
     void doWhenFree(std::function<void()> action);
     bool canActNow();
+    void confirmTicked();
     void pressCompress();
     void pressInstall();
     void pressQuit();

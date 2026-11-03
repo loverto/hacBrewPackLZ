@@ -56,6 +56,8 @@ bool split(const std::string& path, std::string& id, std::string& inside) {
     return !id.empty();
 }
 
+thread_local std::function<bool()> t_giveWay;
+
 std::shared_ptr<Link> linkFor(const std::string& id) {
     sys::Lock lock(g_linksMutex);
     auto found = g_links.find(id);
@@ -115,6 +117,10 @@ Status ask(const std::string& path, Command command, i64 a, i64 b, Bytes& answer
                 link->transport = link->connect();
             sendRequest(*link->transport, command, a, b, inside);
             return receiveAnswer(*link->transport, answer);
+        } catch (const Cancelled&) {
+            // Called off part way through, it's not known where it's got to, so the next request goes on a new connection.
+            link->transport.reset();
+            throw;
         } catch (const ToolError&) {
             link->transport.reset();
             if (attempt > 0)
@@ -173,6 +179,12 @@ void preferCable(std::vector<Peer>& peers) {
 }
 
 bool isRemote(const std::string& path) { return path.compare(0, 3, "pc:") == 0; }
+
+void setGiveWay(std::function<bool()> check) { t_giveWay = std::move(check); }
+
+std::function<bool()> giveWay() { return t_giveWay; }
+
+bool shouldGiveWay() { return t_giveWay && t_giveWay(); }
 
 std::vector<sys::DirEntry> list(const std::string& path) {
     Bytes answer;

@@ -1,4 +1,5 @@
-// A PC to read game files from, for the tests: whatever HBP_TEST_PC points at, as address:port, over the network.
+// A PC to read game files from, for the tests: whatever HBP_TEST_PC points at, as address:port, over the network, called Test-PC unless
+// HBP_TEST_PC_NAME says otherwise.
 #ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -39,6 +40,7 @@ public:
     void send(const void* data, size_t size) override {
         const char* in = (const char*)data;
         while (size > 0) {
+            waitFor(POLLOUT);
             int sent = ::send(_socket, in, (int)size, 0);
             if (sent <= 0)
                 throw ToolError("The PC stopped answering over the network");
@@ -50,6 +52,7 @@ public:
     void receive(void* data, size_t size) override {
         char* out = (char*)data;
         while (size > 0) {
+            waitFor(POLLIN);
             int got = recv(_socket, out, (int)size, 0);
             if (got <= 0)
                 throw ToolError("The PC stopped answering over the network");
@@ -59,6 +62,22 @@ public:
     }
 
 private:
+    /// As on the console: a little at a time, so that whatever's waiting can give way, and no longer than it would otherwise wait.
+    void waitFor(short events) {
+        constexpr double MostSeconds = 20;
+        double started = sys::now();
+        while (true) {
+            if (shouldGiveWay())
+                throw Cancelled();
+            WSAPOLLFD ready = {_socket, events, 0};
+            int n = WSAPoll(&ready, 1, 100);
+            if (n > 0)
+                return;
+            if (n < 0 || sys::now() - started > MostSeconds)
+                throw ToolError("The PC stopped answering over the network");
+        }
+    }
+
     SOCKET _socket = INVALID_SOCKET;
 };
 
@@ -73,11 +92,13 @@ std::vector<Peer> peers(bool cable) {
     std::string host = address.substr(0, colon);
     u16 port = colon == std::string::npos ? TcpPort : (u16)atoi(address.c_str() + colon + 1);
     auto connect = [host, port] { return std::unique_ptr<Transport>(new TcpTransport(host, port)); };
-    std::vector<Peer> list{Peer{"Test-PC", "PC: Test-PC (network)", connect, "Test-PC"}};
+    const char* named = getenv("HBP_TEST_PC_NAME");
+    std::string name = named && *named ? named : "Test-PC";
+    std::vector<Peer> list{Peer{name, "PC: " + name + " (network)", connect, name}};
     // HBP_TEST_PC_CABLE has the same PC on a cable as well, which here is the network underneath.
     const char* both = getenv("HBP_TEST_PC_CABLE");
     if (cable && both && *both)
-        list.push_back(Peer{"USB", "PC: Test-PC (USB cable)", connect, "Test-PC"});
+        list.push_back(Peer{"USB", "PC: " + name + " (USB cable)", connect, name});
     preferCable(list);
     return list;
 }

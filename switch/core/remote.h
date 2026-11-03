@@ -37,6 +37,12 @@ void preferCable(std::vector<Peer>& peers);
 /// Something has come or gone since this was last asked.
 bool peersChanged();
 
+/// Whatever this thread is waiting on a PC for is called off as soon as this says so, with Cancelled, as a list that's coming up gives way
+/// to what's been asked for. Each platform's ways through look at it while they wait.
+void setGiveWay(std::function<bool()> check);
+std::function<bool()> giveWay();
+bool shouldGiveWay();
+
 constexpr u16 TcpPort = 25870;
 constexpr u16 BeaconPort = 25871;
 /// What a PC sends to say it's there: this, then the port it listens on and its name.

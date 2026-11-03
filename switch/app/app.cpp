@@ -3,6 +3,8 @@
 
 #include <cstdio>
 
+#include "../core/remote.h"
+
 namespace hbp {
 
 using namespace app;
@@ -325,7 +327,9 @@ void App::runInBackground(JobKind kind, std::function<void()> work) {
     _workerRunning = true;
     _dirty = true;
     _worker.start(
-        [this, work = std::move(work)] {
+        [this, kind, work = std::move(work)] {
+            // Waiting on a PC gives way when asked, as anything else this does: a list, when it's to give way to what's been asked for.
+            remote::setGiveWay([this, kind] { return _sink->stop.load() || (kind == JobKind::Scanning && _scanStop.load()); });
             try {
                 work();
             } catch (const Cancelled&) {
@@ -394,6 +398,7 @@ void App::startAnalyzing() {
     _dirty = true;
     _analyst.start(
         [this, keys = std::move(keys)] {
+            remote::setGiveWay([this] { return _sink->stop.load(); });
             try {
                 analyze(keys);
             } catch (const Cancelled&) {
@@ -431,6 +436,7 @@ void App::startWhatsDue() {
             return;
         auto action = std::move(_afterWork);
         _afterWork = nullptr;
+        confirmTicked();
         action();
         return;
     }

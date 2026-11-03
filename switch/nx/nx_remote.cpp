@@ -2,12 +2,14 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <switch.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <cstring>
 #include <map>
 
@@ -65,6 +67,7 @@ public:
     void send(const void* data, size_t size) override {
         const char* in = (const char*)data;
         while (size > 0) {
+            waitFor(POLLOUT);
             ssize_t sent = ::send(_socket, in, size, 0);
             if (sent <= 0)
                 throw ToolError("The PC stopped answering over the network");
@@ -76,6 +79,7 @@ public:
     void receive(void* data, size_t size) override {
         char* out = (char*)data;
         while (size > 0) {
+            waitFor(POLLIN);
             ssize_t got = recv(_socket, out, size, 0);
             if (got <= 0)
                 throw ToolError("The PC stopped answering over the network");
@@ -85,6 +89,20 @@ public:
     }
 
 private:
+    /// Until the socket's ready, a little at a time, so that whatever's waiting can give way when it's asked to.
+    void waitFor(short events) {
+        while (true) {
+            if (shouldGiveWay())
+                throw Cancelled();
+            pollfd ready = {_socket, events, 0};
+            int n = poll(&ready, 1, 100);
+            if (n > 0)
+                return;
+            if (n < 0 && errno != EINTR)
+                throw ToolError("The PC stopped answering over the network");
+        }
+    }
+
     int _socket = -1;
 };
 
@@ -228,10 +246,26 @@ public:
         }
     }
 
+    /// What the PC was asked for before a transfer was called off may still be on its way. It's taken in and left, until the PC goes
+    /// quiet, so that the next answer is to the next question.
+    void catchUp() {
+        if (!_outOfStep)
+            return;
+        constexpr u64 Quiet = 300000000ULL;
+        try {
+            while (true)
+                transfer(_out, BufferSize, Quiet);
+        } catch (const ToolError&) {
+        }
+        _outOfStep = false;
+    }
+
     static constexpr u64 WaitNanoseconds = 20000000000ULL;
 
 private:
     static constexpr size_t BufferSize = 1 << 20;
+
+    bool _outOfStep = false;
 
     UsbDsInterface* _interface = nullptr;
     UsbDsEndpoint* _in = nullptr;
@@ -361,14 +395,19 @@ private:
         if (R_FAILED(usbDsEndpoint_PostBufferAsync(endpoint, _buffer, size, &urb)))
             throw ToolError("The USB cable was disconnected");
         u64 deadline = armGetSystemTick() + armNsToTicks(wait);
+        // A little at a time, so that whatever's waiting can give way when it's asked to.
+        constexpr u64 Step = 100000000ULL;
         while (true) {
             u64 now = armGetSystemTick();
+            bool givingWay = shouldGiveWay();
             s32 which = -1;
-            Result rc = now >= deadline ? KERNELRESULT(TimedOut)
-                                        : waitMulti(&which, armTicksToNs(deadline - now), waiterForEvent(&endpoint->CompletionEvent),
-                                                    waiterForEvent(usbDsGetStateChangeEvent()));
+            Result rc = givingWay || now >= deadline ? KERNELRESULT(TimedOut)
+                                                     : waitMulti(&which, std::min(armTicksToNs(deadline - now), Step), waiterForEvent(&endpoint->CompletionEvent),
+                                                                 waiterForEvent(usbDsGetStateChangeEvent()));
             if (R_SUCCEEDED(rc) && which == 0)
                 break;
+            if (rc == KERNELRESULT(TimedOut) && !givingWay && armGetSystemTick() < deadline)
+                continue;
             UsbState state = UsbState_Detached;
             if (R_SUCCEEDED(rc)) {
                 // Something else about the cable changed, which only matters if it's no longer connected.
@@ -380,6 +419,9 @@ private:
             // The transfer has stopped by the time it says it's finished, and only then can the buffer be used again.
             waitSingle(waiterForEvent(&endpoint->CompletionEvent), 1000000000ULL);
             eventClear(&endpoint->CompletionEvent);
+            _outOfStep = true;
+            if (givingWay)
+                throw Cancelled();
             throw ToolError(R_SUCCEEDED(rc) ? "The USB cable was disconnected" : "The PC stopped answering over the USB cable");
         }
         eventClear(&endpoint->CompletionEvent);
@@ -398,6 +440,7 @@ public:
         constexpr u64 ReadyNanoseconds = 3000000000ULL;
         if (!_port.connected(ReadyNanoseconds))
             throw ToolError("Connect the console to the PC with a USB cable, and run hacbrewpacklz send there");
+        _port.catchUp();
     }
 
     void send(const void* data, size_t size) override { _port.write((const u8*)data, size); }
@@ -412,9 +455,9 @@ private:
 std::atomic<bool> g_usbLooked{false};
 bool g_usbWasThere = false;
 sys::Mutex g_usbMutex;
-/// The name of the PC on the cable, asked for once each time it's plugged in. Empty if it didn't say, as when hacbrewpacklz send isn't running.
+/// The name of the PC on the cable, asked for each time it's plugged in, and again now and then until it says. Empty if it hasn't, as
+/// when hacbrewpacklz send isn't running, and then there's no PC on the cable to look in, only a PC with a driver for the console.
 std::string g_usbName;
-bool g_usbAsked = false;
 
 bool usbToPc() {
     try {
@@ -429,6 +472,7 @@ std::string askUsbName() {
     constexpr u64 ShortWait = 1500000000ULL;
     try {
         UsbPort& port = UsbPort::get();
+        port.catchUp();
         u8 request[28] = {'H', 'B', 'P', 'Q', 1};
         port.write(request, sizeof(request), ShortWait);
         u8 header[16];
@@ -451,6 +495,45 @@ std::string askUsbName() {
     }
 }
 
+/// Asking the PC on the cable its name can take a few seconds when nothing there answers, so it's asked on a thread of its own, and
+/// whoever wants the list of PCs never waits for it. Once it says, the list has changed.
+void watchCable() {
+    constexpr double AskAgainSeconds = 10;
+    bool asked = false;
+    double askedAt = 0;
+    while (true) {
+        bool there = usbToPc();
+        bool ask = false;
+        {
+            sys::Lock lock(g_usbMutex);
+            if (!there) {
+                asked = false;
+                g_usbName.clear();
+            } else if (!asked || (g_usbName.empty() && sys::now() - askedAt > AskAgainSeconds)) {
+                asked = true;
+                askedAt = sys::now();
+                ask = true;
+            }
+        }
+        if (ask) {
+            std::string name = askUsbName();
+            sys::Lock lock(g_usbMutex);
+            g_changed = g_changed || name != g_usbName;
+            g_usbName = name;
+        }
+        sys::sleepMs(500);
+    }
+}
+
+void startWatchingCable() {
+    static std::atomic<bool> started{false};
+    if (started.exchange(true))
+        return;
+    // Never joined, as it watches for as long as the app is open.
+    auto* thread = new sys::Thread;
+    thread->start([] { watchCable(); }, -1, 1 << 16, true);
+}
+
 }  // namespace
 
 std::vector<Peer> peers(bool cable) {
@@ -468,21 +551,16 @@ std::vector<Peer> peers(bool cable) {
     if (!cable)
         return list;
     g_usbLooked = true;
+    startWatchingCable();
     bool there = usbToPc();
     std::string name;
     {
         sys::Lock lock(g_usbMutex);
         g_usbWasThere = there;
-        if (!there)
-            g_usbAsked = false;
-        if (there && !g_usbAsked) {
-            g_usbAsked = true;
-            g_usbName = askUsbName();
-        }
-        name = g_usbName;
+        name = there ? g_usbName : std::string();
     }
-    if (there)
-        list.push_back(Peer{"USB", name.empty() ? "PC on the USB cable" : "PC: " + name + " (USB cable)", [] { return std::unique_ptr<Transport>(new UsbTransport()); }, name});
+    if (there && !name.empty())
+        list.push_back(Peer{"USB", "PC: " + name + " (USB cable)", [] { return std::unique_ptr<Transport>(new UsbTransport()); }, name});
     preferCable(list);
     return list;
 }

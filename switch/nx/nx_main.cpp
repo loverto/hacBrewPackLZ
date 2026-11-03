@@ -184,7 +184,7 @@ public:
         return event && R_SUCCEEDED(waitSingle(waiterForUEvent(event), 0));
     }
 
-    std::vector<std::string> foldersToSkip() override { return {"sdmc:/Nintendo", "sdmc:/emuMMC", "sdmc:/atmosphere", "sdmc:/bootloader", "sdmc:/switch/hacBrewPackLZ"}; }
+    std::vector<std::string> foldersToSkip() override { return {"sdmc:/Nintendo", "sdmc:/emuMMC", "sdmc:/atmosphere", "sdmc:/bootloader", "sdmc:/config", "sdmc:/switch/hacBrewPackLZ"}; }
     std::vector<std::string> keyLocations() override { return {"sdmc:/switch/prod.keys", "sdmc:/prod.keys"}; }
 
     void setWorking(bool working, bool boost) override {

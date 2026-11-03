@@ -340,14 +340,64 @@ void App::doWhenFree(std::function<void()> action) {
         stopAnalyzing();
     else if (toAnalyze || !_scanned[_tab])
         _autoAnalyze[_tab] = false;
-    if (!busy() && ready)
+    if (!busy() && ready) {
+        confirmTicked();
         action();
-    else
+    } else {
         _afterWork = std::move(action);
+    }
 }
 
-/// Whether there's something to act on yet: the list on the screen has come up, or games on it are ticked already.
-bool App::canActNow() { return _scanned[_tab] || !tickedGames().empty(); }
+/// Whether there's something to act on yet: the list on the screen has come up, or games on it are ticked already. Game files that are
+/// only remembered from last time count, as what's left of them gets looked at before anything is done.
+bool App::canActNow() {
+    if (_scanned[_tab])
+        return true;
+    sys::Lock lock(_mutex);
+    for (auto* row : visibleRowsLocked(_tab)) {
+        if (row->ticked && row->blocked.empty() && (row->ready || row->tab == TabFiles))
+            return true;
+    }
+    return false;
+}
+
+/// A list of game files that gave way part way through shows some of them as they were last time. Those that are ticked can be acted on all
+/// the same, as long as all their files are still there.
+void App::confirmTicked() {
+    if (_scanned[_tab] || _tab != TabFiles)
+        return;
+    std::vector<std::pair<std::string, std::vector<std::string>>> toCheck;
+    {
+        sys::Lock lock(_mutex);
+        for (auto* row : visibleRowsLocked(_tab)) {
+            if (!row->ticked || !row->blocked.empty() || row->ready)
+                continue;
+            std::vector<std::string> files = row->dlcFiles;
+            for (auto* file : {&row->mainFile, &row->updateFile, &row->extracted}) {
+                if (!file->empty())
+                    files.push_back(*file);
+            }
+            toCheck.emplace_back(row->key, std::move(files));
+        }
+    }
+    for (auto& [key, files] : toCheck) {
+        bool there = !files.empty();
+        for (auto& file : files) {
+            try {
+                there = there && sys::exists(file);
+            } catch (const ToolError&) {
+                there = false;
+            }
+        }
+        if (!there)
+            continue;
+        sys::Lock lock(_mutex);
+        for (auto& row : _rows) {
+            if (row.tab == TabFiles && row.key == key)
+                row.ready = true;
+        }
+    }
+}
 
 void App::pressCompress() {
     _installNow = false;
