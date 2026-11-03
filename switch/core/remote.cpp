@@ -164,6 +164,14 @@ bool estimate(const std::vector<std::string>& paths, const std::string& settings
     return true;
 }
 
+void preferCable(std::vector<Peer>& peers) {
+    auto cable = std::find_if(peers.begin(), peers.end(), [](const Peer& peer) { return peer.id == "USB"; });
+    if (cable == peers.end() || cable->machine.empty())
+        return;
+    std::string machine = cable->machine;
+    peers.erase(std::remove_if(peers.begin(), peers.end(), [&](const Peer& peer) { return peer.id != "USB" && peer.machine == machine; }), peers.end());
+}
+
 bool isRemote(const std::string& path) { return path.compare(0, 3, "pc:") == 0; }
 
 std::vector<sys::DirEntry> list(const std::string& path) {

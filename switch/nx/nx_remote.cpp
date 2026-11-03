@@ -460,7 +460,8 @@ std::vector<Peer> peers(bool cable) {
         sys::Lock lock(g_heardMutex);
         for (auto& item : g_heard) {
             Heard heard = item.second;
-            list.push_back(Peer{heard.name, "PC: " + heard.name + " (network)", [heard] { return std::unique_ptr<Transport>(new TcpTransport(heard.address, heard.port)); }});
+            list.push_back(Peer{heard.name, "PC: " + heard.name + " (network)", [heard] { return std::unique_ptr<Transport>(new TcpTransport(heard.address, heard.port)); },
+                heard.name});
         }
     }
     // Only once a PC has the console as its device, which takes a cable plugged into it.
@@ -481,7 +482,8 @@ std::vector<Peer> peers(bool cable) {
         name = g_usbName;
     }
     if (there)
-        list.push_back(Peer{"USB", name.empty() ? "PC on the USB cable" : "PC: " + name + " (USB cable)", [] { return std::unique_ptr<Transport>(new UsbTransport()); }});
+        list.push_back(Peer{"USB", name.empty() ? "PC on the USB cable" : "PC: " + name + " (USB cable)", [] { return std::unique_ptr<Transport>(new UsbTransport()); }, name});
+    preferCable(list);
     return list;
 }
 

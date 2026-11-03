@@ -444,8 +444,9 @@ private:
     std::vector<std::string> indexedPathsLocked(const std::vector<std::string>& roots);
     void showIndexRowsLocked(const std::vector<std::string>& paths, bool ready);
     std::vector<Row> rowsFromIndexLocked(const std::vector<std::string>& paths);
-    static IndexedCopy newestCopy(std::vector<IndexedCopy> copies, const char* kind, std::vector<std::string>& notes);
-    static bool chooseCopy(const std::vector<IndexedCopy>& all, const std::vector<IndexedCopy>& updatesFor, const char* kind, std::vector<std::string>& notes, IndexedCopy& main, IndexedCopy& update);
+    int placeRank(const std::string& path);
+    IndexedCopy newestCopy(std::vector<IndexedCopy> copies, const char* kind, std::vector<std::string>& notes);
+    bool chooseCopy(const std::vector<IndexedCopy>& all, const std::vector<IndexedCopy>& updatesFor, const char* kind, std::vector<std::string>& notes, IndexedCopy& main, IndexedCopy& update);
     Row rowForExtracted(const std::string& path, const IndexedTitle& title, bool done);
     Row rowForGame(const IndexedCopy& main, const IndexedCopy* update, const std::vector<IndexedCopy>& dlcs, std::vector<std::string> notes, bool compressed);
     OpenedJob openJob(const Row& row);

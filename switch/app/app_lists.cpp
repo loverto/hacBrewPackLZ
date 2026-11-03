@@ -758,12 +758,26 @@ std::vector<App::Row> App::rowsFromIndexLocked(const std::vector<std::string>& p
     return rows;
 }
 
-/// The newest of the copies, and of copies just as new, one that isn't packed with NCZ, as that takes longer to read. The others are noted.
+/// Which of copies just as new to use, by where it is: the SD card, then a USB drive, then a PC on the cable, then one over the network.
+int App::placeRank(const std::string& path) {
+    if (remote::isRemote(path))
+        return startsWithNoCase(path, "pc:USB/") ? 2 : 3;
+    for (auto& drive : _drives) {
+        if (startsWithNoCase(path, drive.root))
+            return drive.isUsb ? 1 : 0;
+    }
+    return 0;
+}
+
+/// The newest of the copies, and of copies just as new, the nearest by placeRank, and then one that isn't packed with NCZ, as that takes
+/// longer to read. The others are noted.
 App::IndexedCopy App::newestCopy(std::vector<IndexedCopy> copies, const char* kind, std::vector<std::string>& notes) {
     auto isNcz = [](const IndexedCopy& c) { return endsWithNoCase(*c.path, ".nsz") || endsWithNoCase(*c.path, ".xcz"); };
     std::stable_sort(copies.begin(), copies.end(), [&](const IndexedCopy& a, const IndexedCopy& b) {
         if (a.title->version != b.title->version)
             return a.title->version > b.title->version;
+        if (placeRank(*a.path) != placeRank(*b.path))
+            return placeRank(*a.path) < placeRank(*b.path);
         return !isNcz(a) && isNcz(b);
     });
     for (size_t i = 1; i < copies.size(); i++) {
@@ -794,7 +808,11 @@ bool App::chooseCopy(const std::vector<IndexedCopy>& all, const std::vector<Inde
         }
         madeFrom = std::max(main.title->version, update.title ? update.title->version : 0u);
     }
-    std::stable_sort(compressed.begin(), compressed.end(), [](const IndexedCopy& a, const IndexedCopy& b) { return a.title->version > b.title->version; });
+    std::stable_sort(compressed.begin(), compressed.end(), [&](const IndexedCopy& a, const IndexedCopy& b) {
+        if (a.title->version != b.title->version)
+            return a.title->version > b.title->version;
+        return placeRank(*a.path) < placeRank(*b.path);
+    });
     if (!compressed.empty() && (originals.empty() || compressed[0].title->version >= madeFrom)) {
         for (size_t i = 1; i < compressed.size(); i++)
             notes.push_back(format("Another compressed copy, v%u, is in '%s'", compressed[i].title->version, fileNameOf(*compressed[i].path).c_str()));

@@ -16,6 +16,7 @@
 #include <map>
 
 #include "../app/app.h"
+#include "../core/remote.h"
 #include "sim_console.h"
 
 using namespace hbp;
@@ -901,10 +902,70 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             for (auto& row : app.snapshot().rows)
                 stillThere = stillThere || row.detail.find("On Test-PC") != std::string::npos;
             report("once it's installed compressed, there's nothing left to do with it, so it's off the list", !stillThere, format("%d hidden", app.snapshot().compressedHidden));
+
+            // The same PC on a cable as well, which the host build reaches over the network underneath.
+            _putenv_s("HBP_TEST_PC_CABLE", "1");
+            auto found = remote::peers();
+            report("a PC on both the cable and the network is only looked in on the cable", found.size() == 1 && found[0].id == "USB",
+                found.empty() ? "none" : found[0].id + format(" and %d more", (int)found.size() - 1));
+            // What it shares is in a folder named after the one shared.
+            std::string onCable = "pc:USB/";
+            for (auto& entry : remote::list(onCable)) {
+                if (entry.isDirectory) {
+                    onCable += entry.name + "/" + shared[0].second;
+                    break;
+                }
+            }
+            remote::RemoteFile file(onCable, remote::fileSize(onCable));
+            u8 first[4] = {};
+            file.read(0, first, sizeof(first));
+            report("and its games are read through the cable", memcmp(first, "PFS0", 4) == 0);
+            auto withoutCable = remote::peers(false);
+            report("with the cable left out of where to look, it's on the network again", withoutCable.size() == 1 && withoutCable[0].id == "Test-PC");
+            _putenv_s("HBP_TEST_PC_CABLE", "");
+
+            // The same game on the SD card as well, on a console without it: that's the copy used, and the PC's is noted on it.
+            {
+                Bytes bytes = readWhole(alone);
+                sys::File out(root + "/sd/games/on the sd card.nsp", sys::File::Mode::Create);
+                out.write(0, bytes.data(), bytes.size());
+            }
+            sys::removeTree(root + "/console9");
+            SimConsole other(root + "/console9", keyset);
+            HostPlatform otherPlatform(root, keys, &other);
+            App both(otherPlatform);
+            both.start();
+            Person looking(both, shots);
+            looking.waitUntilIdle();
+            goToTab(looking, both, 1);
+            looking.waitUntilIdle();
+            looking.settle();
+            std::string seen;
+            int onSd = 0, onPc = 0, noted = 0;
+            for (auto& row : both.snapshot().rows) {
+                seen += row.name + " / " + row.detail + format(" (%d notes); ", row.notes);
+                onSd += row.detail.find("On the SD card") != std::string::npos;
+                onPc += row.detail.find("On Test-PC") != std::string::npos;
+                noted += row.notes;
+            }
+            report("a game on the SD card and on a PC is listed once, from the SD card, with the other copy noted", onSd == 1 && onPc == 0 && noted > 0, seen);
+            sys::removeFile(root + "/sd/games/on the sd card.nsp");
             for (auto& file : shared)
                 sys::removeFile(std::string(share) + "/" + file.second);
         }
     };
+
+    // Which way through to a PC wins, when there's more than one.
+    {
+        auto peer = [](const char* id, const char* machine) { return remote::Peer{id, id, nullptr, machine}; };
+        std::vector<remote::Peer> both{peer("Desk", "Desk"), peer("Laptop", "Laptop"), peer("USB", "Desk")};
+        remote::preferCable(both);
+        report("a PC on the cable isn't listed over the network as well, while another PC is",
+            both.size() == 2 && both[0].id == "Laptop" && both[1].id == "USB");
+        std::vector<remote::Peer> unnamed{peer("Desk", "Desk"), peer("USB", "")};
+        remote::preferCable(unnamed);
+        report("a PC on the cable that hasn't said its name leaves the network ones alone", unnamed.size() == 2);
+    }
 
     // Only installing from a PC, for when that's all that needs trying.
     if (getenv("HBP_TEST_ONLY_PC")) {

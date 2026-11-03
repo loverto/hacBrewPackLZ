@@ -24,11 +24,16 @@ struct Peer {
     /// What it's shown as.
     std::string name;
     std::function<std::unique_ptr<Transport>()> connect;
+    /// The PC's own name, the same however it's reached. Empty when it hasn't said.
+    std::string machine;
 };
 
 /// The PCs there are just now. Each platform says how it finds them.
 /// With the cable left out, the console's USB port isn't touched.
 std::vector<Peer> peers(bool cable = true);
+/// A PC on the cable that's also heard over the network is only kept on the cable, so its games are listed once, and read through the
+/// cable.
+void preferCable(std::vector<Peer>& peers);
 /// Something has come or gone since this was last asked.
 bool peersChanged();
 

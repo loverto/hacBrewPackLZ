@@ -64,7 +64,7 @@ private:
 
 }  // namespace
 
-std::vector<Peer> peers(bool) {
+std::vector<Peer> peers(bool cable) {
     const char* wanted = getenv("HBP_TEST_PC");
     if (!wanted || !*wanted)
         return {};
@@ -72,7 +72,14 @@ std::vector<Peer> peers(bool) {
     size_t colon = address.rfind(':');
     std::string host = address.substr(0, colon);
     u16 port = colon == std::string::npos ? TcpPort : (u16)atoi(address.c_str() + colon + 1);
-    return {Peer{"Test-PC", "PC: Test-PC (network)", [host, port] { return std::unique_ptr<Transport>(new TcpTransport(host, port)); }}};
+    auto connect = [host, port] { return std::unique_ptr<Transport>(new TcpTransport(host, port)); };
+    std::vector<Peer> list{Peer{"Test-PC", "PC: Test-PC (network)", connect, "Test-PC"}};
+    // HBP_TEST_PC_CABLE has the same PC on a cable as well, which here is the network underneath.
+    const char* both = getenv("HBP_TEST_PC_CABLE");
+    if (cable && both && *both)
+        list.push_back(Peer{"USB", "PC: Test-PC (USB cable)", connect, "Test-PC"});
+    preferCable(list);
+    return list;
 }
 
 bool peersChanged() { return false; }
