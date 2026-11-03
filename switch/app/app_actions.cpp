@@ -325,23 +325,29 @@ void App::stopAnalyzing() {
 
 bool App::stopAsked() const { return _sink->stop; }
 
-/// Whoever wants to get on with it needn't wait: what's still unknown gets worked out as each game's turn comes, and if the list isn't there
-/// yet, the question comes as soon as it is.
+/// Whoever wants to get on with it needn't wait: what's still unknown gets worked out as each game's turn comes, and a list coming up gives
+/// way and picks up again afterwards. Only with nothing ticked yet does the list on the screen get to come up first.
 void App::doWhenFree(std::function<void()> action) {
     bool toAnalyze;
     {
         sys::Lock lock(_mutex);
         toAnalyze = !keysToAnalyzeLocked(_tab).empty();
     }
+    bool ready = canActNow();
+    if (_jobKind == JobKind::Scanning && (ready || _scanningTab != _tab))
+        _scanStop = true;
     if (_analystRunning)
         stopAnalyzing();
     else if (toAnalyze || !_scanned[_tab])
         _autoAnalyze[_tab] = false;
-    if (!busy() && _scanned[_tab])
+    if (!busy() && ready)
         action();
     else
         _afterWork = std::move(action);
 }
+
+/// Whether there's something to act on yet: the list on the screen has come up, or games on it are ticked already.
+bool App::canActNow() { return _scanned[_tab] || !tickedGames().empty(); }
 
 void App::pressCompress() {
     _installNow = false;

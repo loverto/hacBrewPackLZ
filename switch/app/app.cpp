@@ -425,6 +425,15 @@ void App::startWhatsDue() {
         if (_scanWanted[other] && !_scanned[other])
             toScan = other;
     }
+    // What's been asked for goes before any list, once there's something to do it to. The lists pick up again afterwards.
+    if (_afterWork && (toScan < 0 || canActNow())) {
+        if (_analystRunning)
+            return;
+        auto action = std::move(_afterWork);
+        _afterWork = nullptr;
+        action();
+        return;
+    }
     if (toScan >= 0) {
         int tab = toScan;
         _scanWanted[tab] = true;
@@ -442,14 +451,6 @@ void App::startWhatsDue() {
             _scanned[tab] = true;
             _scanWanted[tab] = false;
         });
-        return;
-    }
-    if (_afterWork) {
-        if (_analystRunning)
-            return;
-        auto action = std::move(_afterWork);
-        _afterWork = nullptr;
-        action();
         return;
     }
     if (!_analystRunning)

@@ -156,6 +156,10 @@ bool isDirectory(const std::string& path) {
 std::vector<DirEntry> list(const std::string& path, bool sizes) {
     if (remote::isRemote(path))
         return remote::list(path);
+    // For the tests: a folder with "slow" in its path takes this long to list, as one on a slow card or drive can.
+    const char* slow = getenv("HBP_TEST_SLOW_LIST_MS");
+    if (slow && *slow && path.find("slow") != std::string::npos)
+        std::this_thread::sleep_for(std::chrono::milliseconds(atoi(slow)));
     std::vector<DirEntry> entries;
     std::error_code error;
     for (auto& item : fs::directory_iterator(toPath(path), error)) {

@@ -540,6 +540,7 @@ private:
     void stopAnalyzing();
     bool stopAsked() const;
     void doWhenFree(std::function<void()> action);
+    bool canActNow();
     void pressCompress();
     void pressInstall();
     void pressQuit();

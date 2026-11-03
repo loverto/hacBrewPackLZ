@@ -2563,6 +2563,40 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         sys::removeFile(settings + ".new");
     }
 
+    // Asking to compress while another list is still coming up: what's asked for goes first, and the list picks up again afterwards.
+    {
+        auto console = freshConsole();
+        sys::removeTree(root + "/sd/games");
+        sys::makeDirectories(root + "/sd/slow/1/2/3/4/5/6");
+        {
+            HostPlatform platform(root, keys, console.get());
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            person.waitUntilIdle();
+            _putenv_s("HBP_TEST_SLOW_LIST_MS", "2000");
+            goToTab(person, app, 1);
+            person.waitFor([&] { return app.snapshot().scanning; }, 10);
+            goToTab(person, app, 0);
+            bool anyTicked = false;
+            for (auto& row : app.snapshot().rows)
+                anyTicked = anyTicked || row.ticked;
+            report("with games ticked and game files still coming up", anyTicked && app.snapshot().scanning);
+            double started = sys::now();
+            person.press(ButtonX);
+            person.waitFor([&] { return !app.snapshot().dialog.empty(); }, 60);
+            double waited = sys::now() - started;
+            report("compressing asks straight away", app.snapshot().dialog.find("Compress") == 0 && waited < 5, format("%s after %.1f s", app.snapshot().dialog.c_str(), waited));
+            person.press(ButtonB);
+            _putenv_s("HBP_TEST_SLOW_LIST_MS", "");
+            person.waitUntilIdle();
+            goToTab(person, app, 1);
+            person.waitUntilIdle();
+            report("and game files come up afterwards", app.snapshot().dialog.empty() && !app.snapshot().scanning, app.snapshot().dialog);
+        }
+        sys::removeTree(root + "/sd/slow");
+    }
+
     // The buttons: B to quit, L and R all the way round, and sorting in the menu.
     {
         auto console = freshConsole();
