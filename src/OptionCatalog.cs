@@ -21,6 +21,9 @@ internal enum OptionKind
     Hex,
     File,
     Folder,
+
+    /// <summary>Not a setting but something to do, with a button, among the options of the home screen and the GUI.</summary>
+    Action,
 }
 
 internal sealed record OptionSpec(string Flag, string Label, OptionKind Kind, OptionUse Use, string Help)
@@ -52,6 +55,9 @@ internal sealed record OptionSpec(string Flag, string Label, OptionKind Kind, Op
 
     /// <summary>Help for the command line when it has to say more than the GUI does.</summary>
     public string? CommandHelp { get; init; }
+
+    /// <summary>What an action's button says.</summary>
+    public string Verb { get; init; } = "";
 }
 
 internal sealed record OptionGroup(string Title, OptionSpec[] Options);
@@ -280,8 +286,19 @@ internal static class OptionCatalog
 
     public static readonly OptionGroup[] Groups = [Compression, Worthwhile, Output, Keys, Versions, BuildFolders, BuildTitle, Updates];
 
-    /// <summary>The groups a list of titles uses, leaving out what only building from folders needs.</summary>
-    public static readonly OptionGroup[] GeneralGroups = [Compression, Worthwhile, Output, Keys, Versions, Updates];
+    /// <summary>Looks for a newer version there and then. The command line has the update command instead.</summary>
+    public static readonly OptionSpec CheckForUpdates = new("check-for-updates", "Check for updates", OptionKind.Action, 0,
+        "Looks for a newer version now, and installs it if there is one.")
+    {
+        Verb = "Check now",
+    };
+
+    /// <summary>
+    /// The groups a list of titles uses, leaving out what only building from folders needs, with checking for updates
+    /// beside the setting that does it by itself.
+    /// </summary>
+    public static readonly OptionGroup[] GeneralGroups =
+        [Compression, Worthwhile, Output, Keys, Versions, Updates with { Options = [.. Updates.Options, CheckForUpdates] }];
 
     public static IEnumerable<OptionSpec> AllOptions => Groups.SelectMany(g => g.Options);
 }

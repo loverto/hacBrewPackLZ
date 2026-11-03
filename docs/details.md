@@ -4,9 +4,9 @@ Everything about the PC versions that the [README](../README.md) leaves out.
 
 ## Ways to use it
 
-**The GUI** is `hacbrewpacklz-gui.exe`, for Windows. Drop game files or folders on it, pick them with **Add files** or **Add folder**, or use **Search a location** to look through a folder or drive and tick the ones you want. Then choose **Analyze**, **Compress** or **Extract**. **Options** has every setting there is, and the **...** menu has building from folders and checking an NSP. It follows Windows' light or dark setting and shows a long job on its taskbar button.
+**The GUI** is `hacbrewpacklz-gui.exe`, for Windows. Drop game files or folders on it, pick them with **Add files** or **Add folder**, or use **Search a location** to look through a folder or drive and tick the ones you want. A game folder, with exefs, romfs and control in it, is built into an NSP like any other game. Then choose **Analyze**, to see what each would save, or **Compress**. The arrow on **Compress** has **Send to Switch** and **Extract to folders**. **Options** has the settings, and the **...** menu has checking an NSP. It follows Windows' light or dark setting and shows a long job on its taskbar button.
 
-**The home screen** is what you get by double clicking `hacbrewpacklz.exe` or dropping files on it. It takes over the console window and stays open until you press Q. It draws itself to fit, so you can resize the window to anything without the text wrapping. Drop files on it, then press a key: **C** compress, **A** analyze, **E** extract, **O** options. On Linux and Mac, `hacbrewpacklz menu` opens it.
+**The home screen** is what you get by double clicking `hacbrewpacklz.exe` or dropping files on it. It takes over the console window and stays open until you press Q. It draws itself to fit, so you can resize the window to anything without the text wrapping. Drop files or folders on it, or press **P** to type a path. Along the bottom are the keys for what comes next, such as **A** to analyze and **C** to compress, and **O** for the options. Everything else is under **M**, More: sending to a Switch, extracting, checking an NSP and help, each with a key that also works by itself. On Linux and Mac, `hacbrewpacklz menu` opens it.
 
 **The command line** works as before, for scripts and for typing commands yourself. Its output stays in the scrollback, and is plain text when sent to a file or another program.
 
@@ -14,7 +14,7 @@ What you choose in the GUI or on the home screen is remembered in `%APPDATA%\hac
 
 ## Keeping it up to date
 
-`hacbrewpacklz update` installs the latest version, if it's newer than the one you're running. In the GUI it's **Check for updates** in the **...** menu, and on the home screen **U**. **Automatic updates**, in the options, does it each time the GUI or the home screen opens, and is on to begin with. The new version takes over the next time it's opened.
+`hacbrewpacklz update` installs the latest version, if it's newer than the one you're running. In the GUI and on the home screen it's **Check for updates**, at the end of the options. **Automatic updates**, in the options, does it each time the GUI or the home screen opens, and is on to begin with. The new version takes over the next time it's opened.
 
 Every release is signed, and the program won't install anything without the right signature, whatever the network or the download site does.
 

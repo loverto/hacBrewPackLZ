@@ -321,15 +321,3 @@ internal static unsafe class TaskbarProgress
             ((delegate* unmanaged<IntPtr, IntPtr, ulong, ulong, int>)(*(void***)s_list)[SlotSetValue])(s_list, window, (ulong)(Math.Clamp(value, 0, 1) * Scale), Scale);
     }
 }
-
-internal static class Explorer
-{
-    /// <summary>Opens the folder a file is in with the file selected, or just the folder.</summary>
-    public static void Show(string path)
-    {
-        if (Directory.Exists(path))
-            Win32.ShellExecuteW(IntPtr.Zero, "open", path, null, null, Win32.SW_SHOWNORMAL);
-        else
-            Win32.ShellExecuteW(IntPtr.Zero, "open", "explorer.exe", $"/select,\"{path}\"", null, Win32.SW_SHOWNORMAL);
-    }
-}

@@ -141,6 +141,20 @@ class Console:
         written = wt.DWORD()
         kernel32.WriteConsoleInputW(self.input, records, 2, ctypes.byref(written))
 
+    def hold(self, name, repeats):
+        """A key held down: Windows repeats the key down, and only lets go once."""
+        records = (INPUT_RECORD * (repeats + 1))()
+        for j in range(repeats + 1):
+            records[j].EventType = KEY_EVENT
+            records[j].Key.bKeyDown = j < repeats
+            records[j].Key.wRepeatCount = 1
+            records[j].Key.wVirtualKeyCode = VK[name]
+        written = wt.DWORD()
+        kernel32.WriteConsoleInputW(self.input, records, len(records), ctypes.byref(written))
+
+    def pointed(self):
+        return next((row for row in self.rows() if '►' in row), '')
+
     def resize(self, width, height):
         user32.SetWindowPos(self.window, None, 0, 0, width, height, SWP_NOMOVE | SWP_NOZORDER)
 
@@ -198,7 +212,7 @@ def main():
         report('home screen opens', console.wait_for('Drop game files or folders'), ' / '.join(console.rows()))
         time.sleep(2)
         report('stays open by itself', console.alive())
-        check_layout(console, 'empty home screen', ['hacBrewPackLZ', 'Drop game files or folders', 'Options'])
+        check_layout(console, 'empty home screen', ['hacBrewPackLZ', 'Drop game files or folders', 'Options', 'More'])
         console.shot('home_empty')
 
         console.type(f'"{nsp}"')
@@ -215,7 +229,7 @@ def main():
 
         for width, height in [(1100, 700), (760, 420), (560, 340), (440, 300), (900, 500)]:
             console.resize(width, height)
-            check_layout(console, 'titles', ['hacBrewPackLZ', 'Analyze'])
+            check_layout(console, 'titles', ['hacBrewPackLZ', 'Compress', 'More'])
             console.shot(f'home_{width}x{height}')
 
         console.resize(300, 180)
@@ -237,25 +251,61 @@ def main():
         console.press('esc')
         time.sleep(0.3)
 
-        console.type('h')
-        report('help opens', console.wait_for('Usage'), ' / '.join(console.rows()))
+        console.type('m')
+        report('M opens the menu', console.wait_for('Send to Switch', 3) and console.wait_for('Check an NSP', 1), ' / '.join(console.rows()))
+        rows = check_layout(console, 'menu', ['hacBrewPackLZ', 'Send to Switch'])
+        labels = ['Extract to folders', 'Send to Switch', 'Untick all', 'Take this one off the list', 'Add a path', 'Check an NSP', 'Clear the list', 'Help']
+        report('the menu uses the width of the window', any(sum(label in r for label in labels) > 1 for r in rows), ' / '.join(r for r in rows if r))
+        report('options and updates are not under More', not any('Check for updates' in r or 'O  Options' in r for r in rows), ' / '.join(r for r in rows if r))
+        console.shot('menu')
+        console.press('esc')
+        report('Esc closes the menu', console.wait_for('Space Tick', 3), ' / '.join(console.rows()))
+
+        # Its letters are keys on the menu, so they mustn't be taken as such.
+        console.type('m')
+        time.sleep(0.3)
+        console.type(f'"{work}"')
+        time.sleep(2)
+        rows = console.rows()
+        report('a folder dropped on the open menu is added, and the menu closes', console.wait_for('Space Tick', 3) and not any('Compression level' in r for r in rows),
+               ' / '.join(r for r in rows if r))
+
+        # Help is last on the menu.
+        console.type('m')
+        time.sleep(0.3)
+        console.hold('down', 20)
+        time.sleep(0.3)
+        console.press('enter')
+        report('help opens from the menu, with how to use this screen first', console.wait_for('Using the home screen') and console.wait_for('Usage', 1),
+               ' / '.join(console.rows()))
         for width, height in [(900, 500), (480, 320)]:
             console.resize(width, height)
-            check_layout(console, 'help', ['Usage'])
+            check_layout(console, 'help', ['Using the home screen'])
             console.shot(f'help_{width}x{height}')
         console.press('esc')
         console.resize(900, 500)
-        report('help closes', console.wait_for('Analyze'), ' / '.join(console.rows()))
+        report('help closes', console.wait_for('M More'), ' / '.join(console.rows()))
 
         console.type('o')
         report('options open', console.wait_for('Compression level'), ' / '.join(console.rows()))
+        for key, last in [('down', 'Check for updates'), ('up', 'Compress game data')]:
+            console.hold(key, 40)
+            time.sleep(1)
+            rows = console.rows()
+            report(f'holding {key} goes through every option to {last}', last in console.pointed() and not any("Couldn't find" in r for r in rows),
+                   ' / '.join(r for r in rows if r))
+            if key == 'down':
+                # Not pressed: it would ask the real site.
+                report('checking for updates is the last option, done with Enter', any('Enter Check now' in r for r in rows), ' / '.join(r for r in rows if r))
+                console.shot('options_check_for_updates')
         for width, height in [(900, 600), (560, 340)]:
             console.resize(width, height)
-            check_layout(console, 'options', ['hacBrewPackLZ'])
+            rows = check_layout(console, 'options', ['hacBrewPackLZ'])
+            report(f'the whole description shows at {width}x{height}', any(r.endswith('like hacBrewPack.') for r in rows), ' / '.join(r for r in rows if r))
             console.shot(f'options_{width}x{height}')
         console.press('esc')
         console.resize(900, 500)
-        report('options close', console.wait_for('Analyze'), ' / '.join(console.rows()))
+        report('options close', console.wait_for('M More'), ' / '.join(console.rows()))
 
         console.type(' ')
         report('space unticks the title', console.wait_for('[ ]', 3), ' / '.join(console.rows()))
@@ -275,10 +325,29 @@ def main():
         report('the compressed NSP is beside the input', len(made) == 1, str(os.listdir(work)))
         report('no partial files are left', not [f for f in os.listdir(work) if f.endswith('.part') or f.endswith('.tmp')], str(os.listdir(work)))
         report('the window is still open after the job', console.alive())
+        report('it offers to show what was written', console.wait_for('Show in folder', 3), ' / '.join(console.rows()))
 
         console.press('enter')
-        report('back to the list', console.wait_for('Analyze'), ' / '.join(console.rows()))
+        report('back to the list', console.wait_for('M More'), ' / '.join(console.rows()))
         console.shot('home_done')
+
+        console.type('m')
+        time.sleep(0.3)
+        console.type('v')
+        report('V on the menu asks for an NSP to check', console.wait_for('NSP to check', 3), ' / '.join(console.rows()))
+        if made:
+            console.type(f'"{os.path.join(work, made[0])}"')
+            time.sleep(0.5)
+            for _ in range(3):
+                console.press('enter')
+                time.sleep(0.3)
+            report('it checks the NSP it made', console.wait_for('All checks passed', 120), ' / '.join(console.rows()))
+            console.shot('checked')
+            console.press('enter')
+        report('back to the list after checking', console.wait_for('M More'), ' / '.join(console.rows()))
+
+        console.type('x')
+        report('X clears the list', console.wait_for('Drop game files or folders', 3), ' / '.join(console.rows()))
         console.type('q')
         deadline = time.time() + 10
         while console.alive() and time.time() < deadline:

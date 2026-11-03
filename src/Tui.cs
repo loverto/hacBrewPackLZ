@@ -25,6 +25,8 @@ internal sealed class Tui
     {
         None,
         Path,
+        Check,
+        Menu,
         ConfirmStop,
         ConfirmQuit,
         NoUpdate,
@@ -36,9 +38,16 @@ internal sealed class Tui
     private View _view;
     private Prompt _prompt;
     private string _input = "";
+    private int _promptRow;
+    private int _menuSelected;
+    private int _menuFirst;
+    private int _menuColumnRows = 1;
+    private readonly List<string?> _checking = [];
     private string? _message;
     private int _selected;
     private int _optionSelected;
+    private int _titlesFirst;
+    private int _optionsFirst;
     private int _helpScroll;
     private int _width;
     private int _height;
@@ -140,11 +149,11 @@ internal sealed class Tui
             }
         }
 
-        bool editing = _prompt is Prompt.Path or Prompt.EditOption;
+        bool editing = _prompt is Prompt.Path or Prompt.Check or Prompt.EditOption;
         if (editing)
         {
-            int column = Math.Min(Margin + 2 + Terminal.DisplayWidth(_input), usable - 1);
-            output.Append($"\x1b[{Math.Max(height - 3, 1)};{column + 1}H\x1b[?25h");
+            int column = Math.Min(Margin + Terminal.DisplayWidth(PromptQuestion()) + 2 + Terminal.DisplayWidth(_input), usable - 1);
+            output.Append($"\x1b[{_promptRow + 1};{column + 1}H\x1b[?25h");
         }
         else
         {
@@ -152,6 +161,13 @@ internal sealed class Tui
         }
         Console.Out.Write(output.ToString());
     }
+
+    /// <summary>
+    /// The first row to show, moved only as far as it takes to keep the selected row on screen. Moving the selection
+    /// then changes two rows rather than all of them, which a console window redraws a lot faster.
+    /// </summary>
+    private static int KeepInView(int first, int selected, int visible, int count) =>
+        Math.Clamp(Math.Clamp(first, selected - visible + 1, selected), 0, Math.Max(count - visible, 0));
 
     private static bool IsLongJob(SessionActivity activity) =>
         activity is SessionActivity.Compressing or SessionActivity.Extracting or SessionActivity.Verifying;
@@ -176,24 +192,54 @@ internal sealed class Tui
     }
 
     /// <summary>Key hints. In a narrow window the middle ones go first, and the last one, usually how to leave, always stays.</summary>
-    private static string Hints(int width, params (string key, string label)[] hints)
+    private static string Hints(int width, params (string key, string label)[] hints) => HintRows(width, 1, hints)[0];
+
+    /// <summary>
+    /// The keys to press, over as many rows as it takes up to <paramref name="maxRows"/>. Only when that isn't enough
+    /// are any left out, from the end but always keeping the last, which is how to leave.
+    /// </summary>
+    private static List<string> HintRows(int width, int maxRows, params (string key, string label)[] hints)
     {
         const int Gap = 3;
         static int Cells((string key, string label) hint) => Terminal.DisplayWidth(hint.key) + 1 + Terminal.DisplayWidth(hint.label);
 
-        var shown = hints.ToList();
         int room = width - Margin * 2;
-        while (shown.Count > 1 && shown.Sum(Cells) + Gap * (shown.Count - 1) > room)
-            shown.RemoveAt(shown.Count - 2);
-
-        var line = new Line(width).To(Margin);
-        for (int i = 0; i < shown.Count; i++)
+        List<List<(string key, string label)>> Pack(List<(string key, string label)> shown)
         {
-            if (i > 0)
-                line.Add(new string(' ', Gap));
-            line.Add(shown[i].key, Sgr.Accent).Add(" " + shown[i].label);
+            var rows = new List<List<(string key, string label)>> { new() };
+            int used = 0;
+            foreach (var hint in shown)
+            {
+                if (rows[^1].Count > 0 && used + Gap + Cells(hint) > room)
+                {
+                    rows.Add([]);
+                    used = 0;
+                }
+                used += (rows[^1].Count > 0 ? Gap : 0) + Cells(hint);
+                rows[^1].Add(hint);
+            }
+            return rows;
         }
-        return line.ToString();
+
+        var shown = hints.ToList();
+        var packed = Pack(shown);
+        while (packed.Count > maxRows && shown.Count > 1)
+        {
+            shown.RemoveAt(shown.Count - 2);
+            packed = Pack(shown);
+        }
+
+        return packed.Select(row =>
+        {
+            var line = new Line(width).To(Margin);
+            for (int i = 0; i < row.Count; i++)
+            {
+                if (i > 0)
+                    line.Add(new string(' ', Gap));
+                line.Add(row[i].key, Sgr.Accent).Add(" " + row[i].label);
+            }
+            return line.ToString();
+        }).ToList();
     }
 
     // ---------------------------------------------------------------------------------------------------------------
@@ -205,31 +251,122 @@ internal sealed class Tui
         string keyState = s.KeyProblem is not null ? "keys not found" : s.Rows.Length > 0 ? $"{s.Rows.Length} title{(s.Rows.Length == 1 ? "" : "s")}" : "";
         Header(rows, width, keyState, s.KeyProblem is not null ? Sgr.Warn : Sgr.Dim);
 
-        int footer = height - 4;
+        // Only the keys for what comes next are along the bottom. The rest are in the menu, which opens upwards over the
+        // end of the list.
+        var hints = HintRows(width, 2, TitleHints(s));
+        int footer = height - 3 - hints.Count;
         if (s.Rows.Length == 0 && s.Issues.Length == 0)
             DrawEmpty(rows, s, width, footer);
         else
             DrawTable(rows, s, width, footer);
 
         Pad(rows, footer);
+        if (_prompt == Prompt.Menu)
+        {
+            var menu = MenuRows(MenuItems(s), width, footer - 3);
+            rows.RemoveRange(rows.Count - menu.Count, menu.Count);
+            rows.AddRange(menu);
+        }
+        _promptRow = rows.Count;
         rows.Add(StatusRow(s, width));
         rows.Add(RuleRow(width));
-        rows.Add(s.IsBusy
-            ? Hints(width, ("Esc", "Stop"))
-            : _prompt == Prompt.Path
-                ? Hints(width, ("Enter", "Add"), ("Esc", "Cancel"))
-                : _prompt == Prompt.ConfirmQuit
-                    ? Hints(width, ("Y", "Quit"), ("N", "Stay"))
-                    : _prompt == Prompt.NoUpdate
-                        ? Hints(width, ("U", "Untick them"), ("R", "Repack them too"), ("Esc", "Cancel"))
-                    : s.Rows.Length > 0
-                        ? Hints(width, ("C", CompressLabel()), ("A", "Analyze"), ("E", "Extract"), ("Space", "Tick"), ("T", "All"), ("D", "Remove"), ("S", "Send to Switch"), ("P", "Add path"), ("O", "Options"), ("U", "Update"), ("H", "Help"), ("Q", "Quit"))
-                        : Hints(width, ("P", "Add path"), ("O", "Options"), ("U", "Update"), ("H", "Help"), ("Q", "Quit")));
+        rows.AddRange(hints);
         rows.Add("");
         return rows;
     }
 
+    private (string key, string label)[] TitleHints(SessionSnapshot s)
+    {
+        if (s.IsBusy)
+            return [("Esc", "Stop")];
+        switch (_prompt)
+        {
+            case Prompt.Path:
+                return [("Enter", "Add"), ("Esc", "Cancel")];
+            case Prompt.Check:
+                return [("Enter", _checking.Count < 2 ? "Next" : "Check"), ("Esc", "Cancel")];
+            case Prompt.ConfirmQuit:
+                return [("Y", "Quit"), ("N", "Stay")];
+            case Prompt.NoUpdate:
+                return [("U", "Untick them"), ("R", "Repack them too"), ("Esc", "Cancel")];
+            case Prompt.Menu:
+                return [("Enter", "Choose"), ("Esc", "Close")];
+        }
+
+        if (s.Rows.Length == 0)
+            return [("P", "Type a path"), ("O", "Options"), ("M", "More"), ("Q", "Quit")];
+        var hints = new List<(string key, string label)>();
+        if (s.Rows.Any(r => r.Selected && r.NeedsEstimate))
+            hints.Add(("A", "Analyze"));
+        if (s.Rows.Any(r => r.Selected && !r.IsDone(BatchMode.Convert)))
+            hints.Add(("C", CompressLabel()));
+        else if (OutputToShow(s) is not null)
+            hints.Add(("F", "Show in folder"));
+        hints.AddRange([("Space", "Tick"), ("O", "Options"), ("M", "More"), ("Q", "Quit")]);
+        return hints.ToArray();
+    }
+
+    /// <summary>Everything else that can be done right now, with the key that does it straight away.</summary>
+    private List<(string key, string label)> MenuItems(SessionSnapshot s)
+    {
+        var items = new List<(string key, string label)>();
+        if (s.Rows.Length > 0)
+            items.AddRange([("S", "Send to Switch"), ("E", "Extract to folders")]);
+        if (OutputToShow(s) is not null)
+            items.Add(("F", "Show in folder"));
+        if (s.Rows.Length > 0)
+            items.AddRange([("T", s.Rows.All(r => r.Selected) ? "Untick all" : "Tick all"), ("D", "Take this one off the list")]);
+        items.AddRange([("P", "Add a path"), ("V", "Check an NSP")]);
+        if (s.Rows.Length > 0 || s.Issues.Length > 0)
+            items.Add(("X", "Clear the list"));
+        items.Add(("H", "Help"));
+        return items;
+    }
+
+    /// <summary>
+    /// The menu in as many columns as fit across the window, filled from the top down so related items stay together.
+    /// Only in a window too short for it does it scroll.
+    /// </summary>
+    private List<string> MenuRows(List<(string key, string label)> items, int width, int room)
+    {
+        const int Gap = 3;
+        int labelWidth = items.Max(i => Terminal.DisplayWidth(i.label));
+        int cellWidth = Margin + 3 + labelWidth + Gap;
+        int columns = Math.Clamp((width - Margin - (Margin + 3 + labelWidth)) / cellWidth + 1, 1, items.Count);
+        _menuColumnRows = (items.Count + columns - 1) / columns;
+        columns = (items.Count + _menuColumnRows - 1) / _menuColumnRows;
+
+        _menuSelected = Math.Clamp(_menuSelected, 0, items.Count - 1);
+        int visible = Math.Clamp(room - 1, 1, _menuColumnRows);
+        _menuFirst = KeepInView(_menuFirst, _menuSelected % _menuColumnRows, visible, _menuColumnRows);
+        var rows = new List<string> { RuleRow(width) };
+        for (int row = _menuFirst; row < _menuFirst + visible; row++)
+        {
+            var line = new Line(width);
+            for (int column = 0; column < columns; column++)
+            {
+                int i = column * _menuColumnRows + row;
+                if (i >= items.Count)
+                    break;
+                bool chosen = i == _menuSelected;
+                int x = column * cellWidth;
+                line.To(x).Add(chosen ? Terminal.Pointer.ToString() : " ", Sgr.Accent).To(x + Margin)
+                    .Add(items[i].key, Sgr.Accent).To(x + Margin + 3).Add(items[i].label, chosen ? Sgr.Strong : "");
+            }
+            rows.Add(line.ToString());
+        }
+        return rows;
+    }
+
     private string CompressLabel() => _session.Settings.Get("--nocompress") == "1" ? "Repack" : "Compress";
+
+    /// <summary>What's being asked for, ahead of what's typed. Checking an NSP asks for it, then for folders to compare it with.</summary>
+    private string PromptQuestion() => _prompt != Prompt.Check ? "" : _checking.Count switch
+    {
+        0 => "NSP to check ",
+        1 => "RomFS folder to compare with, if any ",
+        _ => "ExeFS folder to compare with, if any ",
+    };
 
     private void StartCompressing()
     {
@@ -299,7 +436,7 @@ internal sealed class Tui
         // Room for the rows, then the total, then whatever needs saying about files that can't be used.
         int reserve = (s.Rows.Length > 1 ? 2 : 0) + Math.Min(s.Issues.Length * 2, 6) + (s.Issues.Length > 0 ? 1 : 0);
         int visible = Math.Max(bottom - rows.Count - reserve, Math.Min(s.Rows.Length, 1));
-        int first = Math.Clamp(_selected - visible / 2, 0, Math.Max(s.Rows.Length - visible, 0));
+        int first = _titlesFirst = KeepInView(_titlesFirst, _selected, visible, s.Rows.Length);
         for (int i = first; i < Math.Min(first + visible, s.Rows.Length) && rows.Count < bottom; i++)
         {
             var row = s.Rows[i];
@@ -384,10 +521,13 @@ internal sealed class Tui
     private string StatusRow(SessionSnapshot s, int width)
     {
         var line = new Line(width).To(Margin);
-        if (_prompt == Prompt.Path)
-            return line.Add("> ", Sgr.Accent).Add(_input).ToString();
+        if (_prompt is Prompt.Path or Prompt.Check)
+            return line.Add(PromptQuestion(), Sgr.Strong).Add("> ", Sgr.Accent).Add(_input).ToString();
         if (_prompt == Prompt.ConfirmQuit)
             return line.Add("Quit?", Sgr.Strong).ToString();
+        // Kept clear while the menu is open, so nothing below it reads as one of its items.
+        if (_prompt == Prompt.Menu)
+            return "";
         if (_prompt == Prompt.NoUpdate)
         {
             int count = _session.TickedWithoutUpdate().Length;
@@ -480,7 +620,9 @@ internal sealed class Tui
         rows.Add(RuleRow(width));
         rows.Add(_prompt == Prompt.ConfirmStop
             ? Hints(width, ("Y", "Stop"), ("N", "Keep going"))
-            : s.IsBusy ? Hints(width, ("Esc", "Stop")) : Hints(width, ("Enter", "Back"), ("Q", "Quit")));
+            : s.IsBusy ? Hints(width, ("Esc", "Stop"))
+            : s.LastOutput is not null ? Hints(width, ("Enter", "Back"), ("F", "Show in folder"), ("Q", "Quit"))
+            : Hints(width, ("Enter", "Back"), ("Q", "Quit")));
         rows.Add("");
         return rows;
     }
@@ -530,24 +672,57 @@ internal sealed class Tui
             }
         }
 
-        int footer = height - 5;
-        int visible = Math.Max(footer - rows.Count, 1);
+        // The description of the chosen option wraps, with room for the longest one so the list doesn't jump about
+        // while moving through it, as long as at least a few options still show. A blank row keeps it apart from them.
+        int textWidth = width - Margin * 2;
+        int describeRows = _options.Max(o => Terminal.Wrap(o.Help, textWidth).Count);
+        describeRows = Math.Clamp(describeRows, 1, Math.Max(1, Math.Min(4, height - rows.Count - 8)));
+        int footer = height - 4 - describeRows;
+        int visible = Math.Max(footer - 1 - rows.Count, 1);
         int selectedRow = body.FindIndex(b => b.option == _optionSelected);
-        int first = Math.Clamp(selectedRow - visible / 2, 0, Math.Max(body.Count - visible, 0));
+        // The group heading above the first option stays in view when going back up to it.
+        int first = _optionsFirst = KeepInView(_optionsFirst, _optionSelected == 0 ? 0 : selectedRow, visible, body.Count);
         rows.AddRange(body.Skip(first).Take(visible).Select(b => b.row));
         Pad(rows, footer);
 
-        var current = _options[_optionSelected];
-        rows.Add(new Line(width).To(Margin).Add(current.Help, Sgr.Dim).ToString());
+        var description = Terminal.Wrap(_options[_optionSelected].Help, textWidth);
+        for (int i = 0; i < describeRows; i++)
+        {
+            string text = i < describeRows - 1 || description.Count <= describeRows
+                ? (i < description.Count ? description[i] : "")
+                : Terminal.Fit(string.Join(" ", description.Skip(i)), textWidth);
+            rows.Add(new Line(width).To(Margin).Add(text, Sgr.Dim).ToString());
+        }
+        _promptRow = rows.Count;
         rows.Add(_prompt == Prompt.EditOption
             ? new Line(width).To(Margin).Add("> ", Sgr.Accent).Add(_input).ToString()
             : _message is not null ? new Line(width).To(Margin).Add(_message, Sgr.Warn).ToString() : "");
         rows.Add(RuleRow(width));
         rows.Add(_prompt == Prompt.EditOption
             ? Hints(width, ("Enter", "Save"), ("Esc", "Cancel"))
-            : Hints(width, ("Up/Down", "Choose"), ("Enter", "Change"), ("Left/Right", "Adjust"), ("Del", "Default"), ("Esc", "Back")));
+            : Hints(width, OptionHints(_options[_optionSelected])));
         rows.Add("");
         return rows;
+    }
+
+    /// <summary>Only the keys that do something to the option the pointer's on.</summary>
+    private (string key, string label)[] OptionHints(OptionSpec option)
+    {
+        var hints = new List<(string key, string label)>
+        {
+            ("Up/Down", "Choose"),
+            option.Kind switch
+            {
+                OptionKind.Toggle => ("Enter", "Change"),
+                OptionKind.Slider or OptionKind.Choice => ("Left/Right", "Change"),
+                OptionKind.Action => ("Enter", option.Verb),
+                _ => ("Enter", "Edit"),
+            },
+        };
+        if (!IsDefault(option))
+            hints.Add(("Del", "Default"));
+        hints.Add(("Esc", "Back"));
+        return hints.ToArray();
     }
 
     private string OptionValue(OptionSpec option)
@@ -557,6 +732,8 @@ internal sealed class Tui
         {
             OptionKind.Toggle => option.ToggleOn(value) != option.Inverted ? "On" : "Off",
             OptionKind.Slider or OptionKind.Choice => value.Length > 0 ? value : option.Default,
+            // How checking went, the only action there is.
+            OptionKind.Action => _session.Snapshot().UpdateNote ?? "",
             _ => value.Length > 0 ? value : option.Placeholder,
         };
     }
@@ -611,12 +788,39 @@ internal sealed class Tui
     // ---------------------------------------------------------------------------------------------------------------
     // Help
 
+    /// <summary>How to use this screen comes first. What the command line takes follows, for anyone who wants it.</summary>
+    private static List<(string text, UiLevel level)> HomeHelp(int width)
+    {
+        var lines = new List<(string text, UiLevel level)> { ("Using the home screen", UiLevel.Heading) };
+        void Paragraph(string text, UiLevel level = UiLevel.Info)
+        {
+            // A numbered step's later rows line up after its number.
+            foreach (string row in Terminal.Wrap(text, width, char.IsDigit(text[0]) ? 3 : 0))
+                lines.Add((row, level));
+        }
+
+        Paragraph("1. Drop game files or folders on this window, or press P to type a path. Folders are searched for games.");
+        Paragraph("2. Press A to see how much each game would save. Only the ones worth it stay ticked, and Space ticks or unticks the one the pointer is on.");
+        Paragraph("3. Press C to compress the ticked games. The new files go beside the originals, ending in [LZ4].nsp.");
+        lines.Add(("", UiLevel.Info));
+        Paragraph("O opens the options, where updates are checked for too. Everything else is under More, M: sending games to a Switch, extracting, checking an NSP and this help. The letter beside each one also works by itself.");
+        lines.Add(("", UiLevel.Info));
+        lines.Add(("Before you install a compressed game", UiLevel.Heading));
+        Paragraph("The console needs firmware 12.0.0 or newer, and sigpatches. Uninstall the game's old update first, and don't install official updates over a compressed game: give the game and its update together instead, and they become one.");
+        lines.Add(("", UiLevel.Info));
+        lines.Add(("From a command line", UiLevel.Heading));
+        Paragraph("All of this can be done from a command line too. hacbrewpacklz --help shows what follows.", UiLevel.Detail);
+        lines.Add(("", UiLevel.Info));
+        return lines;
+    }
+
     private List<string> DrawHelp(int width, int height)
     {
         var rows = new List<string>();
         Header(rows, width, "Help", Sgr.Dim);
         int footer = height - 3;
-        var lines = HelpText.Lines(width - Margin * 2);
+        var lines = HomeHelp(width - Margin * 2);
+        lines.AddRange(HelpText.Lines(width - Margin * 2));
         int visible = Math.Max(footer - rows.Count, 1);
         _helpScroll = Math.Clamp(_helpScroll, 0, Math.Max(lines.Count - visible, 0));
         foreach (var (text, level) in lines.Skip(_helpScroll).Take(visible))
@@ -638,7 +842,7 @@ internal sealed class Tui
             var burst = new List<ConsoleKeyInfo> { Console.ReadKey(intercept: true) };
             while (Console.KeyAvailable)
                 burst.Add(Console.ReadKey(intercept: true));
-            if (burst.Count > 1)
+            if (burst.Count > 1 && LooksTyped(burst))
             {
                 // Dropped files arrive as a burst of typing. Give a slow console a moment to deliver the rest of it.
                 Thread.Sleep(20);
@@ -647,7 +851,7 @@ internal sealed class Tui
             }
 
             _dirty = true;
-            if (burst.Count >= PasteLength && _prompt is Prompt.None or Prompt.Path or Prompt.EditOption)
+            if (burst.Count >= PasteLength && LooksTyped(burst))
                 HandlePaste(new string(burst.Where(k => k.KeyChar >= ' ').Select(k => k.KeyChar).ToArray()));
             else
                 foreach (var key in burst)
@@ -655,15 +859,25 @@ internal sealed class Tui
         }
     }
 
+    /// <summary>
+    /// Whether keys that came in together are text rather than one key held down, which repeats faster than the screen
+    /// redraws and piles up the same way. Arrows and the like type no character at all.
+    /// </summary>
+    private static bool LooksTyped(List<ConsoleKeyInfo> burst) =>
+        burst.All(k => k.KeyChar >= ' ') && burst.Any(k => k.KeyChar != burst[0].KeyChar);
+
     private void HandlePaste(string text)
     {
-        if (_prompt == Prompt.EditOption)
+        if (_prompt is Prompt.EditOption or Prompt.Check)
         {
             var paths = PathList.Parse(text);
             _input += paths.Count == 1 ? paths[0] : text;
             return;
         }
 
+        // A drop is a drop whatever's open. A menu or a question would otherwise take the letters of its path as keys.
+        if (_prompt != Prompt.Path)
+            _prompt = Prompt.None;
         var found = PathList.Parse(_input + text);
         if (found.Count > 0 && found.All(p => File.Exists(p) || Directory.Exists(p)))
         {
@@ -694,8 +908,11 @@ internal sealed class Tui
 
         switch (_prompt)
         {
-            case Prompt.Path or Prompt.EditOption:
+            case Prompt.Path or Prompt.Check or Prompt.EditOption:
                 HandleTextKey(key);
+                return;
+            case Prompt.Menu:
+                HandleMenuKey(key);
                 return;
             case Prompt.ConfirmStop:
                 if (key.Key == ConsoleKey.Y)
@@ -760,6 +977,10 @@ internal sealed class Tui
                     _input = "";
                     ChangeOption(option, value);
                 }
+                else if (_prompt == Prompt.Check)
+                {
+                    ContinueCheck();
+                }
                 else
                 {
                     var paths = PathList.Parse(_input);
@@ -772,6 +993,7 @@ internal sealed class Tui
             case ConsoleKey.Escape:
                 _prompt = Prompt.None;
                 _input = "";
+                _checking.Clear();
                 break;
             case ConsoleKey.Backspace:
                 if (_input.Length > 0)
@@ -782,6 +1004,70 @@ internal sealed class Tui
                     _input += key.KeyChar;
                 break;
         }
+    }
+
+    /// <summary>Takes the NSP, then each folder to compare it with, which can be left empty, and checks it once it has all three.</summary>
+    private void ContinueCheck()
+    {
+        string path = _input.Trim().Trim('"');
+        _input = "";
+        bool found = _checking.Count == 0 ? File.Exists(path) : path.Length == 0 || Directory.Exists(path);
+        if (!found)
+        {
+            _prompt = Prompt.None;
+            _checking.Clear();
+            _message = path.Length > 0 ? $"Couldn't find: {path}" : null;
+            return;
+        }
+
+        _checking.Add(path.Length > 0 ? path : null);
+        if (_checking.Count < 3)
+            return;
+        _prompt = Prompt.None;
+        if (_session.Verify(_checking[0]!, _checking[1], _checking[2]))
+            _view = View.Job;
+        _checking.Clear();
+    }
+
+    /// <summary>What was written for the title the pointer's on, or else by the last job, as the GUI's folder buttons show.</summary>
+    private string? OutputToShow(SessionSnapshot s) =>
+        (_selected < s.Rows.Length ? s.Rows[_selected].OutputPath : null) ?? s.LastOutput;
+
+    private void HandleMenuKey(ConsoleKeyInfo key)
+    {
+        var items = MenuItems(_session.Snapshot());
+        string chosen;
+        switch (key.Key)
+        {
+            case ConsoleKey.UpArrow:
+                _menuSelected = Math.Max(_menuSelected - 1, 0);
+                return;
+            case ConsoleKey.DownArrow:
+                _menuSelected = Math.Min(_menuSelected + 1, items.Count - 1);
+                return;
+            case ConsoleKey.LeftArrow when _menuSelected >= _menuColumnRows:
+                _menuSelected -= _menuColumnRows;
+                return;
+            case ConsoleKey.RightArrow when _menuSelected + _menuColumnRows < items.Count:
+                _menuSelected += _menuColumnRows;
+                return;
+            case ConsoleKey.Escape or ConsoleKey.Backspace or ConsoleKey.M:
+                _prompt = Prompt.None;
+                return;
+            case ConsoleKey.Enter or ConsoleKey.Spacebar:
+                chosen = items[Math.Clamp(_menuSelected, 0, items.Count - 1)].key;
+                break;
+            default:
+                chosen = key.Key.ToString();
+                if (!items.Any(i => i.key == chosen))
+                    return;
+                break;
+        }
+
+        // The same as pressing its key on the list.
+        _prompt = Prompt.None;
+        var pressed = Enum.Parse<ConsoleKey>(chosen);
+        HandleTitlesKey(new ConsoleKeyInfo(char.ToLowerInvariant(chosen[0]), pressed, false, false, false));
     }
 
     private void HandleTitlesKey(ConsoleKeyInfo key)
@@ -847,11 +1133,23 @@ internal sealed class Tui
                 _prompt = Prompt.Path;
                 _input = "";
                 break;
-            case ConsoleKey.U:
-                _session.CheckForUpdates();
-                break;
             case ConsoleKey.S when snapshot.Rows.Length > 0:
                 _session.SendToSwitch();
+                break;
+            case ConsoleKey.M:
+                _prompt = Prompt.Menu;
+                _menuSelected = _menuFirst = 0;
+                break;
+            case ConsoleKey.V:
+                _prompt = Prompt.Check;
+                _input = "";
+                _checking.Clear();
+                break;
+            case ConsoleKey.X:
+                _session.RemoveAll();
+                break;
+            case ConsoleKey.F when OutputToShow(snapshot) is { } output:
+                Explorer.Show(output);
                 break;
             case ConsoleKey.O:
                 _view = View.Options;
@@ -883,6 +1181,8 @@ internal sealed class Tui
         }
         if (key.Key is ConsoleKey.Enter or ConsoleKey.Escape or ConsoleKey.Backspace)
             _view = View.Titles;
+        else if (key.Key == ConsoleKey.F && snapshot.LastOutput is not null)
+            Explorer.Show(snapshot.LastOutput);
         else if (key.Key == ConsoleKey.Q)
             _quit = true;
     }
@@ -905,11 +1205,15 @@ internal sealed class Tui
             case ConsoleKey.RightArrow:
                 AdjustOption(1);
                 break;
-            case ConsoleKey.Delete:
+            case ConsoleKey.Delete when option.Kind != OptionKind.Action:
                 ChangeOption(option, "");
                 break;
             case ConsoleKey.Enter or ConsoleKey.Spacebar:
-                if (option.Kind == OptionKind.Toggle)
+                if (option.Kind == OptionKind.Action)
+                {
+                    _session.CheckForUpdates();
+                }
+                else if (option.Kind == OptionKind.Toggle)
                 {
                     ToggleOption(option);
                 }

@@ -141,14 +141,15 @@ class Layout:
     def compress(self):
         return self.bar(70)
 
-    def extract(self):
-        return self.bar(158)
+    def compress_menu(self):
+        return self.bar(24)
 
     def analyze(self):
-        return self.bar(240)
+        return self.bar(175)
 
     def details(self):
-        return self.bar(326)
+        # Where Analyze is, while there's nothing left to analyze.
+        return self.bar(175)
 
     def stop(self):
         return self.bar(50)
@@ -216,7 +217,7 @@ def walk_empty(tool, keys):
     options = find(WINDOW_CLASS, 'Options', 3)
     report('options open', bool(options))
     if options:
-        for page in range(4):
+        for page in range(6):
             click(options, 90, 58 + page * 38 + 17)
             shot(options, f'options_{page}')
         click(options, 90, 58 + 17)
@@ -294,6 +295,14 @@ def walk_titles(tool, keys, nsp, extra):
     time.sleep(60)
     shot(window, 'analyzed')
 
+    click(window, *layout.compress_menu())
+    popup = find(POPUP_CLASS, '', 3)
+    report('the arrow on Compress opens what else can be done', bool(popup))
+    if popup:
+        shot(popup, 'compress_menu')
+        user32.PostMessageW(popup, WM_KEYDOWN, VK_ESCAPE, 0)
+        time.sleep(0.2)
+
     user32.SetWindowPos(window, None, 0, 0, 676, 499, SWP_NOMOVE | SWP_NOZORDER)
     time.sleep(0.3)
     shot(window, 'small')
@@ -338,9 +347,8 @@ def walk_compress(tool, keys, nsp):
     time.sleep(0.3)
     report('and clicking again opens it', bool(log) and bool(user32.IsWindowVisible(log)))
 
-    # Pressing Compress and Analyze again must not disturb what's finished: there's nothing left for them to do.
+    # Pressing Compress again must not disturb what's finished: there's nothing left for it to do.
     click(window, *layout.compress())
-    click(window, *layout.analyze())
     time.sleep(0.8)
     shot(window, 'details_after_extra_clicks')
     report('closes after a job', finish(process, window))

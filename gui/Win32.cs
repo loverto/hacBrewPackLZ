@@ -192,7 +192,6 @@ internal static unsafe class Win32
     public const uint SWP_HIDEWINDOW = 0x0080;
 
     public const int SW_SHOW = 5;
-    public const int SW_SHOWNORMAL = 1;
 
     public const int GWLP_WNDPROC = -4;
     public const uint TME_LEAVE = 2;
@@ -521,9 +520,6 @@ internal static unsafe class Win32
 
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
     public static extern uint DragQueryFileW(IntPtr drop, uint index, char* buffer, uint size);
-
-    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
-    public static extern IntPtr ShellExecuteW(IntPtr owner, string operation, string file, string? parameters, string? directory, int show);
 
     [DllImport("shell32.dll")]
     public static extern int SHCreateItemFromParsingName([MarshalAs(UnmanagedType.LPWStr)] string path, IntPtr context, ref Guid interfaceId, out IntPtr item);

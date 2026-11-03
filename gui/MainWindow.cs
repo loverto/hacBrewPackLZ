@@ -13,7 +13,6 @@ internal sealed class MainWindow : AppWindow
     private readonly Button _more;
     private readonly Button _chooseKeys;
     private readonly Button _analyze;
-    private readonly Button _extract;
     private readonly Button _compress;
     private readonly Button _stop;
     private readonly Button _details;
@@ -24,6 +23,7 @@ internal sealed class MainWindow : AppWindow
     private SessionSnapshot _state;
     private bool _showDetails;
     private bool _closeWhenIdle;
+    private FormWindow? _optionsWindow;
     private Timer? _animation;
 
     public MainWindow(Session session)
@@ -43,7 +43,6 @@ internal sealed class MainWindow : AppWindow
         _chooseKeys = Add(new Button("Choose keys", ButtonStyle.Secondary, ChooseKeys));
         _details = Add(new Button("Details", ButtonStyle.Ghost, ToggleDetails));
         _analyze = Add(new Button("Analyze", ButtonStyle.Secondary, () => _session.Analyze()));
-        _extract = Add(new Button("Extract", ButtonStyle.Secondary, () => _session.Extract()));
         _compress = Add(new Button("Compress", ButtonStyle.Primary, PressCompress) { Menu = OpenCompressMenu });
         _stop = Add(new Button("Stop", ButtonStyle.Secondary, () => _session.Stop()));
         _showOutput = Add(new Button("Show in folder", ButtonStyle.Ghost, ShowLastOutput, Glyph.FolderOpen));
@@ -94,13 +93,15 @@ internal sealed class MainWindow : AppWindow
     private void OpenCompressMenu(Rect below)
     {
         bool repack = _session.Settings.Get("--nocompress") == "1";
-        var items = new (string, char, Action)[]
+        var items = new List<(string, char, Action)>
         {
             (repack ? "Repack" : "Compress", Glyph.Download, PressCompress),
             ("Send to Switch", Glyph.FolderOpen, SendToSwitch),
         };
+        if (_state.Rows.Any(r => r.Selected && !r.IsFolder && !r.IsDone(BatchMode.Extract)))
+            items.Add(("Extract to folders", Glyph.Folder, () => _session.Extract()));
         int width = S(200);
-        _ = new PopupList(this, below with { X = below.Right - width, W = width }, items);
+        _ = new PopupList(this, below with { X = below.Right - width, W = width }, items.ToArray());
     }
 
     private void PressCompress()
@@ -170,6 +171,8 @@ internal sealed class MainWindow : AppWindow
         if (layoutChanged)
             Relayout();
         Invalidate();
+        // It shows how checking for updates is going.
+        _optionsWindow?.Invalidate();
 
         if (_closeWhenIdle && !state.IsBusy)
             Win32.DestroyWindow(Handle);
@@ -195,7 +198,6 @@ internal sealed class MainWindow : AppWindow
         bool idle = !_state.IsBusy;
         _addFiles.Enabled = _addFolder.Enabled = _search.Enabled = _options.Enabled = _more.Enabled = _clear.Enabled = idle;
         _analyze.Enabled = idle && _state.Rows.Any(r => r.Selected && r.NeedsEstimate);
-        _extract.Enabled = idle && _state.Rows.Any(r => r.Selected && !r.IsFolder && !r.IsDone(BatchMode.Extract));
         // Sending still works when everything ticked is already compressed.
         _compress.Enabled = idle && _state.Rows.Length > 0;
         _compress.MainEnabled = _state.Rows.Any(r => r.Selected && !r.IsDone(BatchMode.Convert));
@@ -245,10 +247,11 @@ internal sealed class MainWindow : AppWindow
             x -= S(8);
         }
 
+        // Only what can be done next: nothing until there's something listed, and Analyze while something needs it.
+        bool listed = _state.Rows.Length > 0;
         PlaceRight(_stop, busy);
-        PlaceRight(_compress, !busy);
-        PlaceRight(_extract, !busy);
-        PlaceRight(_analyze, !busy);
+        PlaceRight(_compress, !busy && listed);
+        PlaceRight(_analyze, !busy && _state.Rows.Any(r => r.NeedsEstimate));
         PlaceRight(_details, busy || _state.Log.Length > 0);
         PlaceRight(_showOutput, !busy && _state.LastOutput is not null);
         _statusRight = x;
@@ -481,7 +484,9 @@ internal sealed class MainWindow : AppWindow
     private void OpenOptions()
     {
         var store = new SettingsStore(_session);
-        new FormWindow(this, "Options", OptionCatalog.GeneralGroups, store, [new FormAction("Done", ButtonStyle.Primary, () => null)]).ShowModalOver(this);
+        _optionsWindow = new FormWindow(this, "Options", OptionCatalog.GeneralGroups, store, [new FormAction("Done", ButtonStyle.Primary, () => null)],
+            _ => _session.CheckForUpdates(), _ => _state.UpdateNote);
+        _optionsWindow.ShowModalOver(this);
     }
 
     private void OpenMore()
@@ -489,7 +494,6 @@ internal sealed class MainWindow : AppWindow
         var items = new (string, char, Action)[]
         {
             ("Check an NSP…", Glyph.Check, OpenVerify),
-            ("Check for updates", Glyph.Info, () => _session.CheckForUpdates()),
             ("About", Glyph.Info, ShowAbout),
         };
         var anchor = _more.Bounds with { X = _more.Bounds.Right - S(210), W = S(210) };

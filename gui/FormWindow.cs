@@ -65,6 +65,8 @@ internal sealed class FormWindow : AppWindow
 
     private readonly OptionGroup[] _groups;
     private readonly IFormStore _store;
+    private readonly Action<OptionSpec>? _run;
+    private readonly Func<OptionSpec, string?>? _outcome;
     private readonly List<Button> _pages = [];
     private readonly List<Row> _rows = [];
     private readonly List<Button> _actions = [];
@@ -75,10 +77,15 @@ internal sealed class FormWindow : AppWindow
     private string? _error;
     private string? _errorFlag;
 
-    public FormWindow(AppWindow owner, string title, OptionGroup[] groups, IFormStore store, FormAction[] actions)
+    /// <param name="run">Does what an action among the options is for.</param>
+    /// <param name="outcome">How an action went, shown beside its button.</param>
+    public FormWindow(AppWindow owner, string title, OptionGroup[] groups, IFormStore store, FormAction[] actions,
+        Action<OptionSpec>? run = null, Func<OptionSpec, string?>? outcome = null)
     {
         _groups = groups;
         _store = store;
+        _run = run;
+        _outcome = outcome;
         CreateTopLevel(title, groups.Length > 1 ? 780 : 640, 560, owner);
 
         if (groups.Length > 1)
@@ -166,6 +173,12 @@ internal sealed class FormWindow : AppWindow
                     Value = value.Length > 0 ? value : option.Default,
                 };
                 return [Add(dropdown)];
+            case OptionKind.Action:
+                return [Add(new Button(option.Verb, ButtonStyle.Secondary, () =>
+                {
+                    _run?.Invoke(option);
+                    Invalidate();
+                }))];
             case OptionKind.File or OptionKind.Folder:
                 var path = Add(new TextField(option.Placeholder));
                 path.Value = value;
@@ -227,7 +240,7 @@ internal sealed class FormWindow : AppWindow
 
     private void ResetPage()
     {
-        foreach (var option in _groups[_page].Options)
+        foreach (var option in _groups[_page].Options.Where(o => o.Kind != OptionKind.Action))
             _store.Set(option, "");
         ShowPage(_page);
     }
@@ -279,7 +292,11 @@ internal sealed class FormWindow : AppWindow
             var controls = _rows[i].Controls;
             foreach (var control in controls)
                 control.ClipTo = area;
-            if (controls.Length == 2 && controls[1] is Button browse)
+            if (_rows[i].Option.Kind == OptionKind.Action && controls[0] is Button action)
+            {
+                action.Bounds = new Rect(controlX, controlY, action.PreferredWidth(), controlHeight);
+            }
+            else if (controls.Length == 2 && controls[1] is Button browse)
             {
                 int browseWidth = browse.PreferredWidth();
                 browse.Bounds = new Rect(rowsRight - browseWidth, controlY, browseWidth, controlHeight);
@@ -326,6 +343,11 @@ internal sealed class FormWindow : AppWindow
             int textWidth = controlX - rowsLeft - S(16);
             g.Text(option.Label, new Rect(rowsLeft, rowY + S(9), textWidth, S(20)), Fonts.Body, p.Text);
             g.Text(option.Help, new Rect(rowsLeft, rowY + S(29), textWidth, _rowTops[i + 1] - _rowTops[i] - S(29)), Fonts.Small, p.SubText, TextFlags.WordBreak | TextFlags.EditControl | TextFlags.NoPrefix);
+            if (option.Kind == OptionKind.Action && _outcome?.Invoke(option) is { } outcome)
+            {
+                var button = _rows[i].Controls[0].Bounds;
+                g.Text(outcome, new Rect(button.Right + S(12), button.Y, rowsRight - button.Right - S(12), button.H), Fonts.Small, p.SubText, TextFlags.Line);
+            }
         }
         g.ResetClip();
         _scroll.Paint(g, new Rect(area.Right - S(8), area.Y + S(4), S(4), area.H - S(8)), false);

@@ -62,10 +62,11 @@ internal sealed record Palette(
 /// <summary>Follows the light or dark choice in Windows settings.</summary>
 internal static class Theme
 {
+    // Text is at least 4.5:1 against whatever it's drawn on, and outlines of things to click at least 3:1.
     private static readonly Palette Light = new(
-        Rgb.Hex(0xF5F6F7), Rgb.Hex(0xFFFFFF), Rgb.Hex(0xF0F1F3), Rgb.Hex(0xE5E7EA), Rgb.Hex(0xE1E3E6), Rgb.Hex(0xC4C8CD),
-        Rgb.Hex(0x1B1D20), Rgb.Hex(0x5C6167), Rgb.Hex(0x8D9299), Rgb.Hex(0x0B7285), Rgb.Hex(0x0C8599), Rgb.Hex(0x095C6B), Rgb.Hex(0xFFFFFF),
-        Rgb.Hex(0x1F7A3A), Rgb.Hex(0x9A6700), Rgb.Hex(0xC62828), Rgb.Hex(0xFFF6E0));
+        Rgb.Hex(0xE6E8EB), Rgb.Hex(0xFFFFFF), Rgb.Hex(0xDADDE2), Rgb.Hex(0xCBCFD5), Rgb.Hex(0xC9CDD3), Rgb.Hex(0x868D96),
+        Rgb.Hex(0x15171A), Rgb.Hex(0x454A51), Rgb.Hex(0x61676F), Rgb.Hex(0x0A6878), Rgb.Hex(0x0B7285), Rgb.Hex(0x07505C), Rgb.Hex(0xFFFFFF),
+        Rgb.Hex(0x1B6E34), Rgb.Hex(0x865A00), Rgb.Hex(0xB42222), Rgb.Hex(0xFCE9C0));
 
     private static readonly Palette Dark = new(
         Rgb.Hex(0x1C1D20), Rgb.Hex(0x26282C), Rgb.Hex(0x2E3035), Rgb.Hex(0x36393E), Rgb.Hex(0x35383D), Rgb.Hex(0x50545B),
