@@ -14,9 +14,9 @@ Get it from the [Releases page](https://gitlab.com/ismaellozanoperezserrano/hacb
 |---|---|
 | `hacbrewpacklz-gui.exe` | Windows, with windows and buttons |
 | `hacbrewpacklz.exe` | Windows, in a console window or on the command line |
-| `hacbrewpacklz-linux-x64` | Linux (run `chmod +x` on it first) |
-| `hacbrewpacklz-macos-arm64`, `-macos-x64` | Mac, never tested on one. See [details](docs/details.md#building) to run it |
 | `hacBrewPackLZ.nro` | Nintendo Switch, **beta**. See [its page](switch/README.md) |
+| `hacbrewpacklz-linux-x64` | Linux (run `chmod +x` on it first). Only up to [1.3.0](https://gitlab.com/ismaellozanoperezserrano/hacbrewpacklz/-/releases/v1.3.0) for now |
+| `hacbrewpacklz-macos-arm64`, `-macos-x64` | Mac, never tested on one. See [details](docs/details.md#building) to run it. Only up to [1.3.0](https://gitlab.com/ismaellozanoperezserrano/hacbrewpacklz/-/releases/v1.3.0) for now |
 
 ## How to use it
 

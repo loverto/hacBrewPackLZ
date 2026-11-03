@@ -28,8 +28,6 @@ Copy `hacBrewPackLZ.nro` to `sdmc:/switch/` and open it from the homebrew menu. 
 | X | Compress what's ticked |
 | Y | Tick everything, nothing, or only what's worth it |
 | + | Menu: sorting, this game, the ticked games, the list |
-
-
 | B | Back, or quit |
 
 ## Installing from a PC
