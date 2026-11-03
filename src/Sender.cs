@@ -28,12 +28,22 @@ internal static class Sender
     public static void Run(IReadOnlyList<string> inputs, CancellationToken token, SendWatch? watch = null, Func<Keyset>? keys = null)
     {
         var roots = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var input in inputs)
+        foreach (var input in inputs.Where(i => i.Trim().Length > 0))
         {
             string full = Path.GetFullPath(input);
-            if (!File.Exists(full) && !Directory.Exists(full))
+            bool isFile = File.Exists(full);
+            // It takes no options, and what follows one, like the keys after -k, is no game to share.
+            if (input.StartsWith('-') && !isFile && !Directory.Exists(full))
+                throw new ToolException($"send doesn't take '{input}'. Give it only the game files or folders to send to the Switch.");
+            if (!isFile && !Directory.Exists(full))
             {
                 Ui.Warn($"'{input}' not found");
+                continue;
+            }
+            // Folders are shared whole, as an extracted game's files can be anything. A file on its own has to be a game.
+            if (isFile && !GameArchive.IsGameFile(full))
+            {
+                Ui.Warn($"'{input}' isn't an NSP, NSZ, XCI or XCZ, so it's not shared");
                 continue;
             }
             string name = Path.GetFileName(full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));

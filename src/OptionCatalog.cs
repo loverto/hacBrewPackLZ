@@ -346,7 +346,7 @@ internal static class HelpText
         Command("hacbrewpacklz analyze [options] <file or folder>...", "Show how large the result would be, without writing anything. With no inputs, the folders of a build.");
         Command("hacbrewpacklz extract [options] <file or folder>...", "Extract NSP, NSZ, XCI or XCZ files to folders.");
         Command("hacbrewpacklz verify -k <keyset> <file.nsp> [--romfsdir <dir>] [--exefsdir <dir>]", "Check a finished NSP, and compare it with folders if given.");
-        Command("hacbrewpacklz send <file or folder>...", "Share game files with hacBrewPackLZ on a Switch, over the network or a USB cable, so it can install them. Runs until Ctrl+C.");
+        Command("hacbrewpacklz send <file or folder>...", "Share NSP, NSZ, XCI or XCZ files, or folders of games, with hacBrewPackLZ on a Switch, over the network or a USB cable, so it can install them. Takes no options. Runs until Ctrl+C.");
         Command("hacbrewpacklz menu", "Open the home screen.");
         Command("hacbrewpacklz update", "Install the latest version, if it's newer than this one.");
 
