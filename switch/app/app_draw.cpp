@@ -397,11 +397,14 @@ void App::drawRow(Canvas& c, const Row& row, int y) {
         drawTick(c, BarRight - 13.0f, y + RowH / 2.0f, 13, true, true);
     } else if (row.hasEstimate) {
         bool wanted = row.belowMinimum.empty();
-        Color strong = !row.ticked ? t.dim : wanted ? t.accent : t.warn;
+        // One that would come out larger says by how much, below zero and in red, ticked or not.
+        bool grows = row.estimate.savedBytes() < 0;
+        Color strong = grows ? t.bad : !row.ticked ? t.dim : wanted ? t.accent : t.warn;
         c.textRight(_font, AfterRight, number, formatSize(row.estimate.outputBytes), 16.5f, main);
         c.textRight(_font, SavedRight, number, formatSize(row.estimate.savedBytes()), 16.5f, strong, true);
         double fraction = row.estimate.savedFraction();
-        c.textRight(_font, BarRight, y + 34.0f, format("%.0f%%", std::max(fraction, 0.0) * 100), 16.5f, strong, true);
+        std::string share = grows && fraction > -0.005 ? format("%.1f%%", fraction * 100) : format("%.0f%%", fraction * 100);
+        c.textRight(_font, BarRight, y + 34.0f, share, 16.5f, strong, true);
         drawBar(c, Rect{BarX, y + 44, BarRight - BarX, 6}, fraction, strong);
     } else if (!blocked && row.state != RowState::Failed) {
         c.textRight(_font, AfterRight, number, "\xE2\x80\x93", 16.5f, t.faint);
@@ -998,6 +1001,8 @@ void App::drawResults(Canvas& c) {
             std::string change = format("Was %s", formatSize(result.before).c_str());
             if (result.after > 0 && result.after < result.before)
                 change += format(", %.0f%% smaller", (1.0 - (double)result.after / (double)result.before) * 100);
+            else if (result.after > result.before && result.before > 0)
+                change += format(", %.0f%% larger", ((double)result.after / (double)result.before - 1.0) * 100);
             c.textFit(_font, (float)textX, y + 55.0f, change, 14.5f, (float)textW, t.dim);
         }
         Color outcomeColor = result.state == RowState::Done ? t.accent : result.state == RowState::Failed ? t.bad : t.dim;

@@ -986,6 +986,8 @@ void App::judgeLocked(Row& row, const ConvertOptions& options) {
         if (row.estimate.alreadyCompressed) {
             if (!compressedToInstallLocked(row))
                 row.belowMinimum = "Already compressed";
+        } else if (row.estimate.savedBytes() < 0) {
+            row.belowMinimum = format("Nothing to gain: it would grow by %.0f%%", -row.estimate.savedFraction() * 100);
         } else if (row.estimate.savedFraction() < NothingToGain) {
             row.belowMinimum = "Nothing to gain: it's already as small as it gets";
         } else if (!SavingRule::worthCompressing(row.estimate, options)) {
