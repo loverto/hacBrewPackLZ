@@ -179,7 +179,7 @@ internal sealed class AesCtrTransform : IDisposable
 
     private readonly Aes _aes;
     private readonly ulong _upperIv;
-    private readonly byte[] _counters = new byte[ChunkSize];
+    private byte[] _counters = [];
 
     public AesCtrTransform(byte[] key, ulong upperIv)
     {
@@ -200,6 +200,8 @@ internal sealed class AesCtrTransform : IDisposable
         while (count > 0)
         {
             int n = Math.Min(count, ChunkSize);
+            if (_counters.Length < n)
+                _counters = new byte[n];
             var counters = _counters.AsSpan(0, n);
             for (int i = 0; i < n; i += 16)
             {

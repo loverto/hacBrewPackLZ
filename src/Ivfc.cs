@@ -5,8 +5,8 @@ namespace HacBrewPackLz;
 internal sealed record IvfcResult(byte[] HashLevels, long[] LevelOffsets, long[] LevelSizes, byte[] MasterHash);
 
 /// <summary>
-/// Builds the six level IVFC tree of a RomFS style section. Data is fed in stream order; the hash levels are kept in
-/// memory (about 1/512 of the data) because they have to be written before the data in the section.
+/// Builds the six level IVFC tree of a RomFS style section. Data is fed in stream order, and the hash levels are kept in
+/// memory (about 1/512 of the data) until the data has gone by.
 /// </summary>
 internal sealed class IvfcBuilder
 {
@@ -53,7 +53,8 @@ internal sealed class IvfcBuilder
     }
 
     /// <param name="dataSize">Size recorded for the data level, which may exclude trailing padding that was hashed.</param>
-    public IvfcResult Finish(long dataSize)
+    /// <param name="dataFirst">The data comes before the levels, which is how something of a size that isn't known in advance can be written as it's made.</param>
+    public IvfcResult Finish(long dataSize, bool dataFirst = false)
     {
         if (_partialLength != 0)
             throw new InvalidOperationException("IVFC data must be fed in whole blocks");
@@ -65,19 +66,20 @@ internal sealed class IvfcBuilder
 
         var offsets = new long[HashLevelCount + 1];
         var sizes = new long[HashLevelCount + 1];
+        long start = dataFirst ? dataSize : 0;
         long position = 0;
         for (int i = 0; i < HashLevelCount; i++)
         {
-            offsets[i] = position;
+            offsets[i] = start + position;
             sizes[i] = levels[i].Length;
             position += levels[i].Length;
         }
-        offsets[HashLevelCount] = position;
+        offsets[HashLevelCount] = dataFirst ? 0 : position;
         sizes[HashLevelCount] = dataSize;
 
         var joined = new byte[position];
         for (int i = 0; i < HashLevelCount; i++)
-            levels[i].CopyTo(joined, offsets[i]);
+            levels[i].CopyTo(joined, offsets[i] - start);
 
         return new IvfcResult(joined, offsets, sizes, SHA256.HashData(levels[0]));
     }

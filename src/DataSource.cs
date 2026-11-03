@@ -13,11 +13,15 @@ internal abstract class DataSource
     public abstract long Length { get; }
     public abstract void Read(long offset, byte[] buffer, int bufferOffset, int count);
     public virtual void Release() { }
+
+    /// <summary>Whether several threads can read it at the same time.</summary>
+    public virtual bool ReadsAtOnce => false;
 }
 
 internal sealed class BytesSource(byte[] data) : DataSource
 {
     public override long Length => data.Length;
+    public override bool ReadsAtOnce => true;
 
     public override void Read(long offset, byte[] buffer, int bufferOffset, int count) =>
         Buffer.BlockCopy(data, checked((int)offset), buffer, bufferOffset, count);
@@ -26,6 +30,7 @@ internal sealed class BytesSource(byte[] data) : DataSource
 internal sealed class ZeroSource(long length) : DataSource
 {
     public override long Length => length;
+    public override bool ReadsAtOnce => true;
 
     public override void Read(long offset, byte[] buffer, int bufferOffset, int count) =>
         Array.Clear(buffer, bufferOffset, count);
@@ -33,17 +38,21 @@ internal sealed class ZeroSource(long length) : DataSource
 
 internal sealed class FileSource(string path, long length) : DataSource
 {
+    private readonly object _opening = new();
     private SafeFileHandle? _handle;
 
     public override long Length => length;
+    public override bool ReadsAtOnce => true;
 
     public override void Read(long offset, byte[] buffer, int bufferOffset, int count)
     {
-        _handle ??= Open();
+        SafeFileHandle handle;
+        lock (_opening)
+            handle = _handle ??= Open();
         int done = 0;
         while (done < count)
         {
-            int n = RandomAccess.Read(_handle, buffer.AsSpan(bufferOffset + done, count - done), offset + done);
+            int n = RandomAccess.Read(handle, buffer.AsSpan(bufferOffset + done, count - done), offset + done);
             if (n <= 0)
                 throw new ToolException($"'{path}' ended early, it changed while it was being read");
             done += n;
@@ -52,8 +61,11 @@ internal sealed class FileSource(string path, long length) : DataSource
 
     public override void Release()
     {
-        _handle?.Dispose();
-        _handle = null;
+        lock (_opening)
+        {
+            _handle?.Dispose();
+            _handle = null;
+        }
     }
 
     private SafeFileHandle Open()
@@ -74,6 +86,7 @@ internal sealed class FileSource(string path, long length) : DataSource
 internal sealed class HandleSource(SafeFileHandle handle, long length) : DataSource
 {
     public override long Length => length;
+    public override bool ReadsAtOnce => true;
 
     public override void Read(long offset, byte[] buffer, int bufferOffset, int count)
     {
@@ -91,6 +104,7 @@ internal sealed class HandleSource(SafeFileHandle handle, long length) : DataSou
 internal sealed class SubSource(DataSource inner, long start, long length) : DataSource
 {
     public override long Length => length;
+    public override bool ReadsAtOnce => inner.ReadsAtOnce;
 
     public override void Read(long offset, byte[] buffer, int bufferOffset, int count)
     {

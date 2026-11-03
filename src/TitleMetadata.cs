@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.IO.Compression;
 using System.Text;
 
 namespace HacBrewPackLz;
@@ -53,17 +54,92 @@ internal static class Npdm
 /// <summary>control.nacp is patched in memory only: the file on disk stays as it was.</summary>
 internal static class Nacp
 {
-    private const int Size = 0x4000;
+    public const int Size = 0x4000;
+
     private const int TitleCount = 16;
+    private const int MostTitles = 32;
     private const int TitleEntrySize = 0x300;
     private const int NameSize = 0x200;
     private const int PublisherSize = 0x100;
+    private const int TitlesFormat = 0x3215;
+    private const int CompressedCapacity = 0x2FFE;
 
     private const int PresenceGroupId = 0x3038;
     private const int AddOnContentBaseId = 0x3070;
     private const int SaveDataOwnerId = 0x3078;
     private const int LocalCommunicationId = 0x30B0;
     private const int LogoHandling = 0x30F1;
+    private const int DisplayVersionAt = 0x3060;
+    private const int DisplayVersionSize = 0x10;
+
+    /// <summary>The version people know it by, such as 1.0.2. Empty if there's none.</summary>
+    public static string DisplayVersion(byte[] nacp)
+    {
+        if (nacp.Length < DisplayVersionAt + DisplayVersionSize)
+            return "";
+        var field = nacp.AsSpan(DisplayVersionAt, DisplayVersionSize);
+        int end = field.IndexOf((byte)0);
+        return Encoding.UTF8.GetString(end < 0 ? field : field[..end]);
+    }
+
+    /// <summary>
+    /// One for each language, and empty where a language has none. Since firmware 21 they can be stored compressed, which
+    /// looks like random symbols to anything that reads them the old way. Nothing at all if they can't be made sense of.
+    /// </summary>
+    public static List<(string Name, string Publisher)> Titles(byte[] nacp)
+    {
+        if (nacp.Length < TitleCount * TitleEntrySize)
+            return [];
+        int format = nacp.Length > TitlesFormat ? nacp[TitlesFormat] : 0;
+        if (format == 0)
+            return Entries(nacp, TitleCount);
+        if (format != 1)
+            return [];
+
+        int packed = BinaryPrimitives.ReadUInt16LittleEndian(nacp);
+        if (packed == 0 || packed > CompressedCapacity)
+            return [];
+        var plain = new byte[MostTitles * TitleEntrySize];
+        int length = 0;
+        try
+        {
+            using var inflate = new DeflateStream(new MemoryStream(nacp, 2, packed), CompressionMode.Decompress);
+            while (length < plain.Length)
+            {
+                int n = inflate.Read(plain, length, plain.Length - length);
+                if (n == 0)
+                    break;
+                length += n;
+            }
+        }
+        catch (InvalidDataException)
+        {
+            return [];
+        }
+        return Entries(plain, length / TitleEntrySize);
+    }
+
+    private static List<(string, string)> Entries(byte[] data, int count)
+    {
+        var titles = new List<(string, string)>(count);
+        for (int i = 0; i < count; i++)
+            titles.Add((Field(data.AsSpan(i * TitleEntrySize, NameSize)), Field(data.AsSpan(i * TitleEntrySize + NameSize, PublisherSize))));
+        return titles;
+    }
+
+    private static string Field(ReadOnlySpan<byte> field)
+    {
+        int end = field.IndexOf((byte)0);
+        var text = end >= 0 ? field[..end] : field;
+        try
+        {
+            return new UTF8Encoding(false, true).GetString(text);
+        }
+        catch (ArgumentException)
+        {
+            return "";
+        }
+    }
 
     public static byte[] Load(string path, ulong titleIdOverride, string? titleName, string? publisher, bool patchLogo)
     {
@@ -74,16 +150,23 @@ internal static class Nacp
         if (nacp.Length < Size)
             throw new ToolException($"'{path}' is too small to be a NACP ({nacp.Length} bytes)");
 
-        bool hasName = false, hasPublisher = false;
-        for (int i = 0; i < TitleCount; i++)
-        {
-            hasName |= nacp[i * TitleEntrySize] != 0;
-            hasPublisher |= nacp[i * TitleEntrySize + NameSize] != 0;
-        }
-        if (titleName is null && !hasName)
+        var titles = Titles(nacp);
+        if (titleName is null && !titles.Any(t => t.Name.Length > 0))
             throw new ToolException("Invalid title name in control.nacp, use --titlename to set one");
-        if (publisher is null && !hasPublisher)
+        if (publisher is null && !titles.Any(t => t.Publisher.Length > 0))
             throw new ToolException("Invalid publisher in control.nacp, use --titlepublisher to set one");
+
+        // To change one of them, they all have to be stored the old way, which only has room for the first languages.
+        if ((titleName is not null || publisher is not null) && nacp[TitlesFormat] != 0)
+        {
+            Array.Clear(nacp, 0, TitleCount * TitleEntrySize);
+            for (int i = 0; i < Math.Min(TitleCount, titles.Count); i++)
+            {
+                WriteString(nacp.AsSpan(i * TitleEntrySize, NameSize), titles[i].Name);
+                WriteString(nacp.AsSpan(i * TitleEntrySize + NameSize, PublisherSize), titles[i].Publisher);
+            }
+            nacp[TitlesFormat] = 0;
+        }
 
         for (int i = 0; i < TitleCount; i++)
         {
@@ -188,6 +271,9 @@ internal sealed class ContentMeta
         BinaryPrimitives.WriteUInt16LittleEndian(c[0x12..], 0);
         if (requiredSystemVersion is { } required && Type is Cnmt.MetaApplication or Cnmt.MetaPatch && ExtendedHeaderSize >= 0xC)
             BinaryPrimitives.WriteUInt32LittleEndian(c[(HeaderSize + 8)..], required);
+        // A game asking for a newer version of itself than the one that's in here would only have the console say to update it before it starts.
+        if (Type == Cnmt.MetaApplication && ExtendedHeaderSize >= 0x10)
+            BinaryPrimitives.WriteUInt32LittleEndian(c[(HeaderSize + 0xC)..], 0);
         Cnmt.WriteRecords(c[prefix..], records);
         return cnmt;
     }

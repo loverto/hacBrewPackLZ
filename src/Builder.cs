@@ -2,10 +2,7 @@ using System.Security.Cryptography;
 
 namespace HacBrewPackLz;
 
-/// <summary>
-/// Builds an NSP from folders. Only the compressed RomFS needs a temporary file, because its hash levels depend on the
-/// compressed size and have to be written in front of it.
-/// </summary>
+/// <summary>Builds an NSP from folders.</summary>
 internal sealed class Builder
 {
     private readonly Options _options;
@@ -37,8 +34,7 @@ internal sealed class Builder
         string nspPath = _options.OutputPath ?? Path.Combine(_options.NspDir, $"{titleId:x16}.nsp");
         string nspDir = Path.GetDirectoryName(Path.GetFullPath(nspPath))!;
         Directory.CreateDirectory(nspDir);
-        string tempDir = _options.TempDir ?? nspDir;
-        Directory.CreateDirectory(tempDir);
+        RoomCheck.ForBuild(_options, nspDir);
 
         int contentCount = 2 + (_options.HtmlDocDir is null ? 0 : 1) + (_options.LegalInfoDir is null ? 0 : 1);
 
@@ -47,7 +43,7 @@ internal sealed class Builder
         var records = new List<ContentRecord>();
         using (_nsp = new NspWriter(nspPath, contentCount))
         {
-            records.Add(new ContentRecord(WriteProgramNca(titleId, npdm, signer, tempDir, ref summary), Cnmt.ContentTypeProgram));
+            records.Add(new ContentRecord(WriteProgramNca(titleId, npdm, signer, ref summary), Cnmt.ContentTypeProgram));
             records.Add(new ContentRecord(WriteRomFsNca("Control", NcaContentType.Control, _options.ControlDir, titleId,
                 new Dictionary<string, byte[]> { ["control.nacp"] = nacp }), Cnmt.ContentTypeControl));
             if (_options.HtmlDocDir is { } html)
@@ -69,7 +65,7 @@ internal sealed class Builder
         return 0;
     }
 
-    private NcaInfo WriteProgramNca(ulong titleId, byte[] npdm, RSA? signer, string tempDir, ref CompressionSummary? summary)
+    private NcaInfo WriteProgramNca(ulong titleId, byte[] npdm, RSA? signer, ref CompressionSummary? summary)
     {
         var sections = new NcaSection?[3];
 
@@ -92,18 +88,16 @@ internal sealed class Builder
             return _nsp.WriteNca(_writer, "Program", NcaContentType.Program, titleId, sections, signer);
         }
 
-        // DeleteOnClose: the temporary data disappears even if the process is killed part way through.
-        string tempPath = Path.Combine(tempDir, $".hacbrewpacklz_{Environment.ProcessId}_{titleId:x16}.tmp");
-        using var payload = new FileStream(tempPath, FileMode.Create, FileAccess.ReadWrite, FileShare.None, 1 << 20,
-            FileOptions.DeleteOnClose | FileOptions.SequentialScan);
-
+        var builder = _nsp.BeginNca(_writer);
+        builder.Add(0, sections[0]!);
         var progress = new ProgressReporter("Compressing RomFS", image.Length, showOutputSize: true);
-        var compressed = RomFsCompressor.Run(image, payload, _options.BlockSize, _options.Level, _options.Threads, progress);
+        var compressed = builder.AddCompressed(1, image, _options.BlockSize, _options.Level, _options.Threads, !_options.Plaintext, progress);
         progress.Done();
+        if (sections[2] is { } logo)
+            builder.Add(2, logo);
 
-        sections[1] = NcaSections.CompressedRomFs(compressed, new HandleSource(payload.SafeFileHandle, compressed.DataSize), !_options.Plaintext);
         summary = new CompressionSummary(compressed.VirtualSize, compressed.DataSize, compressed.Lz4Blocks, compressed.StoredBlocks, compressed.EntryCount);
-        return _nsp.WriteNca(_writer, "Program", NcaContentType.Program, titleId, sections, signer);
+        return _nsp.EndNca(builder, NcaContentType.Program, titleId, signer);
     }
 
     private NcaInfo WriteRomFsNca(string label, NcaContentType type, string directory, ulong titleId, IReadOnlyDictionary<string, byte[]>? replacements)

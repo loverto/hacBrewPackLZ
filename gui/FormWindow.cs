@@ -152,7 +152,7 @@ internal sealed class FormWindow : AppWindow
         switch (option.Kind)
         {
             case OptionKind.Toggle:
-                var toggle = new ToggleSwitch(on => Commit(option, on != option.Inverted ? "1" : "", null)) { On = (value == "1") != option.Inverted };
+                var toggle = new ToggleSwitch(on => Commit(option, option.ToggleValue(on != option.Inverted), null)) { On = option.ToggleOn(value) != option.Inverted };
                 return [Add(toggle)];
             case OptionKind.Slider:
                 var slider = new Slider(option.Min, option.Max, chosen => Commit(option, chosen.ToString() == option.Default ? "" : chosen.ToString(), null))

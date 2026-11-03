@@ -61,6 +61,17 @@ internal sealed class NspWriter : IDisposable
         return info;
     }
 
+    /// <summary>For an NCA that's compressed on its way into the file. It starts right here, and gets its header at the end.</summary>
+    public NcaBuilder BeginNca(NcaWriter writer) => new(writer, _file);
+
+    public NcaInfo EndNca(NcaBuilder builder, NcaContentType type, ulong titleId, RSA? signer, int contentIndex = 0, uint? sdkVersion = null)
+    {
+        var info = builder.Finish(type, titleId, signer, contentIndex, sdkVersion);
+        _files.Add((info.Id + ".nca", builder.Start - _dataStart, info.Size));
+        Ui.Detail($"  {info.Id}.nca ({ProgressReporter.Format(info.Size)})");
+        return info;
+    }
+
     public void Finish()
     {
         if (_files.Count != _expectedFiles)

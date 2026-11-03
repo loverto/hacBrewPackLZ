@@ -11,8 +11,8 @@ internal enum SessionActivity
     Analyzing,
     Compressing,
     Extracting,
-    Building,
     Verifying,
+    Sending,
 }
 
 internal enum RowState
@@ -32,6 +32,33 @@ internal sealed record TitleRow(string Key, string Name, string Detail, long Inp
     public string? OutputPath { get; init; }
     public string? Failure { get; init; }
 
+    /// <summary>There's an update to make part of it, which is what repacking gains anything from.</summary>
+    public bool HasUpdate { get; init; }
+
+    /// <summary>A game laid out in folders, which is built into an NSP rather than converted, and is already as extracted as it gets.</summary>
+    public bool IsFolder { get; init; }
+
+    /// <summary>The picture the Switch shows for it, as the JPEG it's kept as.</summary>
+    public byte[]? Icon { get; init; }
+
+    /// <summary>What there is to know about it that isn't the title itself, such as other copies of it that were left aside.</summary>
+    public string[] Notes { get; init; } = [];
+
+    /// <summary>All of it is what this tool already made, as new as what it was made from.</summary>
+    public bool AlreadyCompressed { get; init; }
+
+    /// <summary>There's nothing for compressing to do: it already was, or all of it is stored that way.</summary>
+    public bool IsCompressed => AlreadyCompressed || Estimate?.AlreadyCompressed == true;
+
+    /// <summary>Whether jobs include this title. Everything starts out included.</summary>
+    public bool Selected { get; init; } = true;
+
+    /// <summary>Someone ticked or unticked it themselves, and from then on that's what counts.</summary>
+    public bool ChosenByHand { get; init; }
+
+    /// <summary>Why the minimum saving would leave this title out, if it would.</summary>
+    public string? BelowMinimum { get; init; }
+
     /// <summary>The finished size if there is one, or else the estimate.</summary>
     public long? AfterBytes =>
         State == RowState.Done && DoneAs == BatchMode.Convert ? OutputBytes : Estimate?.OutputBytes;
@@ -41,7 +68,9 @@ internal sealed record TitleRow(string Key, string Name, string Detail, long Inp
     public bool NeedsEstimate => Estimate is null && !IsDone(BatchMode.Convert);
 
     /// <summary>What kind of title this is and, once it's known, how far its game data compresses.</summary>
-    public string DetailWithEstimate => Estimate is { RomFsBytes: > 0 } e && e.RomFsStoredBytes < e.RomFsBytes
+    public string DetailWithEstimate => BelowMinimum is { } reason
+        ? $"{Detail}, {reason}"
+        : Estimate is { RomFsBytes: > 0 } e && e.RomFsStoredBytes < e.RomFsBytes
         ? $"{Detail}, game data compresses to {e.RomFsFraction * 100:0}%"
         : Detail;
 }
@@ -61,9 +90,17 @@ internal sealed record SessionSnapshot(
     int CurrentCount,
     string? Summary,
     UiLevel SummaryLevel,
-    string? LastOutput)
+    string? LastOutput,
+    string? UpdateNote,
+    SendSnapshot? Send,
+    int HiddenCompressed,
+    int HiddenSmall,
+    int ShownCompressed)
 {
     public bool IsBusy => Activity != SessionActivity.Idle;
+
+    /// <summary>What reading is on, such as "Opening game files: 3 of 12".</summary>
+    public string ReadingText => CurrentTitle is null ? "Reading files" : CurrentCount > 0 ? $"{CurrentTitle}: {CurrentIndex} of {CurrentCount}" : CurrentTitle;
 }
 
 /// <summary>
@@ -76,12 +113,16 @@ internal sealed class Session : IUiSink, IDisposable
 
     private readonly object _gate = new();
     private readonly List<string> _files = [];
+    private readonly List<string> _folders = [];
+    private readonly Dictionary<string, GameFolder> _gameFolders = [];
     private readonly List<string> _queued = [];
     private readonly List<InputIssue> _expansionIssues = [];
     private readonly List<string> _notes = [];
     private readonly List<LogLine> _log = [];
     private List<string> _titleNotes = [];
-    private readonly Dictionary<string, TitleJob> _jobs = [];
+    /// <summary>What each row is made of: a game with its update, and its DLC. A game folder has none.</summary>
+    private readonly Dictionary<string, List<TitleJob>> _jobs = [];
+    private int _hiddenSmall;
     private List<TitleRow> _rows = [];
     private List<InputIssue> _issues = [];
     private TitleSet? _set;
@@ -98,8 +139,46 @@ internal sealed class Session : IUiSink, IDisposable
     private CancellationTokenSource? _stop;
     private Thread? _worker;
     private bool _reloadNeeded;
+    private bool _bestFirst;
+    private int _leftOut;
+    private string? _updateNote;
+    private bool _updating;
+    private SendWatch? _sendWatch;
 
     public Settings Settings { get; } = Settings.Load();
+
+    public Session()
+    {
+        if (Settings.Get("--noautoupdate") != "1")
+            CheckForUpdates(quietly: true);
+    }
+
+    /// <summary>On a thread of its own, as it has nothing to do with whatever else is going on.</summary>
+    public void CheckForUpdates(bool quietly = false)
+    {
+        lock (_gate)
+        {
+            if (_updating)
+                return;
+            _updating = true;
+            if (!quietly)
+                _updateNote = "Looking for a newer version...";
+        }
+        Notify();
+        var thread = new Thread(() =>
+        {
+            var (updated, message) = Updater.Run();
+            lock (_gate)
+            {
+                _updating = false;
+                if (updated || !quietly)
+                    _updateNote = message;
+            }
+            Notify();
+        })
+        { IsBackground = true, Name = "Updating" };
+        thread.Start();
+    }
 
     /// <summary>Raised on any thread. Keep it short: just note that the screen needs drawing again.</summary>
     public event Action? Changed;
@@ -110,9 +189,23 @@ internal sealed class Session : IUiSink, IDisposable
     {
         lock (_gate)
         {
-            return new SessionSnapshot(_activity, _rows.ToArray(), _issues.Concat(_expansionIssues).ToArray(), _notes.Concat(_titleNotes).ToArray(), _log.ToArray(),
-                _progress, _keyProblem, _currentTitle, _currentIndex, _currentCount, _summary, _summaryLevel, _lastOutput);
+            var shown = VisibleRowsLocked();
+            int hidden = _rows.Count - shown.Count;
+            // What could be hidden again, once it's been asked to be shown.
+            int shownCompressed = Settings.Get("--showcompressed") == "1" ? _rows.Count(r => r.IsCompressed && r.State != RowState.Done) : 0;
+            return new SessionSnapshot(_activity, shown.ToArray(), _issues.Concat(_expansionIssues).ToArray(), _notes.Concat(_titleNotes).ToArray(), _log.ToArray(),
+                _progress, _keyProblem, _currentTitle, _currentIndex, _currentCount, _summary, _summaryLevel, _lastOutput, _updateNote, _sendWatch?.Snapshot(),
+                hidden, _hiddenSmall, shownCompressed);
         }
+    }
+
+    /// <summary>Hide compressed games, as on the Switch, leaves off what already was compressed when it was found. What's compressed here stays,
+    /// with what it came to, until the list is read again. While sending, everything is there, as everything is being shared.</summary>
+    private List<TitleRow> VisibleRowsLocked()
+    {
+        if (Settings.Get("--showcompressed") == "1" || _activity == SessionActivity.Sending)
+            return _rows.ToList();
+        return _rows.Where(r => !r.IsCompressed || r.State == RowState.Done).ToList();
     }
 
     public void AddInputs(IEnumerable<string> paths)
@@ -144,6 +237,7 @@ internal sealed class Session : IUiSink, IDisposable
             if (_activity != SessionActivity.Idle)
                 return;
             _files.RemoveAll(f => row.Files.Contains(f, LocalNames.PathComparer));
+            _folders.RemoveAll(f => row.Files.Contains(f, LocalNames.PathComparer));
             _rows.RemoveAll(r => r.Key == row.Key);
             _reloadNeeded = true;
         }
@@ -171,6 +265,8 @@ internal sealed class Session : IUiSink, IDisposable
             if (_activity != SessionActivity.Idle)
                 return;
             _files.Clear();
+            _folders.Clear();
+            _gameFolders.Clear();
             _rows.Clear();
             _issues.Clear();
             _expansionIssues.Clear();
@@ -179,8 +275,58 @@ internal sealed class Session : IUiSink, IDisposable
             _jobs.Clear();
             _summary = null;
             _lastOutput = null;
+            _bestFirst = false;
             _set?.Dispose();
             _set = null;
+        }
+        Notify();
+    }
+
+    /// <summary>Ticks or unticks a title for the jobs to come.</summary>
+    public void Toggle(TitleRow row)
+    {
+        lock (_gate)
+        {
+            if (_activity != SessionActivity.Idle)
+                return;
+            int index = _rows.FindIndex(r => r.Key == row.Key);
+            if (index >= 0)
+                _rows[index] = _rows[index] with { Selected = !_rows[index].Selected, ChosenByHand = true };
+        }
+        Notify();
+    }
+
+    /// <summary>
+    /// With compression off, a title only comes out any smaller by having an update made part of it, so there's nothing
+    /// in it for these. They may well be ticked for something else, so nothing happens to them without asking.
+    /// </summary>
+    public string[] TickedWithoutUpdate()
+    {
+        if (Settings.Get("--nocompress") != "1")
+            return [];
+        lock (_gate)
+            return _rows.Where(r => r.Selected && !r.HasUpdate && !r.IsFolder && !r.IsDone(BatchMode.Convert)).Select(r => r.Name).ToArray();
+    }
+
+    public void UntickWithoutUpdate()
+    {
+        lock (_gate)
+        {
+            if (_activity != SessionActivity.Idle)
+                return;
+            _rows = _rows.Select(r => r.Selected && !r.HasUpdate && !r.IsFolder ? r with { Selected = false, ChosenByHand = true } : r).ToList();
+        }
+        Notify();
+    }
+
+    /// <summary>Ticks or unticks everything. Anything the minimum saving left out counts as chosen once it's ticked here.</summary>
+    public void SelectAll(bool selected)
+    {
+        lock (_gate)
+        {
+            if (_activity != SessionActivity.Idle)
+                return;
+            _rows = _rows.Select(r => r with { Selected = selected, ChosenByHand = true }).ToList();
         }
         Notify();
     }
@@ -191,19 +337,67 @@ internal sealed class Session : IUiSink, IDisposable
     /// </summary>
     public void OptionChanged(string flag)
     {
+        if (flag == "--noautoupdate")
+            return;
+        if (flag == "--showcompressed")
+        {
+            Notify();
+            return;
+        }
+        if (flag == "--hidesmall")
+        {
+            lock (_gate)
+                _reloadNeeded = true;
+            StartReading();
+            return;
+        }
+
         bool decidesSize = flag is "--nocompress" or "--level" or "--blocksize";
+        bool decidesSelection = flag is "--minsaving";
         lock (_gate)
         {
-            _rows = _rows.Select(r => r with
+            if (!decidesSelection)
             {
-                Estimate = decidesSize ? null : r.Estimate,
-                State = r.State == RowState.Done ? RowState.Ready : r.State,
-                OutputPath = r.State == RowState.Done ? null : r.OutputPath,
-            }).ToList();
-            _summary = null;
+                _rows = _rows.Select(r => r with
+                {
+                    Estimate = decidesSize ? null : r.Estimate,
+                    State = r.State == RowState.Done ? RowState.Ready : r.State,
+                    OutputPath = r.State == RowState.Done ? null : r.OutputPath,
+                }).ToList();
+                _summary = null;
+            }
+            if (TryReadOptions() is { } options)
+                _rows = _rows.Select(r => Judged(r, options)).ToList();
         }
         Notify();
     }
+
+    private Options? TryReadOptions()
+    {
+        try
+        {
+            return Settings.ToOptions(OptionUse.Convert);
+        }
+        catch (ToolException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Holds a title against the minimum saving, leaving alone anything someone has chosen by hand.</summary>
+    private static TitleRow Judged(TitleRow row, Options options)
+    {
+        string? reason = row.Estimate is { } estimate && !SavingRule.WorthCompressing(estimate, options) ? SavingRule.Reason(estimate, options) : null;
+        return row with { BelowMinimum = reason, Selected = row.ChosenByHand ? row.Selected : reason is null };
+    }
+
+    /// <summary>The titles that gain the most for the time they take first, then any with no estimate yet.</summary>
+    private static List<TitleRow> BestFirst(IEnumerable<TitleRow> rows) => rows
+        .OrderBy(r => r.IsDone(BatchMode.Convert) ? 1 : 0)
+        .ThenBy(r => r.Estimate is null ? 1 : 0)
+        .ThenByDescending(r => r.Estimate?.SavedFraction ?? 0)
+        .ThenByDescending(r => r.Estimate?.SavedBytes ?? 0)
+        .ToList();
 
     /// <summary>Keys may have changed, so read everything again.</summary>
     public void ReloadKeys()
@@ -219,50 +413,105 @@ internal sealed class Session : IUiSink, IDisposable
     /// <summary>False if nothing was started, because every title already has an answer or something else is running.</summary>
     public bool Analyze()
     {
-        var rows = CurrentRows().Where(r => r.NeedsEstimate).ToList();
+        var rows = CurrentRows().Where(r => r.Selected && r.NeedsEstimate).ToList();
         if (rows.Count == 0)
             return false;
         return Begin(SessionActivity.Analyzing, () =>
         {
             var options = Settings.ToOptions(OptionUse.Convert);
-            ForEachRow(rows, (job, row) =>
+            ForEachRow(rows, (jobs, row) =>
             {
-                var estimate = Analyzer.Estimate(job, options);
-                return r => r with { Estimate = estimate, State = row.State == RowState.Failed ? RowState.Ready : row.State };
+                var estimate = EstimateRow(jobs, row, options);
+                return r => Judged(r with { Estimate = estimate, State = row.State == RowState.Failed ? RowState.Ready : row.State }, options);
             });
+            lock (_gate)
+            {
+                _bestFirst = true;
+                _rows = BestFirst(_rows);
+            }
         });
     }
 
     public bool Compress()
     {
-        var rows = CurrentRows().Where(r => !r.IsDone(BatchMode.Convert)).ToList();
+        var rows = CurrentRows().Where(r => r.Selected && !r.IsDone(BatchMode.Convert)).ToList();
         if (rows.Count == 0)
             return false;
         return Begin(SessionActivity.Compressing, () =>
         {
             var options = Settings.ToOptions(OptionUse.Convert);
             var converter = new TitleConverter(options, RequireKeyset());
-            ForEachRow(rows, (job, row) =>
+            ForEachRow(rows, (jobs, row) =>
             {
-                var (path, bytes) = converter.Run(job, _set!);
+                // A title nobody has analyzed yet gets its answer now, so the time isn't spent on one that gains too little. What's already
+                // compressed never needs doing again, whoever ticked it.
+                if ((!row.ChosenByHand && SavingRule.Applies(options)) || (options.Compress && row.IsCompressed))
+                {
+                    var estimate = row.Estimate ?? EstimateRow(jobs, row, options);
+                    if (!SavingRule.WorthCompressing(estimate, options) && (!row.ChosenByHand || estimate.AlreadyCompressed))
+                    {
+                        _leftOut++;
+                        Ui.Warn($"Left out: {SavingRule.Reason(estimate, options)}");
+                        return r => Judged(r with { Estimate = estimate, State = RowState.Ready, Failure = null }, options);
+                    }
+                }
+
+                string? path = null;
+                long bytes = 0;
+                if (row.IsFolder)
+                {
+                    var builder = new Builder(FolderOptions(row), RequireKeyset());
+                    builder.Run();
+                    path = builder.OutputPath!;
+                    bytes = new FileInfo(path).Length;
+                }
+                // The game first and then its DLC, each its own NSP. Whatever of it is already compressed stays as it is.
+                foreach (var job in jobs)
+                {
+                    if (options.Compress && (job.IsOwnOutput || Analyzer.IsAlreadyCompressed(job, options)))
+                    {
+                        Ui.Info($"{job.DisplayName}: already compressed");
+                        bytes += job.InputBytes;
+                        continue;
+                    }
+                    Ui.Heading(job.Describe());
+                    var (made, size) = converter.Run(job, _set!);
+                    path ??= made;
+                    bytes += size;
+                }
                 lock (_gate)
                     _lastOutput = path;
                 return r => r with { State = RowState.Done, DoneAs = BatchMode.Convert, OutputPath = path, OutputBytes = bytes };
             }, summarize: true);
+
+            if (options.Compress && rows.Any(r => !r.HasUpdate && !r.IsFolder && !r.IsCompressed))
+                Ui.Info(TitleJob.UpdatesWontWork);
+
+            // What's been done goes out of the way of what's still to do.
+            lock (_gate)
+                _rows = _bestFirst ? BestFirst(_rows) : _rows.OrderBy(r => r.IsDone(BatchMode.Convert) ? 1 : 0).ToList();
         });
     }
 
     public bool Extract()
     {
-        var rows = CurrentRows().Where(r => !r.IsDone(BatchMode.Extract)).ToList();
+        var rows = CurrentRows().Where(r => r.Selected && !r.IsFolder && !r.IsDone(BatchMode.Extract)).ToList();
         if (rows.Count == 0)
             return false;
         return Begin(SessionActivity.Extracting, () =>
         {
             var extractor = new TitleExtractor(Settings.ToOptions(OptionUse.Extract));
-            ForEachRow(rows, (job, row) =>
+            ForEachRow(rows, (jobs, row) =>
             {
-                var (path, bytes) = extractor.Run(job, _set!);
+                string? path = null;
+                long bytes = 0;
+                foreach (var job in jobs)
+                {
+                    Ui.Heading(job.Describe());
+                    var (made, size) = extractor.Run(job, _set!);
+                    path ??= made;
+                    bytes += size;
+                }
                 lock (_gate)
                     _lastOutput = path;
                 return r => r with { State = RowState.Done, DoneAs = BatchMode.Extract, OutputPath = path, OutputBytes = bytes };
@@ -270,28 +519,53 @@ internal sealed class Session : IUiSink, IDisposable
         });
     }
 
-    public bool EstimateBuild() => Begin(SessionActivity.Analyzing, () =>
+    /// <summary>A game with its DLC comes to what they come to together. The margins are independent, so they add up as a sum of squares.</summary>
+    private SizeEstimate EstimateRow(List<TitleJob> jobs, TitleRow row, Options options)
     {
-        Analyzer.ReportBuild(Settings.ToOptions(OptionUse.Build));
-    });
+        if (row.IsFolder)
+            return Analyzer.EstimateBuild(FolderOptions(row));
+        var each = jobs.Select(job => Analyzer.Estimate(job, options)).ToList();
+        // DLC with no game data to it says nothing either way, and nor does a part with nothing to gain, such as DLC with a few hundred bytes of it.
+        bool compressed = each.Any(e => e.AlreadyCompressed) && each.All(e => e.AlreadyCompressed || e.RomFsBytes == 0 || e.SavedFraction < SavingRule.NothingToGain);
+        return new SizeEstimate(each.Sum(e => e.InputBytes), each.Sum(e => e.OutputBytes), (long)Math.Sqrt(each.Sum(e => (double)e.MarginBytes * e.MarginBytes)),
+            each.Sum(e => e.RomFsBytes), each.Sum(e => e.RomFsStoredBytes)) { AlreadyCompressed = compressed };
+    }
 
-    public bool Build() => Begin(SessionActivity.Building, () =>
+    /// <summary>How a game folder is built: with what's chosen for compression and where NSPs go.</summary>
+    private Options FolderOptions(TitleRow row)
     {
-        var options = Settings.ToOptions(OptionUse.Build);
-        var keyset = RequireKeyset();
-        var builder = new Builder(options, keyset);
-        builder.Run();
+        GameFolder folder;
         lock (_gate)
-            _lastOutput = builder.OutputPath;
-        if (options.VerifyAfterBuild && Verifier.RunAfterBuild(options, keyset) != 0)
-            throw new ToolException("The finished NSP failed verification");
-        Finish("The NSP is ready.", UiLevel.Success);
-    });
+            folder = _gameFolders[row.Key];
+        return folder.BuildOptions(Settings.ToOptions(OptionUse.Build));
+    }
 
     public bool Verify(string path, string? romfsDir, string? exefsDir) => Begin(SessionActivity.Verifying, () =>
     {
         bool passed = Verifier.Check(path, RequireKeyset(), romfsDir, exefsDir) == 0;
-        Finish(passed ? "All checks passed." : "The NSP has problems: see the details.", passed ? UiLevel.Success : UiLevel.Error);
+        string? first;
+        lock (_gate)
+            first = _log.FirstOrDefault(l => l.Level == UiLevel.Error)?.Text;
+        Finish(passed ? "All checks passed." : $"The NSP has problems: {first ?? "it failed a check"}", passed ? UiLevel.Success : UiLevel.Error);
+    });
+
+    /// <summary>Shares every game on the list with a Switch until it's stopped, hidden ones too, as what to install is chosen on the Switch. Ticks
+    /// are for what the PC does.</summary>
+    public bool SendToSwitch() => Begin(SessionActivity.Sending, () =>
+    {
+        string[] files;
+        CancellationToken token;
+        var watch = new SendWatch();
+        watch.Changed += Notify;
+        lock (_gate)
+        {
+            files = _rows.SelectMany(r => r.Files).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            token = _stop!.Token;
+            _sendWatch = watch;
+        }
+        if (files.Length == 0)
+            throw new ToolException("Add the game files to send first.");
+        Sender.Run(files, token, watch, RequireKeyset);
     });
 
     public void Stop()
@@ -349,10 +623,11 @@ internal sealed class Session : IUiSink, IDisposable
 
     private void Notify() => Changed?.Invoke();
 
+    /// <summary>What's on show, which is what the buttons work on.</summary>
     private List<TitleRow> CurrentRows()
     {
         lock (_gate)
-            return _rows.ToList();
+            return VisibleRowsLocked();
     }
 
     private void StartReading()
@@ -380,6 +655,9 @@ internal sealed class Session : IUiSink, IDisposable
                 _lastOutput = null;
                 _log.Clear();
             }
+            _leftOut = 0;
+            if (activity != SessionActivity.Reading)
+                _sendWatch = null;
             _stop = new CancellationTokenSource();
             Ui.Token = _stop.Token;
         }
@@ -428,7 +706,8 @@ internal sealed class Session : IUiSink, IDisposable
             return _activity switch
             {
                 SessionActivity.Extracting => "Stopped. Files extracted so far were kept.",
-                SessionActivity.Compressing or SessionActivity.Building => "Stopped. Nothing was left half written.",
+                SessionActivity.Sending => "Stopped sending to the Switch.",
+                SessionActivity.Compressing => "Stopped. Nothing was left half written.",
                 _ => "Stopped.",
             };
         }
@@ -443,7 +722,8 @@ internal sealed class Session : IUiSink, IDisposable
         }
     }
 
-    private delegate Func<TitleRow, TitleRow> RowWork(TitleJob job, TitleRow row);
+    /// <param name="jobs">The game and its DLC, or nothing for a game folder.</param>
+    private delegate Func<TitleRow, TitleRow> RowWork(List<TitleJob> jobs, TitleRow row);
 
     private void ForEachRow(IReadOnlyList<TitleRow> rows, RowWork work, bool summarize = false)
     {
@@ -453,19 +733,20 @@ internal sealed class Session : IUiSink, IDisposable
         {
             Ui.Token.ThrowIfCancellationRequested();
             var row = rows[i];
-            TitleJob job;
+            List<TitleJob> jobs;
             lock (_gate)
             {
                 _currentIndex = i + 1;
                 _currentCount = rows.Count;
                 _currentTitle = row.Name;
-                job = _jobs[row.Key];
+                jobs = _jobs.GetValueOrDefault(row.Key) ?? [];
             }
             Update(row.Key, r => r with { State = RowState.Working, Failure = null });
-            Ui.Heading(job.Describe());
+            if (row.IsFolder || jobs.Count != 1)
+                Ui.Heading($"{row.Name}: {row.Detail}");
             try
             {
-                Update(row.Key, work(job, row));
+                Update(row.Key, work(jobs, row));
             }
             catch (Exception e) when (e is ToolException or IOException or UnauthorizedAccessException or CryptographicException)
             {
@@ -478,8 +759,7 @@ internal sealed class Session : IUiSink, IDisposable
 
         if (summarize)
         {
-            int done = rows.Count - failures;
-            Finish($"Finished in {ProgressReporter.FormatElapsed(clock.Elapsed)}: {done} of {rows.Count} succeeded.", failures == 0 ? UiLevel.Success : UiLevel.Error);
+            Finish(Batch.Summary(clock.Elapsed, rows.Count, failures, _leftOut), failures == 0 ? UiLevel.Success : UiLevel.Error);
         }
     }
 
@@ -509,6 +789,15 @@ internal sealed class Session : IUiSink, IDisposable
         return keyset;
     }
 
+    /// <summary>DLC on its own has no name of its own, so it goes by its file's, without what's in brackets.</summary>
+    private static string DlcName(TitleJob job)
+    {
+        string name = Path.GetFileNameWithoutExtension(job.Main.Archive.FilePath);
+        int bracket = name.IndexOf('[');
+        name = (bracket > 0 ? name[..bracket] : name).Trim();
+        return name.Length > 0 ? $"{name} (DLC)" : "DLC";
+    }
+
     private void ReadInputs()
     {
         List<string> queued;
@@ -521,10 +810,30 @@ internal sealed class Session : IUiSink, IDisposable
             _reloadNeeded = false;
         }
 
-        var found = TitleSet.Expand(queued, notes, issues);
-        List<string> files;
+        // What it's on, for the window to show it's getting somewhere: going through folders, then opening each file.
+        void Reading(string what, int index, int count)
+        {
+            lock (_gate)
+            {
+                _currentTitle = what;
+                _currentIndex = index;
+                _currentCount = count;
+            }
+            Notify();
+        }
+
+        Reading("Looking through folders", 0, 0);
+        var foundFolders = new List<string>();
+        var found = TitleSet.Expand(queued, notes, issues, foundFolders);
+        List<string> files, folders;
         lock (_gate)
         {
+            foreach (string folder in foundFolders)
+            {
+                if (!_folders.Contains(folder, LocalNames.PathComparer))
+                    _folders.Add(folder);
+            }
+            folders = _folders.ToList();
             _notes.AddRange(notes);
             _expansionIssues.AddRange(issues.Where(i => !_expansionIssues.Any(known => known.Path == i.Path)));
             foreach (string file in found)
@@ -553,26 +862,80 @@ internal sealed class Session : IUiSink, IDisposable
             return;
         }
 
-        var set = TitleSet.Load(files, keyset);
+        var set = TitleSet.Load(files, keyset, (done, count) => Reading("Opening game files", done, count));
+        int hiddenSmall = TryReadOptions() is { } current ? set.LeaveOutSmall(current) : 0;
+
+        // Game folders are only read again when they're new, as their size means going through every file in them.
+        var opened = new Dictionary<string, GameFolder>();
+        var folderProblems = new List<InputIssue>();
+        foreach (string path in folders)
+        {
+            string key = "folder|" + Path.GetFullPath(path);
+            GameFolder? known;
+            lock (_gate)
+                known = _gameFolders.GetValueOrDefault(key);
+            if (known is null)
+                Reading("Reading " + Path.GetFileName(path), opened.Count + 1, folders.Count);
+            try
+            {
+                opened[key] = known ?? GameFolder.Open(path);
+            }
+            catch (Exception e) when (e is ToolException or IOException or UnauthorizedAccessException)
+            {
+                folderProblems.Add(new InputIssue(path, $"'{Path.GetFileName(path)}': {e.Message}"));
+            }
+        }
+
         lock (_gate)
         {
             var previous = _rows.ToDictionary(r => r.Key);
             _set?.Dispose();
             _set = set;
+            _hiddenSmall = hiddenSmall;
             _jobs.Clear();
             _rows = [];
-            foreach (var job in set.Jobs)
+            // A game, its update and its DLC are one row, as they are on the Switch.
+            foreach (var game in set.Jobs.GroupBy(j => j.ApplicationId))
             {
-                string key = $"{job.Main.Archive.FilePath}|{job.Update?.Archive.FilePath}|{job.Main.Meta.TitleId:X16}";
-                var paths = job.Update is { } update ? new[] { job.Main.Archive.FilePath, update.Archive.FilePath } : [job.Main.Archive.FilePath];
-                var row = new TitleRow(key, job.DisplayName, job.Detail, job.InputBytes, paths);
+                var jobs = game.OrderBy(j => j.IsBaseGame ? 0 : 1).ToList();
+                var main = jobs[0];
+                int dlc = jobs.Count(j => !j.IsBaseGame);
+                string key = $"game|{game.Key:X16}";
+                var paths = jobs.SelectMany(j => j.Update is { } update ? new[] { j.Main.Archive.FilePath, update.Archive.FilePath } : [j.Main.Archive.FilePath]).ToArray();
+                bool compressed = jobs.All(j => j.IsOwnOutput);
+                string what = !main.IsBaseGame ? "" : compressed || main.IsOwnOutput ? $"compressed, v{main.Main.Meta.Version}" : main.Detail;
+                string detail = string.Join(", ", new[] { what, dlc == 0 ? "" : $"{dlc} DLC" }.Where(s => s.Length > 0));
+                var rowNotes = jobs.SelectMany(j => j.IsBaseGame || j.Notes.Count == 0 ? j.Notes : j.Notes.Select(n => $"DLC {j.Main.Meta.TitleId:X16}: {n}")).ToArray();
+                var row = new TitleRow(key, main.IsBaseGame ? main.DisplayName : DlcName(main), detail, jobs.Sum(j => j.InputBytes), paths)
+                {
+                    HasUpdate = main.Update is not null,
+                    Icon = jobs.Select(j => j.Icon).FirstOrDefault(i => i is not null),
+                    Notes = rowNotes,
+                    AlreadyCompressed = compressed,
+                    Selected = !compressed,
+                };
                 if (previous.TryGetValue(key, out var known))
-                    row = known with { Name = row.Name, Detail = row.Detail, InputBytes = row.InputBytes, Files = paths };
+                    row = known with { Name = row.Name, Detail = row.Detail, InputBytes = row.InputBytes, Files = paths, Icon = row.Icon, Notes = rowNotes, AlreadyCompressed = compressed };
                 _rows.Add(row);
-                _jobs[key] = job;
+                _jobs[key] = jobs;
             }
-            _issues = set.Problems.ToList();
+            _gameFolders.Clear();
+            foreach (var (key, folder) in opened)
+            {
+                string detail = folder.Version > 0 ? $"game folder v{folder.Version}" : "game folder";
+                var row = new TitleRow(key, folder.Name, detail, folder.Bytes, [folder.Path]) { IsFolder = true, Icon = folder.Icon };
+                if (previous.TryGetValue(key, out var known))
+                    row = known with { Name = row.Name, Detail = row.Detail, InputBytes = row.InputBytes, Icon = row.Icon };
+                _rows.Add(row);
+                _gameFolders[key] = folder;
+            }
+            if (_bestFirst)
+                _rows = BestFirst(_rows);
+            _issues = set.Problems.Concat(folderProblems).ToList();
             _titleNotes = set.Notes.ToList();
+            _rows = _rows.OrderBy(r => r.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
+            if (_bestFirst)
+                _rows = BestFirst(_rows);
         }
     }
 }

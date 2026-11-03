@@ -88,6 +88,9 @@ class Console:
         if not new:
             raise RuntimeError('the program did not start')
         self.pid = new.pop()
+        # Attaching makes this a second process on its console, so it has to have decided the window is its own first: a busy machine
+        # can take a while to get it that far.
+        time.sleep(4)
         kernel32.FreeConsole()
         if not kernel32.AttachConsole(self.pid):
             raise ctypes.WinError(ctypes.get_last_error())
@@ -123,7 +126,7 @@ class Console:
                 record.Key.bKeyDown = down
                 record.Key.wRepeatCount = 1
                 record.Key.uChar = c
-                record.Key.wVirtualKeyCode = ord(c.upper()) if c.isascii() and c.isalnum() else 0
+                record.Key.wVirtualKeyCode = ord(c.upper()) if c.isascii() and (c.isalnum() or c == ' ') else 0
         written = wt.DWORD()
         kernel32.WriteConsoleInputW(self.input, records, len(records), ctypes.byref(written))
 
@@ -187,6 +190,8 @@ def main():
     nsp = os.path.join(work, 'A Test Game [0123456789ABCDEF].nsp')
     shutil.copyfile(source, nsp)
 
+    # A slow disk can take seconds over the first start of a program that's fallen out of the cache.
+    subprocess.run([TOOL, '-h'], capture_output=True, stdin=subprocess.DEVNULL)
     console = Console(TOOL, keys, [])
     try:
         console.resize(1000, 560)
@@ -251,6 +256,13 @@ def main():
         console.press('esc')
         console.resize(900, 500)
         report('options close', console.wait_for('Analyze'), ' / '.join(console.rows()))
+
+        console.type(' ')
+        report('space unticks the title', console.wait_for('[ ]', 3), ' / '.join(console.rows()))
+        console.type('c')
+        report('with nothing ticked, compress says so', console.wait_for('Nothing is ticked', 3), ' / '.join(console.rows()))
+        console.type('t')
+        report('T ticks everything', console.wait_for('[x]', 3), ' / '.join(console.rows()))
 
         console.type('c')
         report('compressing shows its screen, then finishes', console.wait_for('succeeded', 180), ' / '.join(console.rows()))

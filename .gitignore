@@ -2,6 +2,11 @@
 bin/
 obj/
 selftest/build/
+switch/build/
+switch/*.nro
+switch/*.elf
+switch/*.nacp
+switch/*.map
 tests/out/
 tests/libhac/
 __pycache__/
@@ -18,3 +23,5 @@ keys.ini
 *.nca
 *.ncz
 *.zst
+switch/third_party/libusbhsfs/release/
+switch/third_party/libusbhsfs/lib/

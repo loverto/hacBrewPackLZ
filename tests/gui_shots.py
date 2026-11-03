@@ -358,6 +358,64 @@ def walk_compress(tool, keys, nsp):
     report('closes after a job', finish(process, window))
 
 
+# Where the first row's tick box is, from the top left as the window's layout has it.
+FIRST_TICK = (46, 62 + 34 + 28)
+
+
+def walk_minimum(tool, keys, nsp):
+    """Unticking a title, and the minimum saving leaving one out until it's ticked by hand."""
+    folder = os.path.dirname(nsp)
+
+    def made():
+        return [f for f in os.listdir(folder) if '[LZ4]' in f and f.endswith('.nsp')]
+
+    for old in made():
+        os.remove(os.path.join(folder, old))
+
+    process, window = open_gui(tool, keys, [nsp])
+    if not window:
+        report('the main window opens for ticking', False)
+        return
+    time.sleep(3)
+    layout = Layout(window)
+    click(window, *FIRST_TICK)
+    time.sleep(0.3)
+    shot(window, 'unticked')
+    click(window, *layout.compress())
+    time.sleep(3)
+    report('an unticked title is not compressed', not made(), str(made()))
+    finish(process, window)
+
+    # It should save far less than this, so the minimum leaves it out.
+    write_settings('--minsaving=50%')
+    process, window = open_gui(tool, keys, [nsp])
+    if not window:
+        report('the main window opens with a minimum', False)
+        return
+    time.sleep(3)
+    layout = Layout(window)
+    click(window, *layout.analyze())
+    time.sleep(12)
+    shot(window, 'below_minimum')
+    click(window, *layout.compress())
+    time.sleep(3)
+    report('a title below the minimum is left out', not made(), str(made()))
+
+    click(window, *FIRST_TICK)
+    time.sleep(0.3)
+    click(window, *layout.compress())
+    deadline = time.time() + 120
+    while not made() and time.time() < deadline:
+        time.sleep(0.3)
+    time.sleep(1)
+    report('ticking it by hand compresses it anyway', len(made()) == 1, str(os.listdir(folder)))
+    shot(window, 'ticked_by_hand')
+    report('closes after ticking', finish(process, window))
+    write_settings()
+    for old in made():
+        os.remove(os.path.join(folder, old))
+
+
 def walk_stop(tool, keys, large, work):
     """A real job on a big file: its progress, Stop, and closing the window part way through."""
     folder = os.path.join(work, 'stop')
@@ -504,6 +562,7 @@ def main():
         walk_no_keys(tool, nsp, work)
         walk_titles(tool, keys, nsp, extra)
         walk_compress(tool, keys, nsp)
+        walk_minimum(tool, keys, nsp)
         walk_themes(tool, keys, nsp)
         walk_stop(tool, keys, large, work)
     finally:

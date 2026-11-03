@@ -125,18 +125,7 @@ internal static class NcaSections
     /// RomFS behind the compression layer. Layer order on read is AES-CTR, then IVFC, then decompression, so the
     /// hash tree covers the compressed bytes and the BKTR table, which sit together in the IVFC data level.
     /// </summary>
-    public static NcaSection CompressedRomFs(CompressedData compressed, DataSource payload, bool encrypted)
-    {
-        var data = new ConcatSource()
-            .Add(new BytesSource(compressed.Ivfc.HashLevels))
-            .Add(payload);
-        return new NcaSection
-        {
-            FsHeader = IntegrityHeader(compressed.Ivfc, encrypted, compressed),
-            Data = data,
-            Encrypted = encrypted,
-        };
-    }
+    public static byte[] CompressedRomFsHeader(CompressedData compressed, bool encrypted) => IntegrityHeader(compressed.Ivfc, encrypted, compressed);
 
     private static byte[] IntegrityHeader(IvfcResult ivfc, bool encrypted, CompressedData? compressed)
     {
@@ -214,6 +203,9 @@ internal static class Pfs0Builder
     }
 }
 
+/// <summary>Where a section ended up, and the FS header that describes it.</summary>
+internal sealed record NcaPlace(long Start, long End, byte[] FsHeader);
+
 internal sealed class NcaWriter(byte[] headerKey, byte[] keyAreaEncryptionKey, byte[] sectionKey, int keyGeneration, uint sdkVersion)
 {
     public const int HeaderRegionSize = 0xC00;
@@ -221,11 +213,11 @@ internal sealed class NcaWriter(byte[] headerKey, byte[] keyAreaEncryptionKey, b
     private const int SectorSize = 0x200;
     private const int ChunkSize = 1 << 20;
 
+    public byte[] SectionKey => sectionKey;
+
     public static long AlignToSector(long size) => Align(size, SectorSize);
 
-    /// <summary>Encrypts and streams one NCA to <paramref name="output"/> and returns its SHA-256 and size.</summary>
-    public NcaInfo Write(Stream output, NcaContentType contentType, ulong titleId, NcaSection?[] sections, RSA? signer, ProgressReporter? progress,
-        int contentIndex = 0, uint? sdkOverride = null)
+    public byte[] Header(NcaContentType contentType, ulong titleId, NcaPlace?[] places, long total, RSA? signer, int contentIndex, uint? sdkOverride)
     {
         var header = new byte[HeaderRegionSize];
         var h = header.AsSpan();
@@ -239,22 +231,18 @@ internal sealed class NcaWriter(byte[] headerKey, byte[] keyAreaEncryptionKey, b
         BinaryPrimitives.WriteInt32LittleEndian(h[0x218..], contentIndex);
         BinaryPrimitives.WriteUInt32LittleEndian(h[0x21C..], sdkOverride ?? sdkVersion);
 
-        long position = HeaderRegionSize;
-        var sizes = new long[sections.Length];
-        for (int i = 0; i < sections.Length; i++)
+        for (int i = 0; i < places.Length; i++)
         {
-            if (sections[i] is not { } section)
+            if (places[i] is not { } place)
                 continue;
-            sizes[i] = Align(section.Data.Length, SectorSize);
             var entry = h[(0x240 + i * 0x10)..];
-            BinaryPrimitives.WriteUInt32LittleEndian(entry, checked((uint)(position / SectorSize)));
-            BinaryPrimitives.WriteUInt32LittleEndian(entry[4..], checked((uint)((position + sizes[i]) / SectorSize)));
+            BinaryPrimitives.WriteUInt32LittleEndian(entry, checked((uint)(place.Start / SectorSize)));
+            BinaryPrimitives.WriteUInt32LittleEndian(entry[4..], checked((uint)(place.End / SectorSize)));
             BinaryPrimitives.WriteUInt32LittleEndian(entry[8..], 1);
-            SHA256.HashData(section.FsHeader, h[(0x280 + i * 0x20)..]);
-            section.FsHeader.CopyTo(h[(0x400 + i * SectorSize)..]);
-            position += sizes[i];
+            SHA256.HashData(place.FsHeader, h[(0x280 + i * 0x20)..]);
+            place.FsHeader.CopyTo(h[(0x400 + i * SectorSize)..]);
         }
-        BinaryPrimitives.WriteInt64LittleEndian(h[0x208..], position);
+        BinaryPrimitives.WriteInt64LittleEndian(h[0x208..], total);
 
         var keyArea = new byte[0x40];
         sectionKey.CopyTo(keyArea, 0x20);
@@ -267,6 +255,28 @@ internal sealed class NcaWriter(byte[] headerKey, byte[] keyAreaEncryptionKey, b
         }
 
         NcaCrypto.XtsTransform(headerKey, header, HeaderRegionSize, encrypt: true);
+        return header;
+    }
+
+    /// <summary>
+    /// Encrypts and streams one NCA to <paramref name="output"/> and returns its SHA-256 and size. Everything has to be
+    /// known by now, as the header goes first.
+    /// </summary>
+    public NcaInfo Write(Stream output, NcaContentType contentType, ulong titleId, NcaSection?[] sections, RSA? signer, ProgressReporter? progress,
+        int contentIndex = 0, uint? sdkOverride = null)
+    {
+        long position = HeaderRegionSize;
+        var sizes = new long[sections.Length];
+        var places = new NcaPlace?[sections.Length];
+        for (int i = 0; i < sections.Length; i++)
+        {
+            if (sections[i] is not { } section)
+                continue;
+            sizes[i] = Align(section.Data.Length, SectorSize);
+            places[i] = new NcaPlace(position, position + sizes[i], section.FsHeader);
+            position += sizes[i];
+        }
+        var header = Header(contentType, titleId, places, position, signer, contentIndex, sdkOverride);
 
         using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         output.Write(header);
@@ -301,4 +311,134 @@ internal sealed class NcaWriter(byte[] headerKey, byte[] keyAreaEncryptionKey, b
     }
 
     private static long Align(long value, long alignment) => (value + alignment - 1) & ~(alignment - 1);
+}
+
+/// <summary>
+/// Writes an NCA with a section compressed on its way there, so the compressed data never has to be anywhere but where
+/// it's going. As the header says how it all came out, it goes in last, and the hash of the whole NCA can only be worked
+/// out after that, so it all gets read back, and checked against what was written while it's at it.
+/// </summary>
+internal sealed class NcaBuilder : IByteSink
+{
+    private const int ChunkSize = 4 << 20;
+    private const int PieceSize = 1 << 20;
+
+    private readonly NcaWriter _writer;
+    private readonly FileStream _output;
+    private readonly byte[] _chunk = new byte[ChunkSize];
+    private readonly NcaPlace?[] _places = new NcaPlace?[4];
+    private readonly List<(int size, byte[] digest)> _written = [];
+    private AesCtrTransform? _ctr;
+    private int _chunkUsed;
+    private long _position = NcaWriter.HeaderRegionSize;
+    private long _sectionStart;
+
+    public long Start { get; }
+
+    public NcaBuilder(NcaWriter writer, FileStream output)
+    {
+        _writer = writer;
+        _output = output;
+        Start = output.Position;
+        output.Write(new byte[NcaWriter.HeaderRegionSize]);
+    }
+
+    public void Add(int index, NcaSection section)
+    {
+        StartSection(section.Encrypted, section.UpperIv);
+        var buffer = new byte[PieceSize];
+        for (long done = 0; done < section.Data.Length;)
+        {
+            int n = (int)Math.Min(PieceSize, section.Data.Length - done);
+            section.Data.Read(done, buffer, 0, n);
+            Write(buffer, 0, n);
+            done += n;
+        }
+        section.Data.Release();
+        EndSection(index, section.FsHeader);
+    }
+
+    public CompressedData AddCompressed(int index, DataSource image, int blockSize, int level, int threads, bool encrypted, ProgressReporter progress)
+    {
+        StartSection(encrypted, 0);
+        var data = RomFsCompressor.Run(image, this, blockSize, level, threads, progress);
+        Write(data.Ivfc.HashLevels, 0, data.Ivfc.HashLevels.Length);
+        EndSection(index, NcaSections.CompressedRomFsHeader(data, encrypted));
+        return data;
+    }
+
+    public void Write(byte[] buffer, int offset, int count)
+    {
+        while (count > 0)
+        {
+            int n = Math.Min(count, ChunkSize - _chunkUsed);
+            Buffer.BlockCopy(buffer, offset, _chunk, _chunkUsed, n);
+            _chunkUsed += n;
+            offset += n;
+            count -= n;
+            if (_chunkUsed == ChunkSize)
+                Flush();
+        }
+    }
+
+    public NcaInfo Finish(NcaContentType contentType, ulong titleId, RSA? signer, int contentIndex, uint? sdkOverride)
+    {
+        var header = _writer.Header(contentType, titleId, _places, _position, signer, contentIndex, sdkOverride);
+        _output.Flush();
+        _output.Position = Start;
+        _output.Write(header);
+        _output.Flush();
+
+        var progress = new ProgressReporter("Checking what was written", _position);
+        using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        _output.Position = Start;
+        var back = new byte[ChunkSize];
+        _output.ReadExactly(back, 0, header.Length);
+        if (!back.AsSpan(0, header.Length).SequenceEqual(header))
+            throw new ToolException("What was written doesn't read back the same. The disk may be failing");
+        sha.AppendData(header);
+
+        long position = header.Length;
+        foreach (var (size, digest) in _written)
+        {
+            _output.ReadExactly(back, 0, size);
+            if (!SHA256.HashData(back.AsSpan(0, size)).AsSpan().SequenceEqual(digest))
+                throw new ToolException("What was written doesn't read back the same. The disk may be failing");
+            sha.AppendData(back, 0, size);
+            position += size;
+            progress.Report(position, position);
+        }
+        progress.Done();
+        _output.Position = Start + _position;
+        _ctr?.Dispose();
+        return new NcaInfo(sha.GetHashAndReset(), _position);
+    }
+
+    private void StartSection(bool encrypted, ulong upperIv)
+    {
+        _sectionStart = _position;
+        _ctr?.Dispose();
+        _ctr = encrypted ? new AesCtrTransform(_writer.SectionKey, upperIv) : null;
+    }
+
+    private void EndSection(int index, byte[] fsHeader)
+    {
+        long length = _position + _chunkUsed - _sectionStart;
+        int padding = (int)(NcaWriter.AlignToSector(length) - length);
+        if (padding > 0)
+            Write(new byte[padding], 0, padding);
+        Flush();
+        _places[index] = new NcaPlace(_sectionStart, _position, fsHeader);
+    }
+
+    private void Flush()
+    {
+        if (_chunkUsed == 0)
+            return;
+        _ctr?.Transform(_chunk, 0, _chunkUsed, _position);
+        _written.Add((_chunkUsed, SHA256.HashData(_chunk.AsSpan(0, _chunkUsed))));
+        _output.Write(_chunk, 0, _chunkUsed);
+        _position += _chunkUsed;
+        _chunkUsed = 0;
+    }
 }

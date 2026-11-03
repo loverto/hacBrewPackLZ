@@ -14,10 +14,16 @@ internal sealed class CompressedData
     public required IvfcResult Ivfc { get; init; }
 }
 
+/// <summary>Where plain bytes go, in order, as they're made.</summary>
+internal interface IByteSink
+{
+    void Write(byte[] buffer, int offset, int count);
+}
+
 /// <summary>
-/// Cuts an image into fixed size blocks, LZ4 compresses them in parallel and appends the result plus its BKTR
-/// table to <paramref name="payload"/>. Blocks that do not shrink are stored raw. Every compressed block is decoded
-/// again and compared with its input before it is accepted, so a compressor fault cannot alter game data.
+/// Cuts an image into fixed size blocks, LZ4 compresses them in parallel and passes on the result plus its BKTR
+/// table. Blocks that do not shrink are stored raw. Every compressed block is decoded again and compared with its
+/// input before it is accepted, so a compressor fault cannot alter game data.
 /// </summary>
 internal static class RomFsCompressor
 {
@@ -61,7 +67,7 @@ internal static class RomFsCompressor
         return compressed > 0 ? compressed + AveragePadding : 0;
     }
 
-    public static CompressedData Run(DataSource image, FileStream payload, int blockSize, int level, int threads, ProgressReporter progress)
+    public static CompressedData Run(DataSource image, IByteSink payload, int blockSize, int level, int threads, ProgressReporter progress)
     {
         int blocksPerBatch = Math.Max(threads * 32, 64) * (0x10000 / blockSize);
         var free = new BlockingCollection<Batch>();
@@ -197,7 +203,7 @@ internal static class RomFsCompressor
         }
     }
 
-    private sealed class PayloadWriter(FileStream payload)
+    private sealed class PayloadWriter(IByteSink payload)
     {
         private static readonly byte[] Zeros = new byte[IvfcBuilder.BlockSize];
 
@@ -249,7 +255,6 @@ internal static class RomFsCompressor
             long tableOffset = Position;
             var table = BucketTree.Build(_entries, virtualSize);
             Write(table, 0, table.Length);
-            payload.Flush();
 
             return new CompressedData
             {
@@ -260,7 +265,7 @@ internal static class RomFsCompressor
                 EntryCount = _entries.Count,
                 Lz4Blocks = _lz4Blocks,
                 StoredBlocks = _storedBlocks,
-                Ivfc = _ivfc.Finish(Position),
+                Ivfc = _ivfc.Finish(Position, dataFirst: true),
             };
         }
 

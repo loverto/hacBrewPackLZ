@@ -3,7 +3,7 @@ namespace HacBrewPackLz;
 internal static class AppInfo
 {
     public const string Name = "hacBrewPackLZ";
-    public const string Version = "1.3.0";
+    public const string Version = "1.4.0";
 }
 
 internal enum UiLevel

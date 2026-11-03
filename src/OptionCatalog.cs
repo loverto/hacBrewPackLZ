@@ -25,6 +25,12 @@ internal enum OptionKind
 
 internal sealed record OptionSpec(string Flag, string Label, OptionKind Kind, OptionUse Use, string Help)
 {
+    /// <summary>Whether a toggle's flag is on, with nothing stored meaning its default.</summary>
+    public bool ToggleOn(string stored) => (stored.Length > 0 ? stored : DefaultApplies ? Default : "") == "1";
+
+    /// <summary>What to store for a toggle's flag: nothing for its default, so a toggle that's on to begin with is kept off with a 0.</summary>
+    public string ToggleValue(bool on) => on == ToggleOn("") ? "" : on ? "1" : "0";
+
     /// <summary>Also accepted on the command line.</summary>
     public string? Short { get; init; }
 
@@ -37,6 +43,9 @@ internal sealed record OptionSpec(string Flag, string Label, OptionKind Kind, Op
 
     /// <summary>Starting value for a slider or a choice.</summary>
     public string Default { get; init; } = "";
+
+    /// <summary>The home screen and the GUI go by the default as if it had been chosen, even though the command line doesn't.</summary>
+    public bool DefaultApplies { get; init; }
 
     /// <summary>The toggle reads "on" when the flag is absent.</summary>
     public bool Inverted { get; init; }
@@ -80,6 +89,27 @@ internal static class OptionCatalog
         },
     ]);
 
+    public static readonly OptionGroup Worthwhile = new("Which titles are worth it",
+    [
+        new("--minsaving", "Minimum saving", OptionKind.Choice, OptionUse.Convert,
+            "Titles that would save less than this are left out, so the time goes where it gains the most. You can still tick them yourself.")
+        {
+            Choices = ["Off", "5%", "10%", "15%", "20%", "25%", "30%", "40%", "50%"], Default = "5%", DefaultApplies = true,
+            CommandHelp = "Skip titles that would save less than this percentage. Each one is analyzed first. Default off",
+        },
+        new("--hidesmall", "Hide games under 1 MB", OptionKind.Toggle, OptionUse.Convert | OptionUse.Extract,
+            "Leaves out games that small with no update or DLC, like forwarders, which aren't worth listing.")
+        {
+            Default = "1", DefaultApplies = true,
+            CommandHelp = "Leave out games under 1 MB with no update or DLC, like forwarders. On to begin with on the home screen and in the GUI",
+        },
+        new("--showcompressed", "Hide compressed games", OptionKind.Toggle, 0,
+            "Leaves games off the list when they're already compressed, as when the copy this tool made is beside the original. The bottom of the list says how many are hidden.")
+        {
+            Inverted = true, CommandHelp = "On the home screen and in the GUI, list games that are already compressed too",
+        },
+    ]);
+
     public static readonly OptionGroup Output = new("Output",
     [
         new("--nspdir", "NSP folder", OptionKind.Folder, Rebuilds,
@@ -95,10 +125,10 @@ internal static class OptionCatalog
             CommandHelp = "Set output directory when extracting, default is beside the input",
         },
         new("--tempdir", "Temporary folder", OptionKind.Folder, Rebuilds,
-            "Holds the compressed data while an NSP is written. A fast disk helps.")
+            "Only used for a solid NSZ that has to be gone back to. Nothing else needs one.")
         {
             Placeholder = "The NSP folder",
-            CommandHelp = "Set directory for temporary compressed data, default is the output nsp directory",
+            CommandHelp = "Set directory for what's read of a solid NSZ that has to be gone back to, default is the output nsp directory",
         },
         new("--verify", "Check each finished NSP", OptionKind.Toggle, Rebuilds,
             "Reads the NSP back and checks every hash, block and table. Takes a while longer."),
@@ -239,10 +269,19 @@ internal static class OptionCatalog
         },
     ]);
 
-    public static readonly OptionGroup[] Groups = [Compression, Output, Keys, Versions, BuildFolders, BuildTitle];
+    public static readonly OptionGroup Updates = new("Updates",
+    [
+        new("--noautoupdate", "Automatic updates", OptionKind.Toggle, 0,
+            "Each time it opens, it looks for a newer version and installs it. Whatever it gets has to carry the right signature.")
+        {
+            Inverted = true, CommandHelp = "On the home screen and in the GUI, don't look for a newer version when opening",
+        },
+    ]);
+
+    public static readonly OptionGroup[] Groups = [Compression, Worthwhile, Output, Keys, Versions, BuildFolders, BuildTitle, Updates];
 
     /// <summary>The groups a list of titles uses, leaving out what only building from folders needs.</summary>
-    public static readonly OptionGroup[] GeneralGroups = [Compression, Output, Keys, Versions];
+    public static readonly OptionGroup[] GeneralGroups = [Compression, Worthwhile, Output, Keys, Versions, Updates];
 
     public static IEnumerable<OptionSpec> AllOptions => Groups.SelectMany(g => g.Options);
 }
@@ -290,7 +329,9 @@ internal static class HelpText
         Command("hacbrewpacklz analyze [options] <file or folder>...", "Show how large the result would be, without writing anything. With no inputs, the folders of a build.");
         Command("hacbrewpacklz extract [options] <file or folder>...", "Extract NSP, NSZ, XCI or XCZ files to folders.");
         Command("hacbrewpacklz verify -k <keyset> <file.nsp> [--romfsdir <dir>] [--exefsdir <dir>]", "Check a finished NSP, and compare it with folders if given.");
+        Command("hacbrewpacklz send <file or folder>...", "Share game files with hacBrewPackLZ on a Switch, over the network or a USB cable, so it can install them. Runs until Ctrl+C.");
         Command("hacbrewpacklz menu", "Open the home screen.");
+        Command("hacbrewpacklz update", "Install the latest version, if it's newer than this one.");
 
         Heading("About");
         Paragraph("Builds an installable NSP like hacBrewPack, with the RomFS section of the Program NCA stored LZ4 compressed through the NCA compression layer. Input files and folders are never modified.");
@@ -299,6 +340,9 @@ internal static class HelpText
 
         Heading("Converting, analyzing and extracting");
         Paragraph("Folders are searched for .nsp, .nsz, .xci and .xcz files, including subfolders. An update given with its base game is applied to it, so the result is one title: the newest update wins and a repacked title holds no ticket. DLC stays separate. An update without its base game can't be processed. Output goes beside the input unless you choose otherwise.");
+        lines.Add(("", UiLevel.Info));
+        Flag("--only <list>", "Only these titles, by title ID or part of the name, separated by commas");
+        Flag("--skip <list>", "Leave these titles out, by title ID or part of the name, separated by commas");
 
         foreach (var group in OptionCatalog.Groups)
         {
@@ -390,8 +434,14 @@ internal sealed class Settings
         var args = new List<string>();
         foreach (var option in OptionCatalog.AllOptions)
         {
-            if ((option.Use & use) == 0 || !_values.TryGetValue(option.Flag, out string? value))
+            if ((option.Use & use) == 0)
                 continue;
+            if (!_values.TryGetValue(option.Flag, out string? value))
+            {
+                if (!option.DefaultApplies)
+                    continue;
+                value = option.Default;
+            }
             if (option.Kind != OptionKind.Toggle)
                 args.Add($"{option.Flag}={value}");
             else if (value == "1")

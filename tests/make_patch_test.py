@@ -4,6 +4,9 @@
 The update uses what retail ones do: a ticket and title key, AES-CTR-Ex regions with their own counters, and an indirect
 table that takes unchanged 16 KiB blocks from the base. usage: make_patch_test.py keys tool title_dir out_dir variant
 Variants: plain, compressed_update, compressed_both. Writes base.nsp, update.nsp, dlc.nsp, romfs_new/ and exefs_new/.
+
+Two more kinds of file retail games come as: base_sparse.nsp, a base game cut down to what update.nsp still reads from it, with the same version
+as that update, and update_same.nsp, an update that changes nothing in the game data, which has no data of its own and an empty AES-CTR-Ex table.
 """
 import hashlib, os, shutil, struct, subprocess, sys
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
@@ -151,6 +154,8 @@ def patch_section(new, old, file_offset, new_fs):
     own += b'\0' * (-len(own) % NODE)
     print(f'{VARIANT}: {reused} bytes reused from the base, {len(own)} bytes of update data in {len(runs)} runs')
 
+    last_runs.clear()
+    last_runs.extend(runs)
     indirect, indirect_header = bktr([struct.pack('<qqi', *r) for r in runs], 0x14, len(new))
 
     regions = max(len(own) // 0x100000, 1)
@@ -172,6 +177,66 @@ def patch_section(new, old, file_offset, new_fs):
     fs[0x100:0x140] = struct.pack('<qq', len(own), len(indirect)) + indirect_header + struct.pack('<qq', len(own) + len(indirect), len(ctr_table)) + ctr_header
     fs[0x140:0x148] = struct.pack('<II', 1, SECURE_VALUE)
     return bytes(fs), bytes(encrypted)
+
+
+def section_with_nothing_new(length, file_offset, old_fs):
+    """All of it comes from the base, so there's nothing for the AES-CTR-Ex table to say."""
+    indirect, indirect_header = bktr([struct.pack('<qqi', 0, 0, 0)], 0x14, length)
+    data = ctr(TITLE_KEY, indirect, file_offset, (SECURE_VALUE << 32) | 1)
+    fs = bytearray(old_fs)
+    fs[4] = 4
+    fs[0x100:0x140] = struct.pack('<qq', 0, len(indirect)) + indirect_header + struct.pack('<qq', len(indirect), 0) + struct.pack('<4sIii', b'BKTR', 1, 0, 0)
+    fs[0x140:0x148] = struct.pack('<II', 1, SECURE_VALUE)
+    return bytes(fs), data
+
+
+def cut_down(program, runs):
+    """Only what the update reads from the base game is still there, encrypted just as it was. The sections still say where they used to be."""
+    start, end = struct.unpack_from('<II', program.header, 0x250)
+    body = program.raw[start * 0x200:end * 0x200]
+    wanted = set()
+    for i, (virtual, physical, kind) in enumerate(runs):
+        if kind == 0:
+            stop = runs[i + 1][0] if i + 1 < len(runs) else len(body)
+            wanted.update(range(physical // CHUNK, (physical + stop - virtual + CHUNK - 1) // CHUNK))
+
+    kept = bytearray()
+    entries = []
+    position = 0
+    for chunk in sorted(wanted):
+        offset = chunk * CHUNK
+        if offset > position:
+            entries.append((position, 0, 1))
+        if offset != position or not entries or entries[-1][2] != 0:
+            entries.append((offset, len(kept), 0))
+        kept += body[offset:offset + CHUNK]
+        position = offset + CHUNK
+    if position < len(body):
+        entries.append((position, 0, 1))
+    kept += b'\0' * (-len(kept) % NODE)
+    table, tree_header = bktr([struct.pack('<qqi', *e) for e in entries], 0x14, len(body))
+
+    header = bytearray(program.header)
+    position = 0xC00
+    rest = bytearray()
+    if 2 in program.sections:
+        logo_fs, logo_plain = program.sections[2]
+        rest += ctr(KEY_AREA_KEY, logo_plain, position, struct.unpack_from('<Q', logo_fs, 0x140)[0]) if logo_fs[4] == 3 else logo_plain
+        struct.pack_into('<II', header, 0x260, position // 0x200, (position + len(logo_plain)) // 0x200)
+        position += len(logo_plain)
+
+    romfs_fs = bytearray(program.sections[1][0])
+    secure = struct.unpack_from('<I', romfs_fs, 0x144)[0]
+    romfs_fs[0x148:0x178] = struct.pack('<qq', len(kept), len(table)) + tree_header + struct.pack('<qH6x', position, 1)
+    exefs_fs = bytearray(program.sections[0][0])
+    total = position + len(kept) + len(table)
+    exefs_fs[0x148:0x178] = struct.pack('<qq', 0, 0) + struct.pack('<4sIii', b'BKTR', 1, 0, 0) + struct.pack('<qH6x', total, 1)
+    for index, fs in ((0, exefs_fs), (1, romfs_fs)):
+        header[0x400 + index * 0x200:0x600 + index * 0x200] = fs
+        header[0x280 + index * 0x20:0x2A0 + index * 0x20] = hashlib.sha256(fs).digest()
+    struct.pack_into('<Q', header, 0x208, total)
+    encrypted_table = ctr(KEY_AREA_KEY, table, position + len(kept), (secure << 32) | (1 << 16))
+    return xts(bytes(header), True) + bytes(rest) + bytes(kept) + encrypted_table
 
 
 def build(work, name, romfs, control, compress):
@@ -210,6 +275,7 @@ def cnmt(title_id, version, meta_type, extended, records):
     return struct.pack('<QIBBHHHBBBBII', title_id, version, meta_type, 0, len(extended), len(records), 0, 0, 0, 0, 0, 0, 0) + extended + b''.join(records) + b'\0' * 0x20
 
 
+last_runs = []
 os.makedirs(OUT, exist_ok=True)
 work = os.path.join(OUT, 'work')
 shutil.rmtree(work, ignore_errors=True)
@@ -267,6 +333,29 @@ update_nsp = write_pfs0([
 ])
 open(os.path.join(OUT, 'update.nsp'), 'wb').write(update_nsp)
 shutil.copy(base_path, os.path.join(OUT, 'base.nsp'))
+
+base_control_raw = next(v for k, v in base_files.items() if k.endswith('.nca') and not k.endswith('.cnmt.nca') and Nca(v).content_type == 2)
+sparse_program = cut_down(base_program, last_runs)
+sparse_meta = meta_nca(title_id, f'Application_{title_id:016x}.cnmt',
+                       cnmt(title_id, 65536, 0x80, struct.pack('<QII', title_id + 0x800, 0, 0), [record(sparse_program, 1), record(base_control_raw, 3)]))
+open(os.path.join(OUT, 'base_sparse.nsp'), 'wb').write(write_pfs0([
+    (nca_name(sparse_program), sparse_program),
+    (nca_name(base_control_raw), base_control_raw),
+    (nca_name(sparse_meta, '.cnmt.nca'), sparse_meta),
+]))
+
+old_fs, old_plain = base_program.sections[1]
+same_sections = {0: sections[0], 1: section_with_nothing_new(len(old_plain), 0xC00 + len(exefs_plain), old_fs)}
+same_sections[1] = (same_sections[1][0], same_sections[1][1] + b'\0' * (-len(same_sections[1][1]) % 0x200))
+same_program = make_nca(0, title_id, same_sections, rights_id)
+same_meta = meta_nca(title_id + 0x800, f'Patch_{title_id + 0x800:016x}.cnmt',
+                     cnmt(title_id + 0x800, 65536, 0x81, extended, [record(same_program, 1), record(new_control_raw, 3)]))
+open(os.path.join(OUT, 'update_same.nsp'), 'wb').write(write_pfs0([
+    (nca_name(same_program), same_program),
+    (nca_name(new_control_raw), new_control_raw),
+    (nca_name(same_meta, '.cnmt.nca'), same_meta),
+    (rights_id.hex() + '.tik', bytes(ticket)),
+]))
 
 shutil.rmtree(os.path.join(OUT, 'exefs_new'), ignore_errors=True)
 shutil.copytree(os.path.join(TITLE, 'exefs'), os.path.join(OUT, 'exefs_new'))

@@ -43,6 +43,15 @@ internal sealed class Options
     public int Threads = Environment.ProcessorCount;
     public bool VerifyAfterBuild;
 
+    /// <summary>Titles that would save less than this percentage aren't worth the time. Zero means none are left out.</summary>
+    public int MinSavingPercent;
+
+    /// <summary>Games under 1 MB with nothing else to them, like forwarders, are left out.</summary>
+    public bool HideSmall;
+
+    public List<string> OnlyTitles = [];
+    public List<string> SkipTitles = [];
+
     public static Options Parse(string[] args)
     {
         var o = new Options();
@@ -106,6 +115,12 @@ internal sealed class Options
                 case "--blocksize": o.BlockSize = ParseBlockSize(Value()); break;
                 case "--threads": o.Threads = ParseInt(Value(), 1, 1024, arg); break;
                 case "--verify": o.VerifyAfterBuild = true; break;
+                case "--minsaving": o.MinSavingPercent = ParsePercent(Value(), arg); break;
+                case "--hidesmall": o.HideSmall = true; break;
+                case "--noautoupdate": break; // only means something to the home screen and the GUI
+                case "--showcompressed": break; // the same
+                case "--only": o.OnlyTitles.AddRange(ParseList(Value())); break;
+                case "--skip": o.SkipTitles.AddRange(ParseList(Value())); break;
                 default: throw new ToolException($"Unknown option {arg} (use --help)");
             }
         }
@@ -121,6 +136,17 @@ internal sealed class Options
             throw new ToolException($"{what} must be a number from {min} to {max}");
         return value;
     }
+
+    private static int ParsePercent(string text, string what)
+    {
+        text = text.Trim();
+        if (text.Equals("off", StringComparison.OrdinalIgnoreCase))
+            return 0;
+        return ParseInt(text.TrimEnd('%', ' '), 0, 99, what + " in percent");
+    }
+
+    private static IEnumerable<string> ParseList(string text) =>
+        text.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
 
     private static int ParseBlockSize(string text)
     {

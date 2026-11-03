@@ -13,6 +13,9 @@ internal sealed class TicketStore(Keyset keyset)
     private readonly Dictionary<string, byte[]> _encryptedKeys = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _personalized = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>Files get opened several at a time.</summary>
+    private readonly object _gate = new();
+
     public void AddFrom(GameArchive nsp)
     {
         foreach (var entry in nsp.Entries)
@@ -21,14 +24,22 @@ internal sealed class TicketStore(Keyset keyset)
                 continue;
             var ticket = new byte[entry.Size];
             nsp.Open(entry).Read(0, ticket, 0, ticket.Length);
-            AddTicket(ticket);
+            lock (_gate)
+                AddTicket(ticket);
         }
     }
 
     public byte[] GetTitleKey(ReadOnlySpan<byte> rightsId, int generationIndex, string ncaName)
     {
         string id = Convert.ToHexString(rightsId);
-        if (_encryptedKeys.TryGetValue(id, out var encrypted))
+        byte[]? encrypted;
+        bool personalized;
+        lock (_gate)
+        {
+            _encryptedKeys.TryGetValue(id, out encrypted);
+            personalized = _personalized.Contains(id);
+        }
+        if (encrypted is not null)
         {
             var kek = keyset.TryTitleKek(generationIndex)
                 ?? throw new ToolException($"titlekek_{generationIndex:x2} is not in the keyset, it is needed for {ncaName}. Your keys may be older than this game");
@@ -36,7 +47,7 @@ internal sealed class TicketStore(Keyset keyset)
         }
         if (keyset.TryTitleKey(id) is { } plain)
             return plain;
-        if (_personalized.Contains(id))
+        if (personalized)
             throw new ToolException($"{ncaName} uses a personalized ticket tied to one console, which isn't supported. Add its key to title.keys beside your keyset");
         throw new ToolException($"{ncaName} needs a title key, but the NSP has no ticket for rights ID {id}. Add its key to title.keys beside your keyset");
     }
@@ -95,7 +106,13 @@ internal sealed class NcaFsSection
     public ReadOnlySpan<byte> CtrExHeader => Header.AsSpan(0x130, 0x10);
     public bool HasIndirect => IndirectSize != 0;
 
-    public bool HasSparse => BinaryPrimitives.ReadUInt16LittleEndian(Header.AsSpan(0x170)) != 0;
+    public long SparseTableOffset => BinaryPrimitives.ReadInt64LittleEndian(Header.AsSpan(0x148));
+    public long SparseTableSize => BinaryPrimitives.ReadInt64LittleEndian(Header.AsSpan(0x150));
+    public ReadOnlySpan<byte> SparseTableHeader => Header.AsSpan(0x158, 0x10);
+    public long SparseDataOffset => BinaryPrimitives.ReadInt64LittleEndian(Header.AsSpan(0x168));
+    public ushort SparseGeneration => BinaryPrimitives.ReadUInt16LittleEndian(Header.AsSpan(0x170));
+    /// <summary>Most of it isn't in the file, as this base game was cut down to what its update still reads from it.</summary>
+    public bool HasSparse => SparseGeneration != 0;
 
     public long CompressionOffset => BinaryPrimitives.ReadInt64LittleEndian(Header.AsSpan(0x178));
     public long CompressionSize => BinaryPrimitives.ReadInt64LittleEndian(Header.AsSpan(0x180));
@@ -128,6 +145,8 @@ internal sealed class NcaFile
     public uint SdkVersion => BinaryPrimitives.ReadUInt32LittleEndian(Header.AsSpan(0x21C));
     public int GenerationIndex => Math.Max(Math.Max(Header[0x206], Header[0x220]) - 1, 0);
     public bool HasRightsId => Header.AsSpan(0x230, 0x10).IndexOfAnyExcept((byte)0) >= 0;
+    /// <summary>Whether any of it is only there in part, and needs an update to be whole.</summary>
+    public bool HoldsOnlyPart => Sections.Any(s => s is { HasSparse: true });
 
     /// <summary>Data that can only be read efficiently from front to back, which is the case for a solid NCZ.</summary>
     public bool ReadsInOrder => _ncz is { IsSolid: true };
@@ -140,7 +159,7 @@ internal sealed class NcaFile
         _tickets = tickets;
         Name = name;
         if (raw.Length < 0xC00)
-            throw new ToolException($"{name} is too small to be an NCA");
+            throw new ToolException($"{name} is only {raw.Length} bytes, where an NCA takes at least 3 KB");
 
         Header = new byte[0xC00];
         raw.Read(0, Header, 0, Header.Length);
@@ -154,13 +173,15 @@ internal sealed class NcaFile
             long end = BinaryPrimitives.ReadUInt32LittleEndian(Header.AsSpan(0x244 + i * 0x10)) * 0x200L;
             if (start == 0 && end == 0)
                 continue;
-            if (start < 0xC00 || end < start || end > raw.Length)
-                throw new ToolException($"{name} section {i} lies outside the file");
 
             var fsHeader = Header.AsSpan(0x400 + i * 0x200, 0x200).ToArray();
             if (!SHA256.HashData(fsHeader).AsSpan().SequenceEqual(Header.AsSpan(0x280 + i * 0x20, 0x20)))
                 throw new ToolException($"{name} section {i} has a damaged FS header");
-            Sections[i] = new NcaFsSection { Index = i, Offset = start, Size = end - start, Header = fsHeader };
+            var section = new NcaFsSection { Index = i, Offset = start, Size = end - start, Header = fsHeader };
+            // A section that's been cut down still says where it used to be, which can be well past the end of the file.
+            if (start < 0xC00 || end < start || (end > raw.Length && !section.HasSparse))
+                throw new ToolException($"{name} section {i} lies outside the file");
+            Sections[i] = section;
             _ncz?.KeepIfSmall(start, end - start);
         }
     }
@@ -171,11 +192,8 @@ internal sealed class NcaFile
     /// <summary>The section's bytes after decryption, with no other layers applied.</summary>
     public DataSource OpenPhysical(NcaFsSection section)
     {
-        if (section.HasSparse)
-            throw new ToolException($"{Name} section {section.Index} uses a sparse layer, which isn't supported");
-
         // An NCZ holds its sections decrypted, so neither keys nor tickets come into it.
-        var raw = new SubSource(_raw, section.Offset, section.Size);
+        DataSource raw = section.HasSparse ? OpenSparse(section) : new SubSource(_raw, section.Offset, section.Size);
         if (_ncz is not null)
             return raw;
 
@@ -186,6 +204,9 @@ internal sealed class NcaFile
             case NcaFsSection.EncryptCtr:
                 return new AesCtrSource(raw, ContentKey, section.Offset, section.UpperIv);
             case NcaFsSection.EncryptCtrEx:
+                // An update that changes nothing in this section has none of its own data in it, and so nothing for the table to say.
+                if (section.CtrExSize == 0)
+                    return new AesCtrSource(raw, ContentKey, section.Offset, section.UpperIv);
                 var table = ReadMetaTable(section, section.CtrExOffset, section.CtrExSize);
                 return new AesCtrExSource(raw, ContentKey, section.Offset, section.SecureValue, table, section.CtrExHeader, Name);
             default:
@@ -193,9 +214,32 @@ internal sealed class NcaFile
         }
     }
 
+    private DataSource OpenSparse(NcaFsSection section)
+    {
+        if (_ncz is not null)
+            throw new ToolException($"{Name} section {section.Index} is only there in part, which can't be read from an NCZ");
+        // With nothing listed, none of it is here at all, and the update has all of it.
+        if (BinaryPrimitives.ReadInt32LittleEndian(section.SparseTableHeader[8..]) == 0)
+            return new ZeroSource(section.Size);
+
+        long start = section.SparseDataOffset + section.SparseTableOffset, size = section.SparseTableSize;
+        if (section.SparseDataOffset < 0 || section.SparseTableOffset < 0 || size <= 0 || start + size > _raw.Length || size > int.MaxValue)
+            throw new ToolException($"{Name} section {section.Index} has a sparse table outside the file");
+
+        // Its table is encrypted where it now is, with a counter that says which time this section was cut down.
+        DataSource raw = new SubSource(_raw, start, size);
+        if (section.Encryption != NcaFsSection.EncryptNone)
+            raw = new AesCtrSource(raw, ContentKey, start, ((ulong)section.SecureValue << 32) | ((uint)section.SparseGeneration << 16));
+        var table = new byte[size];
+        raw.Read(0, table, 0, table.Length);
+        return new SparseSource(_raw, section.SparseDataOffset, section.Size, table, section.SparseTableHeader, Name);
+    }
+
     /// <summary>The section as the hash tree sees it: an update's section is rebuilt from its base and its own data.</summary>
     public DataSource OpenLogical(NcaFsSection section, NcaFile? baseNca)
     {
+        if (section.HasSparse)
+            throw new ToolException($"{Name} only holds part of the game, and the rest of it is in its update");
         var physical = OpenPhysical(section);
         if (!section.HasIndirect)
             return physical;
@@ -309,8 +353,11 @@ internal sealed class NcaFile
 
 internal sealed class CtrDecryptor(DataSource raw, byte[] key, long sectionFileOffset)
 {
-    private readonly AesCtrTransform _ctr = new(key, 0);
-    private byte[] _scratch = new byte[0x10000];
+    // One for each thread that reads, as they can't be shared.
+    private readonly ThreadLocal<AesCtrTransform> _ctr = new(() => new AesCtrTransform(key, 0));
+    [ThreadStatic] private static byte[]? t_scratch;
+
+    public bool ReadsAtOnce => raw.ReadsAtOnce;
 
     public void Read(long offset, byte[] buffer, int bufferOffset, int count, ulong upperIv)
     {
@@ -320,15 +367,16 @@ internal sealed class CtrDecryptor(DataSource raw, byte[] key, long sectionFileO
         if (head == 0 && total == count)
         {
             raw.Read(offset, buffer, bufferOffset, count);
-            _ctr.Transform(buffer, bufferOffset, count, sectionFileOffset + offset, upperIv);
+            _ctr.Value!.Transform(buffer, bufferOffset, count, sectionFileOffset + offset, upperIv);
             return;
         }
 
-        if (_scratch.Length < total)
-            _scratch = new byte[total];
-        raw.Read(aligned, _scratch, 0, total);
-        _ctr.Transform(_scratch, 0, total, sectionFileOffset + aligned, upperIv);
-        Buffer.BlockCopy(_scratch, head, buffer, bufferOffset, count);
+        var scratch = t_scratch;
+        if (scratch is null || scratch.Length < total)
+            t_scratch = scratch = new byte[Math.Max(total, 0x10000)];
+        raw.Read(aligned, scratch, 0, total);
+        _ctr.Value!.Transform(scratch, 0, total, sectionFileOffset + aligned, upperIv);
+        Buffer.BlockCopy(scratch, head, buffer, bufferOffset, count);
     }
 }
 
@@ -337,6 +385,7 @@ internal sealed class AesCtrSource(DataSource raw, byte[] key, long sectionFileO
     private readonly CtrDecryptor _decryptor = new(raw, key, sectionFileOffset);
 
     public override long Length => raw.Length;
+    public override bool ReadsAtOnce => _decryptor.ReadsAtOnce;
 
     public override void Read(long offset, byte[] buffer, int bufferOffset, int count) =>
         _decryptor.Read(offset, buffer, bufferOffset, count, upperIv);
@@ -380,6 +429,7 @@ internal sealed class AesCtrExSource : DataSource
     }
 
     public override long Length => _raw.Length;
+    public override bool ReadsAtOnce => _raw.ReadsAtOnce;
 
     public override void Read(long offset, byte[] buffer, int bufferOffset, int count)
     {
@@ -400,10 +450,11 @@ internal sealed class AesCtrExSource : DataSource
 
     private int Locate(long offset)
     {
-        _cursor = SortedLookup.Find(_offsets, _end, offset, _cursor);
-        if (_cursor < 0)
+        int entry = SortedLookup.Find(_offsets, _end, offset, _cursor);
+        if (entry < 0)
             throw new ToolException($"{_name}: offset 0x{offset:x} isn't covered by the AES-CTR-Ex table");
-        return _cursor;
+        _cursor = entry;
+        return entry;
     }
 }
 
@@ -443,24 +494,93 @@ internal sealed class IndirectSource : DataSource
     }
 
     public override long Length => _end;
+    public override bool ReadsAtOnce => _patch.ReadsAtOnce && _original?.ReadsAtOnce != false;
 
     public override void Read(long offset, byte[] buffer, int bufferOffset, int count)
     {
         while (count > 0)
         {
-            _cursor = SortedLookup.Find(_virtual, _end, offset, _cursor);
-            if (_cursor < 0)
+            int entry = SortedLookup.Find(_virtual, _end, offset, _cursor);
+            if (entry < 0)
                 throw new ToolException($"{_name}: offset 0x{offset:x} isn't covered by the update's table");
+            _cursor = entry;
 
-            long entryEnd = _cursor + 1 < _virtual.Length ? _virtual[_cursor + 1] : _end;
+            long entryEnd = entry + 1 < _virtual.Length ? _virtual[entry + 1] : _end;
             int n = (int)Math.Min(count, entryEnd - offset);
-            long source = _physical[_cursor] + (offset - _virtual[_cursor]);
-            if (_fromPatch[_cursor])
+            long source = _physical[entry] + (offset - _virtual[entry]);
+            if (_fromPatch[entry])
                 _patch.Read(source, buffer, bufferOffset, n);
             else if (_original is not null)
                 _original.Read(source, buffer, bufferOffset, n);
             else
                 throw new ToolException($"{_name} needs its base game, which wasn't provided");
+
+            offset += n;
+            bufferOffset += n;
+            count -= n;
+        }
+    }
+}
+
+/// <summary>
+/// A section of a base game that's been cut down to what its update still reads from it. What's left is kept together, encrypted as it was where
+/// it used to be, so to anything reading it this looks like the whole section, with nothing where the rest used to be.
+/// </summary>
+internal sealed class SparseSource : DataSource
+{
+    private const int EntrySize = 0x14;
+
+    private readonly DataSource _raw;
+    private readonly long _dataStart;
+    private readonly long _length;
+    private readonly long[] _virtual;
+    private readonly long[] _physical;
+    private readonly bool[] _present;
+    private readonly long _end;
+    private int _cursor;
+
+    public SparseSource(DataSource raw, long dataStart, long length, byte[] table, ReadOnlySpan<byte> treeHeader, string name)
+    {
+        _raw = raw;
+        _dataStart = dataStart;
+        _length = length;
+
+        int count = BucketTree.ReadHeader(treeHeader, name);
+        _virtual = new long[count];
+        _physical = new long[count];
+        _present = new bool[count];
+        var virt = _virtual;
+        var phys = _physical;
+        var present = _present;
+        _end = BucketTree.EnumerateEntries(table, EntrySize, count, name, (i, e) =>
+        {
+            virt[i] = BinaryPrimitives.ReadInt64LittleEndian(e);
+            phys[i] = BinaryPrimitives.ReadInt64LittleEndian(e[8..]);
+            present[i] = BinaryPrimitives.ReadInt32LittleEndian(e[0x10..]) == 0;
+        });
+    }
+
+    public override long Length => _length;
+    public override bool ReadsAtOnce => _raw.ReadsAtOnce;
+
+    public override void Read(long offset, byte[] buffer, int bufferOffset, int count)
+    {
+        while (count > 0)
+        {
+            int entry = SortedLookup.Find(_virtual, _end, offset, _cursor);
+            if (entry < 0)
+            {
+                Array.Clear(buffer, bufferOffset, count);
+                return;
+            }
+            _cursor = entry;
+
+            long entryEnd = entry + 1 < _virtual.Length ? _virtual[entry + 1] : _end;
+            int n = (int)Math.Min(count, entryEnd - offset);
+            if (_present[entry])
+                _raw.Read(_dataStart + _physical[entry] + (offset - _virtual[entry]), buffer, bufferOffset, n);
+            else
+                Array.Clear(buffer, bufferOffset, n);
 
             offset += n;
             bufferOffset += n;

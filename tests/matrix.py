@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """End-to-end test matrix. Prints no key material. See README.md. usage: matrix.py <section> [...]
-Sections: prepare batch analyze formats zstd diff options edges matrix l2. "prepare" must have run once before the others."""
+Sections: prepare batch analyze selection titles formats zstd engine diff options edges matrix l2. "prepare" must have run once before the others.
+The engine section also needs HBPTOOL, the PC build of the Switch version's engine: see switch/README.md."""
 import hashlib, os, re, shutil, signal, struct, subprocess, sys, time
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
@@ -130,6 +131,339 @@ def section_analyze():
     before = set(os.listdir(d))
     rc, out = run([TOOL, 'analyze', '-k', KEYS] + dirs, cwd=d)
     report('analyze leaves nothing behind', rc == 0 and set(os.listdir(d)) == before, str(os.listdir(d)))
+
+
+def section_selection():
+    """Leaving out titles that aren't worth the time: by the minimum saving, by size, and by name."""
+    def title(name, size, data):
+        """A title holding either the same bytes over and over, or bytes that can't shrink, under a title ID of its own."""
+        d = fresh('selection_' + name)
+        write(os.path.join(d, 'romfs', 'data.bin'), data(size))
+        title_id = {'compressible': '0100AAAA00000000', 'incompressible': '0100BBBB00000000', 'tiny': '0100CCCC00000000'}[name]
+        target = os.path.join(d, 'out')
+        rc, out = run([TOOL, '-k', KEYS, '--nspdir', target, '--nocompress', '--titleid', title_id, '--titlename', name,
+                       '--exefsdir', os.path.join(T1, 'exefs'), '--romfsdir', os.path.join(d, 'romfs'), '--logodir', os.path.join(T1, 'logo'), '--controldir', os.path.join(T1, 'control')])
+        made = [f for f in os.listdir(target)] if rc == 0 else []
+        report(f'{name} title built', len(made) == 1, out[-300:] if rc else '')
+        return os.path.join(target, made[0]) if made else None
+
+    def noise(size):
+        return b''.join(hashlib.shake_128(str(i).encode()).digest(1 << 16) for i in range(size >> 16))
+
+    good = title('compressible', 8 << 20, lambda n: b'hacBrewPackLZ ' * (n // 14))
+    bad = title('incompressible', 8 << 20, noise)
+    tiny = title('tiny', 1 << 16, noise)
+    if not (good and bad and tiny):
+        return
+    games = [good, bad, tiny]
+
+    def outputs(*args):
+        d = fresh('selection_out')
+        rc, out = run([TOOL, 'convert', '-k', KEYS, *games, '--nspdir', d, *args])
+        return rc, out, sorted(re.search(r'\[(0100[0-9A-F]{12})\]', f).group(1) for f in os.listdir(d))
+
+    rc, out, made = outputs()
+    report('with no minimum, everything is compressed', rc == 0 and len(made) == 3, str(made))
+
+    rc, out, made = outputs('--minsaving', '20')
+    report('a minimum leaves out what saves too little', rc == 0 and made == ['0100AAAA00000000'], f'{made} {out[-200:]}')
+    report('and says so, with the reason and a count', 'below the 20% minimum' in out and '2 left out as not worth it' in out and '1 of 1 succeeded' in out, out[-300:])
+
+    rc, out, made = outputs('--hidesmall')
+    report('--hidesmall leaves out a game under 1 MB with nothing else to it', rc == 0 and made == ['0100AAAA00000000', '0100BBBB00000000'], f'{made} {out[-200:]}')
+
+    rc, out, made = outputs('--minsaving', '20', '--nocompress')
+    report('with compression off, the minimum has no say', rc == 0 and len(made) == 3, str(made))
+
+    rc, out, made = outputs('--minsaving', '99')
+    report('when nothing is worth it, nothing is written and it still ends well', rc == 0 and made == [], f'{rc} {made}')
+
+    rc, out, made = outputs('--only', '0100BBBB00000000,tiny')
+    report('--only goes by title ID or name', rc == 0 and made == ['0100BBBB00000000', '0100CCCC00000000'], str(made))
+    rc, out, made = outputs('--skip', 'compressible')
+    report('--skip goes by name too, and any part of it', rc == 0 and made == ['0100CCCC00000000'], str(made))
+    rc, out, made = outputs('--only', 'no such game')
+    report('--only matching nothing says so and fails', rc != 0 and made == [] and 'Nothing to do' in out, out[-200:])
+
+    rc, out = run([TOOL, 'analyze', '-k', KEYS, *games, '--minsaving', '20'])
+    ranking = out[out.find('Most worthwhile first'):]
+    report('analyze ranks the titles, best first', rc == 0 and ranking.find('compressible [') < ranking.find('tiny [') and ranking.find('compressible [') > 0, ranking[:300])
+    report('and gives the command for only the ones worth it', 'convert --only 0100AAAA00000000' in out and ranking.count('left out') >= 2, ranking[-300:])
+
+    for wrong, why in ((['--minsaving', '150'], 'percent'), (['--minsaving', 'lots'], 'percent'), (['--alwaysupto', '1G'], 'Unknown option')):
+        rc, out = run([TOOL, 'convert', '-k', KEYS, good, *wrong])
+        report(f'rejects {" ".join(wrong)}', rc != 0 and why in out, out.strip().splitlines()[-1][:110])
+    for accepted in (['--minsaving', 'Off'], ['--minsaving', '15%']):
+        rc, out = run([TOOL, 'analyze', '-k', KEYS, good, *accepted])
+        report(f'accepts {" ".join(accepted)}', rc == 0, out[-200:] if rc else '')
+
+
+def section_titles():
+    """Names stored compressed in the control.nacp, as they can be since firmware 21, which come out as random symbols if read the old way."""
+    import zlib
+    engine = os.environ.get('HBPTOOL')
+    d = fresh('titles')
+    with open(os.path.join(T1, 'control', 'control.nacp'), 'rb') as f:
+        original = f.read()
+
+    def packed(names, level=9, data=None, fmt=1):
+        plain = bytearray(len(names) * 0x300)
+        for i, name in enumerate(names):
+            plain[i * 0x300:i * 0x300 + len(name)] = name.encode()
+            plain[i * 0x300 + 0x200:i * 0x300 + 0x200 + 9] = b'Publisher'
+        if data is None:
+            squeeze = zlib.compressobj(level, zlib.DEFLATED, -15)
+            data = squeeze.compress(bytes(plain)) + squeeze.flush()
+        nacp = bytearray(original)
+        nacp[:0x3000] = bytes(0x3000)
+        struct.pack_into('<H', nacp, 0, len(data))
+        nacp[2:2 + len(data)] = data
+        nacp[0x3215] = fmt
+        return bytes(nacp)
+
+    def engine_says(name, nacp, expected):
+        path = os.path.join(d, 'one.nacp')
+        write(path, nacp)
+        # As bytes, since what it prints is UTF-8 whatever this console's own code page is.
+        out = subprocess.run([engine, 'nacp', path], stdout=subprocess.PIPE, stderr=subprocess.STDOUT).stdout
+        report(f'engine: {name}', f'name [{expected}]'.encode() in out, repr(out[-150:]))
+
+    names = [f'Compressed Name {i}' for i in range(18)]
+    if engine and os.path.exists(engine):
+        engine_says('compressed the quickest way', packed(names, 1), names[0])
+        engine_says('compressed as far as it goes', packed(names, 9), names[0])
+        engine_says('stored in the stream, not compressed', packed(names[:12], 0), names[0])
+        engine_says('a name only in a language the old format had no room for', packed([''] * 17 + ['Only in Thai']), 'Only in Thai')
+        engine_says('Japanese, in UTF-8', packed(['', '', '\u30bc\u30eb\u30c0']), '\u30bc\u30eb\u30c0')
+        engine_says('the old way still works', original, re.search(rb'[^\0]+', original[:0x200]).group().decode())
+        damaged = zlib.compressobj(9, zlib.DEFLATED, -15).compress(b'x') + b'\xff' * 40
+        engine_says('a damaged stream gives no name rather than symbols', packed(names, data=damaged), '')
+        engine_says('a format nobody knows gives no name rather than symbols', packed(names, fmt=2), '')
+    else:
+        report('HBPTOOL points at the engine', False, str(engine))
+
+    # All the way through, from folders to an NSP to the name it's listed under, on both.
+    folder = os.path.join(d, 'game')
+    for part in ('exefs', 'logo', 'control'):
+        shutil.copytree(os.path.join(T1, part), os.path.join(folder, part))
+    write(os.path.join(folder, 'romfs', 'data.bin'), b'hacBrewPackLZ ' * 4096)
+    write(os.path.join(folder, 'control', 'control.nacp'), packed(names))
+    dirs = ['--exefsdir', os.path.join(folder, 'exefs'), '--romfsdir', os.path.join(folder, 'romfs'), '--logodir', os.path.join(folder, 'logo'), '--controldir', os.path.join(folder, 'control')]
+    target = os.path.join(d, 'built')
+    rc, out = run([TOOL, '-k', KEYS, '--nspdir', target] + dirs)
+    made = os.listdir(target) if rc == 0 else []
+    report('a game with compressed names builds', len(made) == 1, out[-300:] if rc else '')
+    if made:
+        nsp = os.path.join(target, made[0])
+        rc, out = run([TOOL, 'analyze', '-k', KEYS, nsp])
+        report('its name comes out right', rc == 0 and names[0] in out, out[:300])
+        converted = os.path.join(d, 'converted')
+        rc, out = run([TOOL, 'convert', '-k', KEYS, nsp, '--nspdir', converted])
+        report('and goes in the name of the file', rc == 0 and any(f.startswith(names[0]) for f in os.listdir(converted)), str(os.listdir(converted)) if os.path.isdir(converted) else out[-200:])
+        if engine and os.path.exists(engine):
+            rc, out = run([engine, 'analyze', '-k', KEYS, nsp])
+            report('and the engine agrees', rc == 0 and names[0] in out, out[:200])
+    target = os.path.join(d, 'renamed')
+    rc, out = run([TOOL, '-k', KEYS, '--nspdir', target, '--titlename', 'A New Name'] + dirs)
+    made = os.listdir(target) if rc == 0 else []
+    if made:
+        rc, out = run([TOOL, 'analyze', '-k', KEYS, os.path.join(target, made[0])])
+    report('a new name takes over from compressed ones', rc == 0 and 'A New Name' in out and names[0] not in out, out[:300])
+    if engine and os.path.exists(engine):
+        target = os.path.join(d, 'from_folder')
+        rc, out = run([engine, 'build', '-k', KEYS, '--nspdir', target, folder])
+        report('the engine reads them from a folder too', rc == 0 and names[0] in out, out[-300:])
+
+
+def section_engine():
+    """The C++ engine of the Switch version against this tool: the same input has to give the same bytes, every time."""
+    from cryptography.hazmat.primitives.asymmetric import padding as rsa_padding
+    engine = os.environ.get('HBPTOOL')
+    if not engine or not os.path.exists(engine):
+        report('HBPTOOL points at the engine', False, str(engine))
+        return
+
+    def compare(d, name, inputs, *args):
+        a, b = os.path.join(d, 'cs'), os.path.join(d, 'cpp')
+        shutil.rmtree(a, ignore_errors=True)
+        shutil.rmtree(b, ignore_errors=True)
+        rc1, out1 = run([TOOL, 'convert', '-k', KEYS, *inputs, '--nspdir', a, '--nosignncasig2', *args])
+        rc2, out2 = run([engine, 'convert', '-k', KEYS, *inputs, '--nspdir', b, '--nosignncasig2', *args])
+        names = (sorted(os.listdir(a)) if rc1 == 0 else None, sorted(os.listdir(b)) if rc2 == 0 else None)
+        same = rc1 == 0 and rc2 == 0 and names[0] == names[1] and nsp_hashes(a) == nsp_hashes(b)
+        report(f'{name}: the same bytes', same and len(names[0]) > 0, '' if same else f'{rc1} {rc2} {names} {out2[-300:]}')
+
+    for variant in ('plain', 'compressed_update', 'compressed_both'):
+        d = fresh('engine_' + variant)
+        rc, out = run([sys.executable, '-I', os.path.join(S, 'make_patch_test.py'), KEYS, TOOL, T1, d, variant])
+        if rc != 0:
+            report(f'{variant}: test title generated', False, out[-300:])
+            continue
+        base, update, dlc, romfs_new = [os.path.join(d, n) for n in ('base.nsp', 'update.nsp', 'dlc.nsp', 'romfs_new')]
+
+        compare(d, f'{variant}, NSPs', [base, update, dlc])
+        compare(d, f'{variant}, NSPs, no compression', [base, update, dlc], '--nocompress')
+        compare(d, f'{variant}, level 1, 4K blocks', [base, update, dlc], '--level', '1', '--blocksize', '4096')
+        compare(d, f'{variant}, level 3, 16K blocks', [base, update, dlc], '--level', '3', '--blocksize', '16384')
+        compare(d, f'{variant}, level 11', [base, update, dlc], '--level', '11')
+        compare(d, f'{variant}, level 12', [base, update, dlc], '--level', '12')
+        compare(d, f'{variant}, one thread', [base, update, dlc], '--threads', '1')
+        compare(d, f'{variant}, a cut down base game', [os.path.join(d, 'base_sparse.nsp'), update])
+        compare(d, f'{variant}, an update with nothing of its own', [base, os.path.join(d, 'update_same.nsp')])
+
+        # However much of it stays in memory on the way, instead of being read back, it comes to the same thing.
+        kept = {}
+        for hold in (0, 5 << 20, 1 << 30):
+            target = os.path.join(d, f'hold_{hold}')
+            shutil.rmtree(target, ignore_errors=True)
+            rc, out = run([engine, 'convert', '-k', KEYS, base, update, dlc, '--nspdir', target, '--nosignncasig2', '--hold', str(hold)])
+            kept[hold] = nsp_hashes(target) if rc == 0 else out[-200:]
+        target = os.path.join(d, 'nocheck')
+        shutil.rmtree(target, ignore_errors=True)
+        rc, out = run([engine, 'convert', '-k', KEYS, base, update, dlc, '--nspdir', target, '--nosignncasig2', '--hold', str(5 << 20), '--nocheck'])
+        report(f'{variant}: the same bytes without the checks', rc == 0 and nsp_hashes(target) == kept[0], out[-200:])
+        report(f'{variant}: the same bytes however much is kept in memory', kept[0] == kept[5 << 20] == kept[1 << 30] and isinstance(kept[0], dict | list), str(kept)[:200])
+
+        forms = {}
+        for kind, file in (('solid', None), ('block', None), ('xci', 'out.xci'), ('xci-key', 'out.xci'), ('xcz', 'out.xcz'), ('xcz-solid', 'out.xcz')):
+            target = os.path.join(d, 'made_' + kind)
+            rc, out = run([sys.executable, os.path.join(S, 'make_game_files.py'), KEYS, target, kind, base, update, dlc])
+            if rc != 0:
+                report(f'{variant}: made {kind} files', False, out[-400:])
+                continue
+            forms[kind] = [os.path.join(target, file)] if file else [os.path.join(target, f) for f in os.listdir(target)]
+        for kind, inputs in forms.items():
+            compare(d, f'{variant}, {kind}', inputs)
+            compare(d, f'{variant}, {kind}, no compression', inputs, '--nocompress')
+
+            rc1, out1 = run([TOOL, 'analyze', '-k', KEYS, *inputs, '--nocompress'])
+            rc2, out2 = run([engine, 'analyze', '-k', KEYS, *inputs, '--nocompress'])
+            sizes1 = sorted(re.findall(r'In bytes:\s+(\d+) \+/- 0', out1))
+            sizes2 = sorted(re.findall(r'In bytes:\s+(\d+) \+/- 0', out2))
+            # With several titles this tool adds a line for all of them together.
+            if len(sizes1) == len(sizes2) + 1 and sum(map(int, sizes2)) in map(int, sizes1):
+                sizes1.remove(str(sum(map(int, sizes2))))
+            report(f'{variant}, {kind}: the same exact estimate', rc1 == 0 and rc2 == 0 and sizes1 == sizes2 and len(sizes1) > 0, f'{sizes1} {sizes2}')
+
+            x1, x2 = os.path.join(d, 'x1'), os.path.join(d, 'x2')
+            shutil.rmtree(x1, ignore_errors=True)
+            shutil.rmtree(x2, ignore_errors=True)
+            rc1, _ = run([TOOL, 'extract', '-k', KEYS, *inputs, '--outdir', x1])
+            rc2, out2 = run([engine, 'extract', '-k', KEYS, *inputs, '--outdir', x2])
+            report(f'{variant}, {kind}: the same files extracted', rc1 == 0 and rc2 == 0 and tree_hashes(x1) == tree_hashes(x2), out2[-300:] if rc2 else '')
+
+        # Building from the folders that extracting leaves, with the version that's in their name.
+        x = os.path.join(d, 'x_build')
+        shutil.rmtree(x, ignore_errors=True)
+        rc, out = run([TOOL, 'extract', '-k', KEYS, base, update, '--outdir', x])
+        folders = [os.path.join(x, f) for f in os.listdir(x)] if rc == 0 else []
+        report(f'{variant}: there is a folder to build from', len(folders) == 1, out[-300:])
+        for folder in folders:
+            version = int(re.search(r'\[v(\d+)\]', os.path.basename(folder)).group(1))
+            parts = ['--exefsdir', os.path.join(folder, 'exefs'), '--controldir', os.path.join(folder, 'control'), '--titleversion', f'{version:x}']
+            for part, flag, absent in (('romfs', '--romfsdir', '--noromfs'), ('logo', '--logodir', '--nologo'), ('htmldoc', '--htmldocdir', None), ('legalinfo', '--legalinfodir', None)):
+                if os.path.isdir(os.path.join(folder, part)):
+                    parts += [flag, os.path.join(folder, part)]
+                elif absent:
+                    parts.append(absent)
+            for name, args in (('compressed', []), ('plain', ['--nocompress']), ('level 3, 16K', ['--level', '3', '--blocksize', '16384'])):
+                a, b = os.path.join(d, 'bcs'), os.path.join(d, 'bcpp')
+                shutil.rmtree(a, ignore_errors=True)
+                shutil.rmtree(b, ignore_errors=True)
+                os.makedirs(a)
+                rc1, out1 = run([TOOL, '-k', KEYS, *parts, '-o', os.path.join(a, 'x.nsp'), '--nosignncasig2', *args])
+                rc2, out2 = run([engine, 'build', '-k', KEYS, '--nspdir', b, '--nosignncasig2', *args, folder])
+                made = [os.path.join(b, f) for f in os.listdir(b)] if rc2 == 0 else []
+                same = rc1 == 0 and len(made) == 1 and open(os.path.join(a, 'x.nsp'), 'rb').read() == open(made[0], 'rb').read()
+                report(f'{variant}: building from folders gives the same bytes, {name}', same, f'{rc1} {rc2} {out1[-200:]} {out2[-200:]}')
+            rc1, out1 = run([TOOL, 'analyze', '-k', KEYS, *parts, '--nocompress'])
+            rc2, out2 = run([engine, 'estimatebuild', '-k', KEYS, '--nocompress', folder])
+            sizes1 = re.findall(r'In bytes:\s+(\d+) \+/- 0', out1)
+            sizes2 = re.findall(r'In bytes:\s+(\d+) \+/- 0', out2)
+            report(f'{variant}: the same exact estimate of a build', rc1 == 0 and rc2 == 0 and sizes1 == sizes2 and len(sizes1) == 1, f'{sizes1} {sizes2} {out2[-200:]}')
+
+        # With signing on, as on a console: the result has to pass this tool's own checks and LibHac's.
+        target = os.path.join(d, 'signed')
+        rc, out = run([engine, 'convert', '-k', KEYS, base, update, '--nspdir', target])
+        made = [os.path.join(target, f) for f in os.listdir(target) if f.endswith('.nsp')] if rc == 0 else []
+        ok = len(made) == 1
+        if ok:
+            rc2, out2 = run([TOOL, 'verify', '-k', KEYS, made[0]])
+            ok, lout = rc2 == 0 and 'OK: all checks passed' in out2, out2
+            report(f'{variant}: a signed build passes verify', ok, out2[-400:] if not ok else '')
+            lh, lout = libhac(made[0], romfs_new, None, randoms=1000)
+            report(f'{variant}: a signed build reads back through LibHac', lh, lout[-400:] if not lh else '')
+        else:
+            report(f'{variant}: a signed build is made', False, out[-300:])
+        shutil.rmtree(d, ignore_errors=True)
+
+    d = fresh('engine_broken')
+    rc, out = run([sys.executable, '-I', os.path.join(S, 'make_patch_test.py'), KEYS, TOOL, T1, d, 'plain'])
+    base = os.path.join(d, 'base.nsp')
+    run([sys.executable, os.path.join(S, 'make_game_files.py'), KEYS, os.path.join(d, 'made'), 'solid', base])
+    run([sys.executable, os.path.join(S, 'make_game_files.py'), KEYS, os.path.join(d, 'blocks'), 'block', base])
+    run([sys.executable, os.path.join(S, 'make_game_files.py'), KEYS, os.path.join(d, 'cart'), 'xci', base])
+
+    def damaged(name, source, change, wanted):
+        data = change(bytearray(open(source, 'rb').read()))
+        path = os.path.join(d, name)
+        open(path, 'wb').write(data)
+        target = os.path.join(d, 'out_' + name.replace('.', '_'))
+        rc, out = run([engine, 'convert', '-k', KEYS, path, '--nspdir', target])
+        left = [f for f in os.listdir(target) if f.endswith('.nsp') or f.endswith('.part') or f.endswith('.tmp')] if os.path.isdir(target) else []
+        report(f'the engine refuses {wanted}', rc != 0 and not left, f'{rc} {left} {out.strip().splitlines()[-1][:110]}')
+
+    def flip_late(data):
+        data[len(data) - 30000] ^= 0xFF
+        return data
+
+    cart = os.path.join(d, 'cart', 'out.xci')
+    damaged('flipped.nsp', base, flip_late, 'an NSP with a damaged byte')
+    damaged('flipped_solid.nsz', os.path.join(d, 'made', 'base.nsz'), flip_late, 'a solid NSZ with a damaged byte')
+    damaged('flipped_block.nsz', os.path.join(d, 'blocks', 'base.nsz'), flip_late, 'a block NSZ with a damaged byte')
+    damaged('short.nsz', os.path.join(d, 'made', 'base.nsz'), lambda x: x[:len(x) // 2], 'an NSZ cut in half')
+    damaged('short.xci', cart, lambda x: x[:len(x) // 2], 'an XCI cut in half')
+
+    overlong = bytearray(open(cart, 'rb').read())
+    struct.pack_into('<Q', overlong, 0xF000 + 0x10 + 8, len(overlong) * 2)
+    path = os.path.join(d, 'overlong.xci')
+    open(path, 'wb').write(overlong)
+    rc, out = run([engine, 'convert', '-k', KEYS, path, '--nspdir', os.path.join(d, 'out_overlong')])
+    report('the engine takes an XCI whose unused partition runs past its end', rc == 0, out[-300:] if rc else '')
+
+    rubbish = os.path.join(d, 'rubbish.nsp')
+    open(rubbish, 'wb').write(b'this is not a game file' * 100)
+    rc, out = run([engine, 'convert', '-k', KEYS, rubbish, '--nspdir', os.path.join(d, 'r')])
+    report('the engine says what it wants when given something else', rc != 0 and 'is not an NSP, NSZ, XCI or XCZ' in out, out.strip().splitlines()[-1][:110])
+    shutil.rmtree(d, ignore_errors=True)
+
+    # The arithmetic behind personalized tickets and the second signature, against a separate implementation.
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    n, private = key.public_key().public_numbers().n, key.private_numbers().d
+    message = bytes(range(16))
+    ciphertext = key.public_key().encrypt(message, rsa_padding.OAEP(mgf=rsa_padding.MGF1(hashes.SHA256()), algorithm=hashes.SHA256(), label=None))
+    rc, out = run([engine, 'rsa', f'{n:0512x}', f'{private:0512x}', ciphertext.hex(), 'oaep'])
+    lines = out.split()
+    report('RSA with a private key matches', rc == 0 and int(lines[0], 16) == pow(int.from_bytes(ciphertext, 'big'), private, n), out[:80])
+    report('OAEP gives back what went in', rc == 0 and lines[1] == message.hex(), out[-60:])
+
+    data = bytes(range(256)) * 2
+    rc, out = run([engine, 'sign', data.hex()])
+    modulus, signature = out.split()
+    public = rsa.RSAPublicNumbers(65537, int(modulus, 16)).public_key()
+    try:
+        public.verify(bytes.fromhex(signature), data, rsa_padding.PSS(mgf=rsa_padding.MGF1(hashes.SHA256()), salt_length=32), hashes.SHA256())
+        report('a PSS signature verifies', True)
+    except Exception as e:
+        report('a PSS signature verifies', False, repr(e))
+
+    corpus = os.path.join(OUT, 'zstd_corpus')
+    if not os.path.isdir(corpus) or len(os.listdir(corpus)) < 8:
+        run([sys.executable, os.path.join(S, 'make_zstd_corpus.py'), corpus])
+    rc, out = run([engine, 'zstd', corpus])
+    report('the engine decodes what the real Zstandard library makes', rc == 0 and ' 0 failed' in out, out[-300:])
+    rc, out = run([engine, 'fuzz', corpus, '40'])
+    report('and refuses or survives damaged copies', rc == 0 and 'no crash' in out, f'exit {rc} ' + out[-200:])
 
 
 def section_zstd():
@@ -338,6 +672,33 @@ def section_batch():
         if plain:
             ok, lout = libhac(os.path.join(d, 'plain', plain[0]), romfs_new, None)
         report(f'{variant}: merge without compression reads back', ok, out[-300:] if not ok else '')
+
+        # A base game cut down to what its update still reads from it, which has the same version as that update.
+        sparse = os.path.join(d, 'base_sparse.nsp')
+        rc, out = run([TOOL, 'analyze', '-k', KEYS, sparse, update])
+        report(f'{variant}: a cut down base game gets analyzed with its update', rc == 0 and 'repacked as one title' in out and 'section' not in out, out[-300:])
+        rc, out = run([TOOL, 'convert', '-k', KEYS, sparse, update, '--nspdir', os.path.join(d, 'sparse_out'), '--verify'])
+        names = os.listdir(os.path.join(d, 'sparse_out')) if rc == 0 else []
+        report(f'{variant}: a cut down base game and its update become one NSP', rc == 0 and len(names) == 1 and 'OK: all checks passed' in out, names[0] if names else out[-400:])
+        if names:
+            rc, out = run([TOOL, 'verify', '-k', KEYS, os.path.join(d, 'sparse_out', names[0]), '--romfsdir', romfs_new])
+            report(f'{variant}: with the same files as the whole game and its update', rc == 0, out[-300:] if rc else '')
+            ok, lout = libhac(os.path.join(d, 'sparse_out', names[0]), romfs_new, None)
+            report(f'{variant}: LibHac reads what comes of a cut down base game', ok, lout[-400:] if not ok else '')
+        rc, out = run([TOOL, 'convert', '-k', KEYS, sparse, '--nspdir', os.path.join(d, 'sparse_alone')])
+        report(f'{variant}: a cut down base game on its own says what it needs', rc != 0 and 'rest of it is in its update' in out and not os.path.exists(os.path.join(d, 'sparse_alone')), out[-300:])
+        rc, out = run([TOOL, 'convert', '-k', KEYS, base, update, sparse, '--nspdir', os.path.join(d, 'sparse_newest')])
+        names = os.listdir(os.path.join(d, 'sparse_newest')) if rc == 0 else []
+        report(f'{variant}: with the whole game there too, it still goes by the newest', rc == 0 and len(names) == 1, out[-300:])
+
+        # An update that changes nothing in the game data has none of its own, and an empty AES-CTR-Ex table.
+        same = os.path.join(d, 'update_same.nsp')
+        rc, out = run([TOOL, 'convert', '-k', KEYS, base, same, '--nspdir', os.path.join(d, 'same_out'), '--verify'])
+        names = os.listdir(os.path.join(d, 'same_out')) if rc == 0 else []
+        report(f'{variant}: an update with nothing of its own for the game data converts', rc == 0 and len(names) == 1 and 'OK: all checks passed' in out, names[0] if names else out[-400:])
+        if names:
+            rc, out = run([TOOL, 'verify', '-k', KEYS, os.path.join(d, 'same_out', names[0]), '--romfsdir', os.path.join(T1, 'romfs')])
+            report(f'{variant}: and comes to the game data of the base game', rc == 0, out[-300:] if rc else '')
 
     # Everything below shares the last generated title.
     rc, out = run([TOOL, 'convert', '-k', KEYS, update, '--nspdir', os.path.join(d, 'alone')])

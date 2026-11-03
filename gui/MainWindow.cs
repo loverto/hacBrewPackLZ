@@ -24,7 +24,7 @@ internal sealed class MainWindow : AppWindow
     private SessionSnapshot _state;
     private bool _showDetails;
     private bool _closeWhenIdle;
-    private SessionActivity _lastActivity;
+    private Timer? _animation;
 
     public MainWindow(Session session)
     {
@@ -32,7 +32,8 @@ internal sealed class MainWindow : AppWindow
         _state = session.Snapshot();
         CreateTopLevel(AppInfo.Name, 920, 620, null);
 
-        _list = Add(new TitleList(row => _session.Remove(row), issue => _session.Remove(issue), Explorer.Show));
+        _list = Add(new TitleList(row => _session.Toggle(row), all => _session.SelectAll(all), row => _session.Remove(row), issue => _session.Remove(issue), Explorer.Show,
+            ShowNotes, ShowCompressed));
         _addFiles = Add(new Button("Add files", ButtonStyle.Secondary, AddFiles, Glyph.Add));
         _addFolder = Add(new Button("Add folder", ButtonStyle.Secondary, AddFolder, Glyph.Folder));
         _search = Add(new Button("Search a location", ButtonStyle.Secondary, OpenSearch, Glyph.Search));
@@ -43,7 +44,7 @@ internal sealed class MainWindow : AppWindow
         _details = Add(new Button("Details", ButtonStyle.Ghost, ToggleDetails));
         _analyze = Add(new Button("Analyze", ButtonStyle.Secondary, () => _session.Analyze()));
         _extract = Add(new Button("Extract", ButtonStyle.Secondary, () => _session.Extract()));
-        _compress = Add(new Button("Compress", ButtonStyle.Primary, () => _session.Compress()));
+        _compress = Add(new Button("Compress", ButtonStyle.Primary, PressCompress) { Menu = OpenCompressMenu });
         _stop = Add(new Button("Stop", ButtonStyle.Secondary, () => _session.Stop()));
         _showOutput = Add(new Button("Show in folder", ButtonStyle.Ghost, ShowLastOutput, Glyph.FolderOpen));
         _progress = Add(new ProgressLine());
@@ -68,11 +69,57 @@ internal sealed class MainWindow : AppWindow
 
     protected override void OnMessageFromWorker()
     {
-        Interlocked.Exchange(ref _refreshPending, 0);
-        Refresh();
+        // The timer only asks for the moving parts to be drawn again.
+        if (Interlocked.Exchange(ref _refreshPending, 0) == 1)
+            Refresh();
+        else
+            Invalidate();
+    }
+
+    /// <summary>Keeps what moves moving while there's no telling how far along a job is, such as reading files, so it doesn't look stuck.</summary>
+    private void Animate(bool on)
+    {
+        if (on && _animation is null)
+            _animation = new Timer(_ => PostFromWorker(), null, 0, 33);
+        else if (!on && _animation is not null)
+        {
+            _animation.Dispose();
+            _animation = null;
+        }
     }
 
     protected override void OnThemeChanged() => _log.ApplyTheme();
+
+    /// <summary>What else can be done with what's on the list, from the arrow at the end of the Compress button.</summary>
+    private void OpenCompressMenu(Rect below)
+    {
+        bool repack = _session.Settings.Get("--nocompress") == "1";
+        var items = new (string, char, Action)[]
+        {
+            (repack ? "Repack" : "Compress", Glyph.Download, PressCompress),
+            ("Send to Switch", Glyph.FolderOpen, SendToSwitch),
+        };
+        int width = S(200);
+        _ = new PopupList(this, below with { X = below.Right - width, W = width }, items);
+    }
+
+    private void PressCompress()
+    {
+        if (!_state.Rows.Any(r => r.Selected && !r.IsDone(BatchMode.Convert)))
+            return;
+        var names = _session.TickedWithoutUpdate();
+        if (names.Length > 0)
+        {
+            const int NamesShown = 6;
+            string list = string.Join("\n", names.Take(NamesShown)) + (names.Length > NamesShown ? $"\nand {names.Length - NamesShown} more" : "");
+            int answer = Win32.MessageBoxW(Handle, $"With compression off, repacking only makes a title smaller by making its update part of it, and these have none:\n\n{list}\n\nUntick them?\n\nNo repacks them too.", AppInfo.Name, Win32.MB_YESNOCANCEL | Win32.MB_ICONINFORMATION);
+            if (answer == Win32.IDCANCEL)
+                return;
+            if (answer == Win32.IDYES)
+                _session.UntickWithoutUpdate();
+        }
+        _session.Compress();
+    }
 
     protected override bool OnClosing()
     {
@@ -85,7 +132,11 @@ internal sealed class MainWindow : AppWindow
         return false;
     }
 
-    protected override void OnClosed() => Win32.PostQuitMessage(0);
+    protected override void OnClosed()
+    {
+        Animate(false);
+        Win32.PostQuitMessage(0);
+    }
 
     protected override bool OnKey(int key)
     {
@@ -100,27 +151,22 @@ internal sealed class MainWindow : AppWindow
     private void Refresh()
     {
         var state = _session.Snapshot();
-        string compressLabel = _session.Settings.Get("--nocompress") == "1" ? "Rebuild" : "Compress";
-        bool layoutChanged = compressLabel != _compress.Text || state.Rows.Length > 0 != _state.Rows.Length > 0 || state.IsBusy != _state.IsBusy
+        int ticked = state.Rows.Count(r => r.Selected);
+        string compressLabel = (_session.Settings.Get("--nocompress") == "1" ? "Repack" : "Compress") + (ticked < state.Rows.Length && ticked > 0 ? $" {ticked}" : "");
+        bool layoutChanged = compressLabel != _compress.Text || state.Rows.Length > 0 != _state.Rows.Length > 0 || state.IsBusy != _state.IsBusy || state.Activity != _state.Activity
             || _list.IsEmpty != (state.Rows.Length == 0 && state.Issues.Length == 0 && state.Notes.Length == 0) || (state.Log.Length > 0) != (_state.Log.Length > 0)
             || (state.KeyProblem is null) != (_state.KeyProblem is null) || (state.Summary is null) != (_state.Summary is null)
             || (state.LastOutput is null) != (_state.LastOutput is null) || (state.Issues.Length == 0) != (_state.Issues.Length == 0);
-
-        // Work that's only reported in text is worth showing as it starts and ends. In between, the button decides.
-        bool started = state.Activity != _lastActivity && (state.Activity is SessionActivity.Verifying or SessionActivity.Building
-            || (state.Activity == SessionActivity.Analyzing && state.Rows.Length == 0));
-        bool finished = _lastActivity is SessionActivity.Verifying or SessionActivity.Building && !state.IsBusy;
-        if ((started || finished) && !_showDetails)
-            ToggleDetails();
-        _lastActivity = state.Activity;
 
         _state = state;
         _list.SetData(state);
         _log.SetLines(state.Log);
         _compress.Text = compressLabel;
         UpdateEnabled();
-        TaskbarProgress.Set(Handle, state.Activity is SessionActivity.Compressing or SessionActivity.Extracting or SessionActivity.Building or SessionActivity.Verifying
-            && state.Progress is { Total: > 0 } progress ? (double)progress.Done / progress.Total : null);
+        TaskbarProgress.Set(Handle, ProgressFraction(state));
+        bool sliding = state.IsBusy && ProgressFraction(state) is null;
+        _progress.Sliding = sliding;
+        Animate(sliding);
         if (layoutChanged)
             Relayout();
         Invalidate();
@@ -129,13 +175,30 @@ internal sealed class MainWindow : AppWindow
             Win32.DestroyWindow(Handle);
     }
 
+    /// <summary>How far along the job is, for the bar along the bottom and the taskbar. While sending, that's the file the Switch is reading.</summary>
+    private static double? ProgressFraction(SessionSnapshot state)
+    {
+        if (state.Activity == SessionActivity.Sending)
+        {
+            if (state.Send is { Reading: { } file } send && send.Files.TryGetValue(file, out var sent) && sent.length > 0)
+                return (double)sent.read / sent.length;
+            return null;
+        }
+        if (state.Activity is SessionActivity.Compressing or SessionActivity.Extracting or SessionActivity.Verifying or SessionActivity.Analyzing
+            && state.Progress is { Total: > 0 } progress)
+            return (double)progress.Done / progress.Total;
+        return null;
+    }
+
     private void UpdateEnabled()
     {
         bool idle = !_state.IsBusy;
         _addFiles.Enabled = _addFolder.Enabled = _search.Enabled = _options.Enabled = _more.Enabled = _clear.Enabled = idle;
-        _analyze.Enabled = idle && _state.Rows.Any(r => r.NeedsEstimate);
-        _extract.Enabled = idle && _state.Rows.Any(r => !r.IsDone(BatchMode.Extract));
-        _compress.Enabled = idle && _state.Rows.Any(r => !r.IsDone(BatchMode.Convert));
+        _analyze.Enabled = idle && _state.Rows.Any(r => r.Selected && r.NeedsEstimate);
+        _extract.Enabled = idle && _state.Rows.Any(r => r.Selected && !r.IsFolder && !r.IsDone(BatchMode.Extract));
+        // Sending still works when everything ticked is already compressed.
+        _compress.Enabled = idle && _state.Rows.Length > 0;
+        _compress.MainEnabled = _state.Rows.Any(r => r.Selected && !r.IsDone(BatchMode.Convert));
     }
 
     protected override void Layout(int width, int height)
@@ -207,6 +270,8 @@ internal sealed class MainWindow : AppWindow
 
         // The buttons that add things sit in the middle of an empty list, or along the bottom of a full one.
         bool empty = _list.IsEmpty;
+        // While the first files are read, the list says so instead.
+        _addFiles.Visible = _addFolder.Visible = _search.Visible = !(empty && _state.Activity == SessionActivity.Reading);
         int[] widths = [_addFiles.PreferredWidth(), _addFolder.PreferredWidth(), _search.PreferredWidth()];
         if (empty)
         {
@@ -273,23 +338,25 @@ internal sealed class MainWindow : AppWindow
         var p = Theme.P;
         var s = _state;
         if (s.Activity == SessionActivity.Reading)
-            return ("Reading files…", p.SubText, Fonts.Body, "");
+            return (s.ReadingText + "…", p.SubText, Fonts.Body, "");
+
+        if (s.Activity == SessionActivity.Sending)
+            return SendingText(s);
 
         if (s.IsBusy)
         {
             string name = s.Activity switch
             {
                 SessionActivity.Analyzing => "Analyzing",
-                SessionActivity.Compressing => "Compressing",
+                SessionActivity.Compressing => _session.Settings.Get("--nocompress") == "1" ? "Repacking" : "Compressing",
                 SessionActivity.Extracting => "Extracting",
-                SessionActivity.Building => "Building",
                 _ => "Checking",
             };
             string first = s.CurrentCount > 0 ? $"{name} {s.CurrentIndex} of {s.CurrentCount}: {s.CurrentTitle}" : name + "…";
             string second = "";
             if (s.Progress is { } progress)
             {
-                _progress.Fraction = progress.Total > 0 ? (double)progress.Done / progress.Total : 1;
+                _progress.Fraction = ProgressFraction(s) ?? 1;
                 var parts = new List<string> { progress.Label };
                 if (progress.ShowSizes)
                     parts.Add($"{ProgressReporter.Format(progress.Done)} of {ProgressReporter.Format(progress.Total)}");
@@ -303,13 +370,18 @@ internal sealed class MainWindow : AppWindow
         }
 
         string output = _session.Settings.Get("--nspdir") is { Length: > 0 } folder ? $"Saves to {folder}" : "Saves beside the source files";
+        if (s.UpdateNote is { } note)
+            return (note, p.Text, Fonts.Strong, output);
         if (s.Summary is not null)
         {
             var color = s.SummaryLevel switch { UiLevel.Success => p.Good, UiLevel.Warning => p.Warn, _ => p.Bad };
             return (s.Summary, color, Fonts.Strong, s.LastOutput ?? output);
         }
 
-        var known = s.Rows.Where(r => r.Estimate is not null).ToList();
+        if (s.Rows.Length > 0 && !s.Rows.Any(r => r.Selected))
+            return ("Nothing is ticked", p.Text, Fonts.Strong, $"Tick the titles you want to work on.  {output}.");
+
+        var known = s.Rows.Where(r => r.Selected && r.Estimate is not null).ToList();
         if (known.Count > 0)
         {
             long before = known.Sum(r => r.InputBytes);
@@ -327,6 +399,59 @@ internal sealed class MainWindow : AppWindow
             : ("", p.Text, Fonts.Body, output + ".");
     }
 
+    /// <summary>Everything about sending is said here: whether the Switch is there yet, how to get it there, and what it's reading.</summary>
+    private (string first, Rgb firstColor, Font firstFont, string second) SendingText(SessionSnapshot s)
+    {
+        var p = Theme.P;
+        if (s.Send is not { } send)
+            return ("Getting ready to send to the Switch…", p.Text, Fonts.Strong, "");
+        int compressed = s.Rows.Count(r => r.IsCompressed);
+        string sharing = $"Sharing {s.Rows.Length} {(s.Rows.Length == 1 ? "game" : "games")}{(compressed > 0 ? $", {compressed} already compressed" : "")}";
+        if (send.Connected.Length == 0)
+        {
+            _progress.Fraction = 0;
+            string how = $"On the Switch, open hacBrewPackLZ, press − on Installed games and choose {send.Machine}.";
+            string cable = send.UsbProblem is { } problem ? $"  By cable: {problem}" : "  The Switch can be on the same network, or on a USB cable.";
+            return ($"{sharing}. Waiting for the Switch", p.Text, Fonts.Strong, how + cable);
+        }
+
+        string connected = $"The Switch is connected {string.Join(" and ", send.Connected)}";
+        if (send.Reading is not { } file || !send.Files.TryGetValue(file, out var sent))
+        {
+            _progress.Fraction = 0;
+            var all = send.Files.Values;
+            long done = all.Sum(f => f.read);
+            return ($"{sharing}. {connected}", p.Text, Fonts.Strong, done > 0
+                ? $"It has read {ProgressReporter.Format(done)} so far. Choose a game on the Switch to install it."
+                : "Choose a game on the Switch to install it. Leave this open until it's done.");
+        }
+
+        _progress.Fraction = sent.length > 0 ? (double)sent.read / sent.length : 0;
+        var parts = new List<string> { $"{ProgressReporter.Format(sent.read)} of {ProgressReporter.Format(sent.length)}" };
+        if (send.BytesPerSecond > 0)
+        {
+            parts.Add($"{send.BytesPerSecond / 1048576.0:0.0} MB/s");
+            long left = (sent.length - sent.read) / Math.Max(send.BytesPerSecond, 1);
+            if (left > 0)
+                parts.Add(left >= 60 ? $"about {(left + 30) / 60} min left" : $"about {left} s left");
+        }
+        parts.Add(connected.Replace("The Switch is connected", "connected"));
+        return ($"Sending {Path.GetFileName(file)}", p.Text, Fonts.Strong, string.Join("  ·  ", parts));
+    }
+
+    /// <summary>What there is to know about a title, below its info button.</summary>
+    private void ShowNotes(TitleRow row, Rect button)
+    {
+        _ = new NotePopup(this, button, row.Notes);
+    }
+
+    private void ShowCompressed(bool show)
+    {
+        _session.Settings.Set("--showcompressed", show ? "1" : "0");
+        _session.Settings.Save();
+        _session.OptionChanged("--showcompressed");
+    }
+
     private void AddFiles()
     {
         var files = FileDialogs.OpenFiles(Handle, "Add game files", "Game files", GameArchive.DialogFilter, multiple: true);
@@ -336,7 +461,7 @@ internal sealed class MainWindow : AppWindow
 
     private void AddFolder()
     {
-        var folders = FileDialogs.OpenFolders(Handle, "Add folders to search for game files", multiple: true);
+        var folders = FileDialogs.OpenFolders(Handle, "Add game folders, or folders to search for game files and game folders", multiple: true);
         if (folders.Count > 0)
             _session.AddInputs(folders);
     }
@@ -363,34 +488,16 @@ internal sealed class MainWindow : AppWindow
     {
         var items = new (string, char, Action)[]
         {
-            ("Build from folders…", Glyph.Folder, OpenBuild),
             ("Check an NSP…", Glyph.Check, OpenVerify),
+            ("Check for updates", Glyph.Info, () => _session.CheckForUpdates()),
             ("About", Glyph.Info, ShowAbout),
         };
         var anchor = _more.Bounds with { X = _more.Bounds.Right - S(210), W = S(210) };
         _ = new PopupList(this, anchor, items);
     }
 
-    private void OpenBuild()
-    {
-        var store = new SettingsStore(_session);
-        var actions = new[]
-        {
-            new FormAction("Estimate size", ButtonStyle.Secondary, () =>
-            {
-                _session.EstimateBuild();
-                if (!_showDetails)
-                    ToggleDetails();
-                return null;
-            }),
-            new FormAction("Build", ButtonStyle.Primary, () =>
-            {
-                _session.Build();
-                return null;
-            }),
-        };
-        new FormWindow(this, "Build from folders", [OptionCatalog.BuildFolders, OptionCatalog.BuildTitle, OptionCatalog.Compression, OptionCatalog.Output, OptionCatalog.Keys, OptionCatalog.Versions], store, actions).ShowModalOver(this);
-    }
+    /// <summary>Shares every game on the list. The status line along the bottom says how it's going.</summary>
+    private void SendToSwitch() => _session.SendToSwitch();
 
     private void OpenVerify()
     {

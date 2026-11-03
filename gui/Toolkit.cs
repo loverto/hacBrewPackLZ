@@ -207,6 +207,13 @@ internal sealed class Gfx : IDisposable
     public void Icon(char glyph, Rect r, int size, Rgb color) =>
         Text(glyph.ToString(), r, Fonts.Icon(size), color, TextFlags.SingleLine | TextFlags.Center | TextFlags.VCenter | TextFlags.NoPrefix);
 
+    public void Image(Picture picture, Rect r)
+    {
+        const int HighQualityBicubic = 7;
+        Win32.GdipSetInterpolationMode(_graphics, HighQualityBicubic);
+        Win32.GdipDrawImageRectI(_graphics, picture.Handle, r.X, r.Y, r.W, r.H);
+    }
+
     public void Clip(Rect r)
     {
         Win32.GdipFlush(_graphics, 0);
@@ -834,21 +841,34 @@ internal sealed class Button(string text, ButtonStyle style, Action click, char 
     public char Icon { get; set; } = icon;
     public bool AlignLeft { get; set; }
 
+    /// <summary>With this, the right end of the button is a part of its own, with an arrow, that opens a menu of what else it can do. The
+    /// menu goes below the button.</summary>
+    public Action<Rect>? Menu { get; set; }
+
+    /// <summary>Whether the button's own action can be used, when the menu still can.</summary>
+    public bool MainEnabled { get; set; } = true;
+
+    private const int MenuPart = 30;
+    private bool _overMenu;
+
     public override bool CanFocus => true;
 
     public int PreferredWidth()
     {
         int text = Text.Length > 0 ? Window.TextWidth(Text, Fonts.Body) : 0;
         int icon = Icon != '\0' ? S(16) + (Text.Length > 0 ? S(8) : 0) : 0;
-        return text + icon + (Text.Length > 0 ? S(32) : S(20));
+        return text + icon + (Text.Length > 0 ? S(32) : S(20)) + (Menu is not null ? S(MenuPart) : 0);
     }
+
+    private Rect MenuArea => new(Bounds.Right - S(MenuPart), Bounds.Y, S(MenuPart), Bounds.H);
 
     public override void Paint(Gfx g)
     {
         var p = Theme.P;
+        bool mainUsable = Enabled && MainEnabled;
         var (background, foreground) = Style switch
         {
-            ButtonStyle.Primary when !Enabled => (p.Pressed, p.Faint),
+            ButtonStyle.Primary when !mainUsable => (p.Pressed, p.Faint),
             ButtonStyle.Primary => (IsPressed ? p.AccentPressed : IsHovered ? p.AccentHover : p.Accent, p.OnAccent),
             ButtonStyle.Secondary => (IsPressed ? p.Pressed : IsHovered ? p.Hover : p.Surface, Enabled ? p.Text : p.Faint),
             _ => (IsPressed ? p.Pressed : IsHovered ? p.Hover : p.Background, Enabled ? p.Text : p.Faint),
@@ -862,10 +882,22 @@ internal sealed class Button(string text, ButtonStyle style, Action click, char 
         if (IsFocused && Window.KeyboardCues)
             g.StrokeRound(Bounds, S(6), p.Accent, S(2));
 
+        var main = Bounds;
+        if (Menu is not null)
+        {
+            var menu = MenuArea;
+            main = Bounds with { W = Bounds.W - menu.W };
+            bool primary = Style == ButtonStyle.Primary && mainUsable;
+            if (IsHovered && _overMenu && Enabled)
+                g.FillRound(menu.Inset(S(2)), S(4), primary ? p.AccentPressed : p.Pressed);
+            g.Fill(new Rect(menu.X, Bounds.Y + S(8), 1, Bounds.H - S(16)), primary ? p.OnAccent : p.StrongBorder);
+            g.Icon(Glyph.ChevronDown, menu, 10, Enabled ? (primary ? p.OnAccent : p.Text) : p.Faint);
+        }
+
         int textWidth = Text.Length > 0 ? Window.TextWidth(Text, Fonts.Body) : 0;
         int iconWidth = Icon != '\0' ? S(16) : 0;
         int gap = iconWidth > 0 && textWidth > 0 ? S(8) : 0;
-        int x = AlignLeft ? Bounds.X + S(14) : Bounds.X + (Bounds.W - textWidth - iconWidth - gap) / 2;
+        int x = AlignLeft ? main.X + S(14) : main.X + (main.W - textWidth - iconWidth - gap) / 2;
         if (Icon != '\0')
         {
             g.Icon(Icon, new Rect(x, Bounds.Y, iconWidth, Bounds.H), 14, foreground);
@@ -874,15 +906,37 @@ internal sealed class Button(string text, ButtonStyle style, Action click, char 
         g.Text(Text, new Rect(x, Bounds.Y, textWidth + S(2), Bounds.H), Fonts.Body, foreground);
     }
 
+    public override void MouseMove(int x, int y)
+    {
+        bool over = Menu is not null && MenuArea.Contains(x, y);
+        if (over != _overMenu)
+        {
+            _overMenu = over;
+            Window.Invalidate();
+        }
+    }
+
     public override void MouseUp(int x, int y)
     {
-        if (Bounds.Contains(x, y) && Enabled)
+        if (!Bounds.Contains(x, y) || !Enabled)
+            return;
+        if (Menu is { } menu && MenuArea.Contains(x, y))
+            menu(Bounds);
+        else if (MainEnabled)
             click();
     }
 
     public override bool KeyDown(int key)
     {
-        if (key is not (Win32.VK_RETURN or Win32.VK_SPACE) || !Enabled)
+        if (!Enabled)
+            return false;
+        // Down opens the menu, as it does on a split button anywhere else in Windows.
+        if (key == Win32.VK_DOWN && Menu is { } menu)
+        {
+            menu(Bounds);
+            return true;
+        }
+        if (key is not (Win32.VK_RETURN or Win32.VK_SPACE) || !MainEnabled)
             return false;
         click();
         return true;
@@ -1003,10 +1057,25 @@ internal sealed class ProgressLine : Widget
 {
     public double Fraction { get; set; }
 
+    /// <summary>There's no saying how far along it is, so a piece of the line slides along it instead, which shows it's still going.
+    /// Whoever sets this repaints it often.</summary>
+    public bool Sliding { get; set; }
+
     public override void Paint(Gfx g)
     {
         var p = Theme.P;
         g.Fill(Bounds, p.Border);
+        if (Sliding)
+        {
+            const int Period = 1400;
+            int piece = Bounds.W / 4;
+            double along = Environment.TickCount64 % Period / (double)Period;
+            int x = Bounds.X - piece + (int)((Bounds.W + piece) * along);
+            int left = Math.Max(x, Bounds.X), right = Math.Min(x + piece, Bounds.Right);
+            if (right > left)
+                g.Fill(new Rect(left, Bounds.Y, right - left, Bounds.H), p.Accent);
+            return;
+        }
         int width = (int)(Bounds.W * Math.Clamp(Fraction, 0, 1));
         g.Fill(new Rect(Bounds.X, Bounds.Y, width, Bounds.H), p.Accent);
     }
@@ -1317,6 +1386,100 @@ internal sealed class PopupList : AppWindow
     }
 }
 
+/// <summary>Some notes below a button, each wrapped to fit, and kept inside the window that opened it. It closes when anything else is clicked.</summary>
+internal sealed class NotePopup : AppWindow
+{
+    private const int Padding = 14;
+    private const int LineHeight = 20;
+    private const int Gap = 10;
+    private const int Widest = 520;
+    private readonly List<List<string>> _notes = [];
+    private bool _closing;
+
+    public NotePopup(AppWindow owner, Rect below, string[] notes)
+    {
+        CreatePopup(owner);
+        int room = Math.Min(S(Widest), owner.ClientWidth - S(40)) - S(Padding) * 2 - S(26);
+        int widest = 0;
+        foreach (string note in notes)
+        {
+            var lines = Wrap(note, room);
+            widest = Math.Max(widest, lines.Max(l => TextWidth(l, Fonts.Body)));
+            _notes.Add(lines);
+        }
+        int width = widest + S(Padding) * 2 + S(26);
+        int height = S(Padding) * 2 + _notes.Sum(n => n.Count) * S(LineHeight) + (_notes.Count - 1) * S(Gap);
+
+        // Right-aligned with the button, but never past either side of the window.
+        int x = Math.Clamp(below.Right - width, S(20), Math.Max(S(20), owner.ClientWidth - S(20) - width));
+        var corner = new POINT { X = x, Y = below.Bottom + S(4) };
+        Win32.ClientToScreen(owner.Handle, ref corner);
+        Win32.SetWindowPos(Handle, IntPtr.Zero, corner.X, corner.Y, width, height, Win32.SWP_NOZORDER | Win32.SWP_NOACTIVATE);
+        Win32.ShowWindow(Handle, Win32.SW_SHOW);
+        Win32.SetForegroundWindow(Handle);
+        Win32.SetFocus(Handle);
+    }
+
+    /// <summary>Word by word, and a word too long for a line on its own, like a long file name, gets a line of its own anyway.</summary>
+    private List<string> Wrap(string text, int width)
+    {
+        var lines = new List<string>();
+        string line = "";
+        foreach (string word in text.Split(' '))
+        {
+            string longer = line.Length == 0 ? word : line + " " + word;
+            if (line.Length > 0 && TextWidth(longer, Fonts.Body) > width)
+            {
+                lines.Add(line);
+                line = word;
+            }
+            else
+            {
+                line = longer;
+            }
+        }
+        lines.Add(line);
+        return lines;
+    }
+
+    protected override void Layout(int width, int height) { }
+
+    protected override void PaintWindow(Gfx g)
+    {
+        var p = Theme.P;
+        g.Fill(new Rect(0, 0, ClientWidth, ClientHeight), p.StrongBorder);
+        g.Fill(new Rect(1, 1, ClientWidth - 2, ClientHeight - 2), p.Surface);
+        int y = S(Padding);
+        foreach (var lines in _notes)
+        {
+            g.Icon(Glyph.Info, new Rect(S(Padding), y, S(16), S(LineHeight)), 13, p.Faint);
+            foreach (string line in lines)
+            {
+                g.Text(line, new Rect(S(Padding) + S(26), y, ClientWidth - S(Padding) * 2 - S(26), S(LineHeight)), Fonts.Body, p.Text);
+                y += S(LineHeight);
+            }
+            y += S(Gap);
+        }
+    }
+
+    protected override IntPtr OnMessage(uint message, IntPtr wParam, IntPtr lParam)
+    {
+        switch (message)
+        {
+            case Win32.WM_LBUTTONUP:
+            case Win32.WM_KEYDOWN:
+            case Win32.WM_ACTIVATE when Win32.Low(wParam) == 0:
+                if (!_closing)
+                {
+                    _closing = true;
+                    Win32.DestroyWindow(Handle);
+                }
+                return 0;
+        }
+        return base.OnMessage(message, wParam, lParam);
+    }
+}
+
 internal sealed class Dropdown(string[] choices, Action<string> changed) : Widget
 {
     public string Value { get; set; } = choices.Length > 0 ? choices[0] : "";
@@ -1431,5 +1594,42 @@ internal sealed class ScrollMath
         int height = Math.Max((int)((long)area.H * View / Math.Max(Content, 1)), area.W * 4);
         int y = area.Y + (int)((long)(area.H - height) * Offset / Math.Max(Max, 1));
         return new Rect(area.Right - area.W, y, area.W, height);
+    }
+}
+
+/// <summary>A picture made from a JPEG or PNG, kept at the size it's shown at.</summary>
+internal sealed class Picture : IDisposable
+{
+    public IntPtr Handle { get; private set; }
+
+    private Picture(IntPtr handle) => Handle = handle;
+
+    /// <summary>Null if it isn't a picture GDI+ can read.</summary>
+    public static unsafe Picture? Decode(byte[] data, int size)
+    {
+        IntPtr stream = Win32.SHCreateMemStream(data, (uint)data.Length);
+        if (stream == IntPtr.Zero)
+            return null;
+        try
+        {
+            if (Win32.GdipCreateBitmapFromStream(stream, out IntPtr full) != 0)
+                return null;
+            // The full picture reads from the stream for as long as it's kept, so only the smaller copy is.
+            int status = Win32.GdipGetImageThumbnail(full, (uint)size, (uint)size, out IntPtr small, IntPtr.Zero, IntPtr.Zero);
+            Win32.GdipDisposeImage(full);
+            return status == 0 ? new Picture(small) : null;
+        }
+        finally
+        {
+            var release = (delegate* unmanaged[Stdcall]<IntPtr, uint>)(*(*(void***)stream + 2));
+            release(stream);
+        }
+    }
+
+    public void Dispose()
+    {
+        if (Handle != IntPtr.Zero)
+            Win32.GdipDisposeImage(Handle);
+        Handle = IntPtr.Zero;
     }
 }

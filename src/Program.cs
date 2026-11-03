@@ -8,6 +8,7 @@ internal static class Program
 {
     private static int Main(string[] args)
     {
+        Updater.Tidy();
         bool isConsole = !Console.IsOutputRedirected;
         bool canAsk = isConsole && !Console.IsInputRedirected;
         bool colors = isConsole && Terminal.EnableVirtualTerminal();
@@ -50,6 +51,36 @@ internal static class Program
     {
         if (args.Length > 0 && args[0] == "verify")
             return Verifier.Run(args[1..]);
+        if (args.Length > 0 && args[0] == "send")
+        {
+            if (args.Length < 2)
+                throw new ToolException("Give it the game files or folders to send to the Switch.");
+            using var stop = new CancellationTokenSource();
+            Console.CancelKeyPress += (_, e) =>
+            {
+                e.Cancel = true;
+                stop.Cancel();
+            };
+            Ui.Info("Press Ctrl+C to stop.");
+            try
+            {
+                Sender.Run(args[1..], stop.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                Ui.Info("Stopped sending to the Switch.");
+            }
+            return 0;
+        }
+        if (args is ["update"])
+        {
+            var (updated, message) = Updater.Run();
+            if (updated)
+                Ui.Success(message);
+            else
+                Ui.Info(message);
+            return message.StartsWith("Couldn't", StringComparison.Ordinal) ? 1 : 0;
+        }
         if (args.Contains("-h") || args.Contains("--help") || (args.Length == 0 && ownsWindow))
         {
             Console.Write(HelpText.Plain(Console.IsOutputRedirected ? 100 : Terminal.Width - 1));

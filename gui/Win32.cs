@@ -206,10 +206,12 @@ internal static unsafe class Win32
     public const int TRANSPARENT = 1;
     public const int LOGPIXELSX = 88;
     public const uint MB_OK = 0;
+    public const uint MB_YESNOCANCEL = 3;
     public const uint MB_YESNO = 4;
     public const uint MB_ICONERROR = 0x10;
     public const uint MB_ICONWARNING = 0x30;
     public const uint MB_ICONINFORMATION = 0x40;
+    public const int IDCANCEL = 2;
     public const int IDYES = 6;
 
     public const int VK_BACK = 0x08;
@@ -487,6 +489,24 @@ internal static unsafe class Win32
 
     [DllImport("gdiplus.dll")]
     public static extern int GdipFlush(IntPtr graphics, int intention);
+
+    [DllImport("gdiplus.dll")]
+    public static extern int GdipCreateBitmapFromStream(IntPtr stream, out IntPtr bitmap);
+
+    [DllImport("gdiplus.dll")]
+    public static extern int GdipGetImageThumbnail(IntPtr image, uint width, uint height, out IntPtr thumbnail, IntPtr callback, IntPtr data);
+
+    [DllImport("gdiplus.dll")]
+    public static extern int GdipDisposeImage(IntPtr image);
+
+    [DllImport("gdiplus.dll")]
+    public static extern int GdipDrawImageRectI(IntPtr graphics, IntPtr image, int x, int y, int width, int height);
+
+    [DllImport("gdiplus.dll")]
+    public static extern int GdipSetInterpolationMode(IntPtr graphics, int mode);
+
+    [DllImport("shlwapi.dll")]
+    public static extern IntPtr SHCreateMemStream(byte[] data, uint size);
 
     [DllImport("dwmapi.dll")]
     public static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);

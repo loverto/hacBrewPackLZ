@@ -27,6 +27,7 @@ internal sealed class Tui
         Path,
         ConfirmStop,
         ConfirmQuit,
+        NoUpdate,
         EditOption,
     }
 
@@ -43,6 +44,9 @@ internal sealed class Tui
     private int _height;
     private string[] _shown = [];
     private volatile bool _dirty = true;
+    private const int SpinnerStep = 120;
+    private bool _spinning;
+    private long _spinnerFrame;
     private bool _quit;
 
     private Tui()
@@ -74,6 +78,9 @@ internal sealed class Tui
             {
                 ReadKeys();
                 var size = (Terminal.Width, Terminal.Height);
+                // The spinner turns on its own, so it can be seen that reading hasn't stuck.
+                if (_spinning && Environment.TickCount64 / SpinnerStep != _spinnerFrame)
+                    _dirty = true;
                 if (size != (_width, _height) || _dirty)
                     Draw(size.Width, size.Height);
                 Thread.Sleep(30);
@@ -96,6 +103,8 @@ internal sealed class Tui
     private void Draw(int width, int height)
     {
         _dirty = false;
+        _spinning = false;
+        _spinnerFrame = Environment.TickCount64 / SpinnerStep;
         var snapshot = _session.Snapshot();
         if (_view == View.Job && !IsLongJob(snapshot.Activity) && snapshot.Summary is null && !snapshot.IsBusy)
             _view = View.Titles;
@@ -145,7 +154,7 @@ internal sealed class Tui
     }
 
     private static bool IsLongJob(SessionActivity activity) =>
-        activity is SessionActivity.Compressing or SessionActivity.Extracting or SessionActivity.Building or SessionActivity.Verifying;
+        activity is SessionActivity.Compressing or SessionActivity.Extracting or SessionActivity.Verifying;
 
     // ---------------------------------------------------------------------------------------------------------------
     // Shared parts of the screen
@@ -211,14 +220,24 @@ internal sealed class Tui
                 ? Hints(width, ("Enter", "Add"), ("Esc", "Cancel"))
                 : _prompt == Prompt.ConfirmQuit
                     ? Hints(width, ("Y", "Quit"), ("N", "Stay"))
+                    : _prompt == Prompt.NoUpdate
+                        ? Hints(width, ("U", "Untick them"), ("R", "Repack them too"), ("Esc", "Cancel"))
                     : s.Rows.Length > 0
-                        ? Hints(width, ("C", CompressLabel()), ("A", "Analyze"), ("E", "Extract"), ("D", "Remove"), ("P", "Add path"), ("O", "Options"), ("H", "Help"), ("Q", "Quit"))
-                        : Hints(width, ("P", "Add path"), ("O", "Options"), ("H", "Help"), ("Q", "Quit")));
+                        ? Hints(width, ("C", CompressLabel()), ("A", "Analyze"), ("E", "Extract"), ("Space", "Tick"), ("T", "All"), ("D", "Remove"), ("S", "Send to Switch"), ("P", "Add path"), ("O", "Options"), ("U", "Update"), ("H", "Help"), ("Q", "Quit"))
+                        : Hints(width, ("P", "Add path"), ("O", "Options"), ("U", "Update"), ("H", "Help"), ("Q", "Quit")));
         rows.Add("");
         return rows;
     }
 
-    private string CompressLabel() => _session.Settings.Get("--nocompress") == "1" ? "Rebuild" : "Compress";
+    private string CompressLabel() => _session.Settings.Get("--nocompress") == "1" ? "Repack" : "Compress";
+
+    private void StartCompressing()
+    {
+        if (_session.Compress())
+            _view = View.Job;
+        else
+            _message = _session.Snapshot().Rows.Any(r => r.Selected) ? "Those are all compressed already." : "Nothing is ticked. Press Space to tick a title.";
+    }
 
     private static void DrawEmpty(List<string> rows, SessionSnapshot s, int width, int bottom)
     {
@@ -258,10 +277,12 @@ internal sealed class Tui
         int afterStart = savedStart - AfterColumn;
         int nowStart = afterStart - (showNow ? NowColumn : 0);
 
-        string Row(string pointer, string name, string nameStyle, string detail, string now, string after, string afterStyle, string saved, string savedStyle)
+        string Row(string pointer, string tick, string name, string nameStyle, string detail, string now, string after, string afterStyle, string saved, string savedStyle)
         {
             var line = new Line(width).Add(pointer, Sgr.Accent).To(Margin);
-            line.Add(Terminal.Fit(name, nowStart - Margin - 1), nameStyle);
+            if (tick.Length > 0)
+                line.Add(tick, Sgr.Accent).Add(" ");
+            line.Add(Terminal.Fit(name, nowStart - line.Used - 1), nameStyle);
             if (detail.Length > 0 && line.Used + 3 < nowStart)
                 line.Add("  ").Add(Terminal.Fit(detail, nowStart - line.Used - 1), Sgr.Dim);
             if (showNow)
@@ -273,7 +294,7 @@ internal sealed class Tui
         }
 
         _selected = Math.Clamp(_selected, 0, Math.Max(s.Rows.Length - 1, 0));
-        rows.Add(Row("", "Title", Sgr.Dim, "", "Now", "After", Sgr.Dim, "Saved", Sgr.Dim));
+        rows.Add(Row("", "", "Title", Sgr.Dim, "", "Now", "After", Sgr.Dim, "Saved", Sgr.Dim));
 
         // Room for the rows, then the total, then whatever needs saying about files that can't be used.
         int reserve = (s.Rows.Length > 1 ? 2 : 0) + Math.Min(s.Issues.Length * 2, 6) + (s.Issues.Length > 0 ? 1 : 0);
@@ -284,17 +305,39 @@ internal sealed class Tui
             var row = s.Rows[i];
             bool chosen = i == _selected && !s.IsBusy;
             var (after, afterStyle, saved, savedStyle) = RowResult(row);
-            rows.Add(Row(chosen ? Terminal.Pointer.ToString() : "", row.Name, chosen ? Sgr.Strong : "", row.DetailWithEstimate, ProgressReporter.Format(row.InputBytes), after, afterStyle, saved, savedStyle));
+            string nameStyle = chosen ? Sgr.Strong : row.Selected ? "" : Sgr.Dim;
+            rows.Add(Row(chosen ? Terminal.Pointer.ToString() : "", row.Selected ? "[x]" : "[ ]", row.Name, nameStyle, row.DetailWithEstimate, ProgressReporter.Format(row.InputBytes), after, row.Selected ? afterStyle : Sgr.Dim, saved, row.Selected ? savedStyle : Sgr.Dim));
         }
 
         if (s.Rows.Length > 1 && rows.Count < bottom - 1 && s.Rows.Any(r => r.AfterBytes is not null))
         {
-            var known = s.Rows.Where(r => r.AfterBytes is not null).ToList();
+            var known = s.Rows.Where(r => r.Selected && r.AfterBytes is not null).ToList();
             long before = known.Sum(r => r.InputBytes);
             long after = known.Sum(r => r.AfterBytes!.Value);
             rows.Add(RuleRow(width));
-            rows.Add(Row("", known.Count == s.Rows.Length ? "All titles" : $"{known.Count} of {s.Rows.Length} titles", "", "",
+            rows.Add(Row("", "", known.Count == s.Rows.Length ? "All titles" : $"{known.Count} of {s.Rows.Length} titles", "", "",
                 ProgressReporter.Format(before), ProgressReporter.Format(after), "", Percent(before, after), Sgr.Good));
+        }
+
+        // What there is to know about the title the pointer's on, as the GUI has behind each row's info button, and how many are hidden.
+        var notes = new List<string>();
+        if (s.Rows.Length > 0 && !s.IsBusy)
+            notes.AddRange(s.Rows[_selected].Notes);
+        if (s.HiddenCompressed > 0)
+            notes.Add($"{s.HiddenCompressed} already compressed {(s.HiddenCompressed == 1 ? "game is" : "games are")} hidden. Options can show them");
+        if (s.HiddenSmall > 0)
+            notes.Add($"{s.HiddenSmall} {(s.HiddenSmall == 1 ? "game" : "games")} under 1 MB hidden");
+        if (notes.Count > 0 && rows.Count < bottom - 1)
+        {
+            rows.Add("");
+            foreach (string note in notes)
+            {
+                foreach (string text in Terminal.Wrap(note, width - Margin * 2 - 2, 2))
+                {
+                    if (rows.Count < bottom)
+                        rows.Add(new Line(width).To(Margin).Add(text, Sgr.Dim).ToString());
+                }
+            }
         }
 
         if (s.Issues.Length > 0 && rows.Count < bottom - 1)
@@ -345,18 +388,30 @@ internal sealed class Tui
             return line.Add("> ", Sgr.Accent).Add(_input).ToString();
         if (_prompt == Prompt.ConfirmQuit)
             return line.Add("Quit?", Sgr.Strong).ToString();
+        if (_prompt == Prompt.NoUpdate)
+        {
+            int count = _session.TickedWithoutUpdate().Length;
+            return line.Add(count == 1 ? "This one has no update, so repacking it gains nothing." : $"{count} of these have no update, so repacking them gains nothing.", Sgr.Strong).ToString();
+        }
         if (_message is not null)
             return line.Add(_message, Sgr.Warn).ToString();
         switch (s.Activity)
         {
             case SessionActivity.Reading:
-                return line.Add("Reading files" + Terminal.Ellipsis, Sgr.Dim).ToString();
+                _spinning = true;
+                line.Add("|/-\\"[(int)(_spinnerFrame % 4)] + " ", Sgr.Accent);
+                return line.Add(s.ReadingText + Terminal.Ellipsis, Sgr.Dim).ToString();
             case SessionActivity.Analyzing:
                 string title = s.CurrentCount > 0 ? $"Analyzing {s.CurrentIndex} of {s.CurrentCount}: {s.CurrentTitle}" : "Analyzing";
                 line.Add(title + Terminal.Ellipsis, Sgr.Accent);
                 if (s.Progress is { Total: > 0 } p)
                     line.Add($"  {p.Done * 100.0 / p.Total:0}%  {Terminal.TimeLeft(p)}", Sgr.Dim);
                 return line.ToString();
+        }
+        if (s.Rows.Any(r => r.BelowMinimum is not null && !r.Selected))
+        {
+            int below = s.Rows.Count(r => r.BelowMinimum is not null && !r.Selected);
+            return line.Add($"{below} left out for saving too little. Press Space to tick any you want anyway.", Sgr.Dim).ToString();
         }
         var estimated = s.Rows.Where(r => r.Estimate is not null && r.State != RowState.Done).ToList();
         if (estimated.Count > 0)
@@ -366,6 +421,8 @@ internal sealed class Tui
                 ? $"~ estimated from a sample, give or take {ProgressReporter.Format(margin)}. Nothing has been written."
                 : "Worked out from the headers. Nothing has been written.", Sgr.Dim).ToString();
         }
+        if (s.UpdateNote is not null)
+            return line.Add(s.UpdateNote, Sgr.Dim).ToString();
         if (s.Summary is not null)
             return line.Add(s.Summary, Sgr.Dim).ToString();
         if (s.Rows.Length > 0)
@@ -434,12 +491,12 @@ internal sealed class Tui
             rows.Add(new Line(width).To(Margin).Add(row, style).ToString());
     }
 
-    private static string ActivityName(SessionActivity activity) => activity switch
+    private string ActivityName(SessionActivity activity) => activity switch
     {
-        SessionActivity.Compressing => "Compressing",
+        SessionActivity.Compressing => _session.Settings.Get("--nocompress") == "1" ? "Repacking" : "Compressing",
         SessionActivity.Extracting => "Extracting",
-        SessionActivity.Building => "Building",
         SessionActivity.Verifying => "Verifying",
+        SessionActivity.Sending => "Sending to the Switch",
         SessionActivity.Analyzing => "Analyzing",
         SessionActivity.Reading => "Reading",
         _ => "",
@@ -498,7 +555,7 @@ internal sealed class Tui
         string value = _session.Settings.Get(option.Flag);
         return option.Kind switch
         {
-            OptionKind.Toggle => (value == "1") != option.Inverted ? "On" : "Off",
+            OptionKind.Toggle => option.ToggleOn(value) != option.Inverted ? "On" : "Off",
             OptionKind.Slider or OptionKind.Choice => value.Length > 0 ? value : option.Default,
             _ => value.Length > 0 ? value : option.Placeholder,
         };
@@ -549,7 +606,7 @@ internal sealed class Tui
     }
 
     private void ToggleOption(OptionSpec option) =>
-        ChangeOption(option, _session.Settings.Get(option.Flag) == "1" ? "" : "1");
+        ChangeOption(option, option.ToggleValue(!option.ToggleOn(_session.Settings.Get(option.Flag))));
 
     // ---------------------------------------------------------------------------------------------------------------
     // Help
@@ -652,6 +709,14 @@ internal sealed class Tui
                 if (key.Key is ConsoleKey.Y or ConsoleKey.N or ConsoleKey.Escape)
                     _prompt = Prompt.None;
                 return;
+            case Prompt.NoUpdate:
+                if (key.Key == ConsoleKey.U)
+                    _session.UntickWithoutUpdate();
+                if (key.Key is ConsoleKey.U or ConsoleKey.R or ConsoleKey.Escape)
+                    _prompt = Prompt.None;
+                if (key.Key is ConsoleKey.U or ConsoleKey.R)
+                    StartCompressing();
+                return;
         }
 
         switch (_view)
@@ -751,20 +816,26 @@ internal sealed class Tui
                 _selected = Math.Max(snapshot.Rows.Length - 1, 0);
                 break;
             case ConsoleKey.C when snapshot.Rows.Length > 0:
-                if (_session.Compress())
-                    _view = View.Job;
+                if (_session.TickedWithoutUpdate().Length > 0)
+                    _prompt = Prompt.NoUpdate;
                 else
-                    _message = "Those are all compressed already.";
+                    StartCompressing();
                 break;
             case ConsoleKey.E when snapshot.Rows.Length > 0:
                 if (_session.Extract())
                     _view = View.Job;
                 else
-                    _message = "Those are all extracted already.";
+                    _message = snapshot.Rows.Any(r => r.Selected) ? "Those are all extracted already." : "Nothing is ticked. Press Space to tick a title.";
                 break;
             case ConsoleKey.A when snapshot.Rows.Length > 0:
                 if (!_session.Analyze())
-                    _message = "Those all have an answer already.";
+                    _message = snapshot.Rows.Any(r => r.Selected) ? "Those all have an answer already." : "Nothing is ticked. Press Space to tick a title.";
+                break;
+            case ConsoleKey.Spacebar when _selected < snapshot.Rows.Length:
+                _session.Toggle(snapshot.Rows[_selected]);
+                break;
+            case ConsoleKey.T when snapshot.Rows.Length > 0:
+                _session.SelectAll(!snapshot.Rows.All(r => r.Selected));
                 break;
             case ConsoleKey.D or ConsoleKey.Delete when _selected < snapshot.Rows.Length:
                 _session.Remove(snapshot.Rows[_selected]);
@@ -775,6 +846,12 @@ internal sealed class Tui
             case ConsoleKey.P:
                 _prompt = Prompt.Path;
                 _input = "";
+                break;
+            case ConsoleKey.U:
+                _session.CheckForUpdates();
+                break;
+            case ConsoleKey.S when snapshot.Rows.Length > 0:
+                _session.SendToSwitch();
                 break;
             case ConsoleKey.O:
                 _view = View.Options;

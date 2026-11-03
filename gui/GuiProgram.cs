@@ -22,6 +22,7 @@ internal static class GuiProgram
             using var session = new Session();
             Ui.Sink = session;
             var window = new MainWindow(session);
+            Updater.Tidy();
             window.Show();
             if (args.Length > 0)
                 session.AddInputs(args);
