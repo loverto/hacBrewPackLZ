@@ -22,7 +22,7 @@ DATA		:=
 INCLUDES	:=	third_party/libusbhsfs/include
 APP_TITLE	:=	hacBrewPackLZ
 APP_AUTHOR	:=	MaellyPooh
-APP_VERSION	:=	1.4.2
+APP_VERSION	:=	1.4.3
 ICON		:=	icon.jpg
 
 #---------------------------------------------------------------------------------
