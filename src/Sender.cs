@@ -296,6 +296,9 @@ internal static class Sender
     /// <summary>What a path from the console is on the PC, which has to be inside something that's been shared. Null if it isn't.</summary>
     private static string? Resolve(Dictionary<string, string> roots, string inside)
     {
+        // No file has a NUL in its name, and the path functions throw on one.
+        if (inside.Contains('\0'))
+            return null;
         var parts = inside.Split('/', StringSplitOptions.RemoveEmptyEntries);
         if (parts.Length == 0 || !roots.TryGetValue(parts[0], out var root))
             return null;

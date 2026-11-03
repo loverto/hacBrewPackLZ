@@ -489,7 +489,8 @@ bool App::fromPc(const std::string& path, IndexedFile& entry) {
             } else {
                 title.name = fields[8];
             }
-            if (iconAt + iconSize > answer.size())
+            // Against what's left, as a size like -1 would wrap the sum round.
+            if (iconSize > answer.size() - iconAt)
                 return false;
             if (iconSize > 0)
                 title.icon = listIconFrom(Bytes(answer.begin() + (std::ptrdiff_t)iconAt, answer.begin() + (std::ptrdiff_t)(iconAt + iconSize)));

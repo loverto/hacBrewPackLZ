@@ -44,6 +44,9 @@ internal sealed class SendAnswers(Func<string, string?> resolve, Func<Keyset> ke
         if (settings.Length < 4 || !int.TryParse(settings[0], out int level) || !int.TryParse(settings[1], out int blockSize)
             || !ulong.TryParse(settings[3], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out ulong application))
             return Failed;
+        // The same as the command line takes. A block size of 0 would never get to the end.
+        if (level is < Lz4Encoder.MinLevel or > Lz4Encoder.MaxLevel || blockSize is < 0x1000 or > RomFsCompressor.MaxPhysicalBlockSize || (blockSize & (blockSize - 1)) != 0)
+            return Failed;
         var options = new Options { Compress = settings[2] == "1", Level = level, BlockSize = blockSize };
         var paths = new List<string>();
         foreach (string inside in lines.Skip(1))

@@ -65,7 +65,10 @@ internal static class Updater
         if (at < 0)
             throw new ToolException("the list of releases wasn't what was expected");
         at += TagField.Length;
-        string tag = listing[at..listing.IndexOf('"', at)];
+        int end = listing.IndexOf('"', at);
+        if (end < 0)
+            throw new ToolException("the list of releases wasn't what was expected");
+        string tag = listing[at..end];
         string version = tag.TrimStart('v');
         if (!IsNewer(version, AppInfo.Version))
             return (false, $"This is the latest version ({AppInfo.Version}).");
