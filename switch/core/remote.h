@@ -36,6 +36,8 @@ std::vector<Peer> peers(bool cable = true);
 void preferCable(std::vector<Peer>& peers);
 /// Something has come or gone since this was last asked.
 bool peersChanged();
+/// The app is closing: whatever's been looking for PCs stops, before what it uses is taken down.
+void stopLooking();
 
 /// Whatever this thread is waiting on a PC for is called off as soon as this says so, with Cancelled, as a list that's coming up gives way
 /// to what's been asked for. Each platform's ways through look at it while they wait.

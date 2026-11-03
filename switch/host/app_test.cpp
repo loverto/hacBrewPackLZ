@@ -288,6 +288,7 @@ public:
             {"Fire Saga: Three Banners", "1.8.0", 14.9, 4, 0.22, true, "It's running at the moment. Open this app through a different game to compress this one"},
             {"Animal Gardens", "2.0.0", 11.1, 1, 0.0, true, ""},
             {"Rogue Cells", "3.3.0", 1.1, 3, 0.09, false, ""},
+            {"Neon Drift Racing", "2.4.1", 4.6, 0, -0.04, true, ""},
         };
         return list;
     }
@@ -317,7 +318,7 @@ public:
             InstalledGame game = console.describe(idOf(i));
             i64 now = game.totalBytes();
             i64 after = (i64)(now * (1 - list[i].ratio));
-            text += format("2|%016llx|%s|9|65536\t%lld %lld %lld %lld %lld\n", (unsigned long long)idOf(i), fingerprintOf(game).c_str(), (long long)now, (long long)after, (long long)(now / 100), (long long)now, (long long)after);
+            text += format("4|%016llx|%s|9|65536\t%lld %lld %lld %lld %lld 0\n", (unsigned long long)idOf(i), fingerprintOf(game).c_str(), (long long)now, (long long)after, (long long)(now / 100), (long long)now, (long long)after);
         }
         writeText(path, text);
     }
@@ -644,6 +645,12 @@ int runDemo(const std::string& keys, const std::string& folder, const std::strin
         for (int i = 0; i < 9; i++)
             person.press(ButtonDown);
         person.shot(theme + "_list_scrolled");
+        // The end of the list, where a game that would come out larger goes, and back.
+        for (int i = 0; i < 5; i++)
+            person.press(ButtonDown);
+        person.shot(theme + "_list_end");
+        for (int i = 0; i < 5; i++)
+            person.press(ButtonUp);
 
         person.press(ButtonA);
         goToTab(person, app, SettingsTab);

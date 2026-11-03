@@ -11,6 +11,7 @@
 #include <exception>
 
 #include "../app/app.h"
+#include "../core/remote.h"
 #include "nx_console.h"
 
 using namespace hbp;
@@ -96,14 +97,18 @@ public:
     }
 
     ~NxPlatform() override {
+        // Each step of closing is noted, as one that holds it up keeps the home menu away.
+        noteOpening("Closing the console's games");
         _console.reset();
-        // The network stays up until the app has gone, as listening for PCs goes on until then, and would crash on a network that's gone.
+        noteOpening("Closing the network");
         if (_sockets)
             curl_global_cleanup();
         if (_nifm)
             nifmExit();
+        noteOpening("Closing USB drives");
         if (_usb)
             usbHsFsExit();
+        noteOpening("Closing the rest");
         if (_pl)
             plExit();
         if (_pminfo)
@@ -399,6 +404,8 @@ void run(std::string program) {
     // Anything running stops at the next safe point, which needn't be held up now.
     sys::setInForeground(true);
     app.shutdown();
+    noteOpening("Stopping looking for PCs");
+    remote::stopLooking();
     noteFolder("In the folder, closing");
     closeScreen.open = false;
     framebufferClose(&framebuffer);
@@ -434,6 +441,7 @@ int main(int argc, char** argv) {
         showFatal(e.what());
     }
 
+    noteOpening("Leaving");
     appletUnlockExit();
     return 0;
 }

@@ -116,6 +116,10 @@ struct Heard {
 sys::Mutex g_heardMutex;
 std::map<std::string, Heard> g_heard;
 std::atomic<bool> g_changed{false};
+/// The app is closing, and the threads that listen for PCs and watch the cable stop, before the network and the USB port go.
+std::atomic<bool> g_stopping{false};
+sys::Thread* g_listener = nullptr;
+sys::Thread* g_cableWatcher = nullptr;
 
 /// What the PCs on the network announce, every second.
 void listenForPcs() {
@@ -135,10 +139,13 @@ void listenForPcs() {
         return;
     }
     char buffer[256];
-    while (true) {
+    while (!g_stopping) {
         sockaddr_in from = {};
         socklen_t fromSize = sizeof(from);
         ssize_t got = recvfrom(listening, buffer, sizeof(buffer) - 1, 0, (sockaddr*)&from, &fromSize);
+        // Waking from sleep can leave the network not there for a while, when this would otherwise go round as fast as it could.
+        if (got < 0 && errno != EAGAIN && errno != EWOULDBLOCK)
+            sys::sleepMs(500);
         double now = sys::now();
         if (got > 0) {
             buffer[got] = 0;
@@ -170,15 +177,16 @@ void listenForPcs() {
             }
         }
     }
+    close(listening);
 }
 
 void startListening() {
     static std::atomic<bool> started{false};
     if (started.exchange(true) || !startSockets())
         return;
-    // Never joined, as it listens for as long as the app is open.
-    auto* thread = new sys::Thread;
-    thread->start([] { listenForPcs(); }, -1, 1 << 16, true);
+    // It listens for as long as the app is open.
+    g_listener = new sys::Thread;
+    g_listener->start([] { listenForPcs(); }, -1, 1 << 16, true);
 }
 
 /// The console's USB port, set up the once as a device of its own with one way in and one way out, as libnx's usbComms would have it, so the
@@ -501,7 +509,7 @@ void watchCable() {
     constexpr double AskAgainSeconds = 10;
     bool asked = false;
     double askedAt = 0;
-    while (true) {
+    while (!g_stopping) {
         bool there = usbToPc();
         bool ask = false;
         {
@@ -521,7 +529,8 @@ void watchCable() {
             g_changed = g_changed || name != g_usbName;
             g_usbName = name;
         }
-        sys::sleepMs(500);
+        for (int i = 0; i < 5 && !g_stopping; i++)
+            sys::sleepMs(100);
     }
 }
 
@@ -529,9 +538,9 @@ void startWatchingCable() {
     static std::atomic<bool> started{false};
     if (started.exchange(true))
         return;
-    // Never joined, as it watches for as long as the app is open.
-    auto* thread = new sys::Thread;
-    thread->start([] { watchCable(); }, -1, 1 << 16, true);
+    // It watches for as long as the app is open.
+    g_cableWatcher = new sys::Thread;
+    g_cableWatcher->start([] { watchCable(); }, -1, 1 << 16, true);
 }
 
 }  // namespace
@@ -563,6 +572,14 @@ std::vector<Peer> peers(bool cable) {
         list.push_back(Peer{"USB", "PC: " + name + " (USB cable)", [] { return std::unique_ptr<Transport>(new UsbTransport()); }, name});
     preferCable(list);
     return list;
+}
+
+void stopLooking() {
+    g_stopping = true;
+    for (sys::Thread* thread : {g_listener, g_cableWatcher}) {
+        if (thread)
+            thread->join();
+    }
 }
 
 bool peersChanged() {

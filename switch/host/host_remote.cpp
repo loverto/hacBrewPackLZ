@@ -105,4 +105,6 @@ std::vector<Peer> peers(bool cable) {
 
 bool peersChanged() { return false; }
 
+void stopLooking() {}
+
 }  // namespace hbp::remote
