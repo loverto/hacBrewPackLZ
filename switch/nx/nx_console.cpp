@@ -206,6 +206,7 @@ public:
     }
 
     void setSize(i64 size) override {
+        flushWrites();
         check(ncmContentStorageSetPlaceHolderSize(_storage, &_placeholder, size), "Couldn't finish writing the new copy");
         _size = size;
     }
@@ -238,6 +239,7 @@ private:
         if (_exact)
             throw ToolError("Internal error: more was written than the placeholder was made for");
         i64 wanted = std::max(end, _size + GrowBy);
+        flushWrites();
         Result rc = ncmContentStorageSetPlaceHolderSize(_storage, &_placeholder, wanted);
         if (R_FAILED(rc) && wanted > end) {
             // Near the end of what's free, it can still fit if it doesn't ask for more than it needs.
@@ -249,6 +251,13 @@ private:
         _size = wanted;
     }
 
+    /// On the console's own storage, ncm keeps what's been written in its open file until told to flush it. Changing the size
+    /// or the name closes that file, and closing it with writes not yet flushed brings the whole console down (2002-6454).
+    void flushWrites() {
+        if (hosversionAtLeast(3, 0, 0))
+            ncmContentStorageFlushPlaceHolder(_storage);
+    }
+
     void registerAs(const NcmContentId& content) {
         // Registering it moves it into the folder that goes with its ID, and only making a placeholder for that ID makes sure the folder's there.
         NcmPlaceHolderId temporary;
@@ -256,8 +265,7 @@ private:
         check(ncmContentStorageCreatePlaceHolder(_storage, &content, &temporary, 0x10), "Couldn't finish writing the new copy");
         ncmContentStorageDeletePlaceHolder(_storage, &temporary);
 
-        if (hosversionAtLeast(3, 0, 0))
-            ncmContentStorageFlushPlaceHolder(_storage);
+        flushWrites();
         check(ncmContentStorageRegister(_storage, &content, &_placeholder), "Couldn't finish writing the new copy");
         _created = false;
     }
