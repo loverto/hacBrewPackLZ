@@ -205,7 +205,7 @@ internal sealed class FormWindow : AppWindow
 
     private void Browse(OptionSpec option, TextField field)
     {
-        string? chosen = null;
+        string? chosen;
         if (option.Kind == OptionKind.Folder)
         {
             chosen = FileDialogs.OpenFolders(Handle, $"Choose: {option.Label}", multiple: false).FirstOrDefault();

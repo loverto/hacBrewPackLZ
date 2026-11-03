@@ -5,12 +5,6 @@
 
 namespace hbp {
 
-Color Color::mix(Color from, Color to, double t) {
-    t = std::max(0.0, std::min(1.0, t));
-    auto step = [t](u8 a, u8 b) { return (u8)(a + (b - a) * t + 0.5); };
-    return Color{step(from.r, to.r), step(from.g, to.g), step(from.b, to.b), step(from.a, to.a)};
-}
-
 Image Image::scaledTo(int width, int height) const {
     Image out;
     out.w = width;
@@ -231,7 +225,6 @@ struct Font::Face {
     const u8* fdSelect = nullptr;
     int unitsPerEm = 1000;
     int numHMetrics = 0;
-    int ascent = 0, descent = 0, lineGap = 0;
     bool longLoca = false;
 
     bool load() {
@@ -279,9 +272,6 @@ struct Font::Face {
             return false;
         unitsPerEm = std::max<int>(be16(head + 18), 1);
         longLoca = be16(head + 50) != 0;
-        ascent = bes16(hhea + 4);
-        descent = bes16(hhea + 6);
-        lineGap = bes16(hhea + 8);
         numHMetrics = be16(hhea + 34);
         return true;
     }
@@ -820,19 +810,6 @@ void Font::addFace(const u8* data, size_t size) {
 }
 
 bool Font::hasFaces() const { return !_faces.empty(); }
-
-float Font::ascent(float size) const {
-    if (_faces.empty())
-        return size;
-    return _faces[0]->ascent * size / _faces[0]->unitsPerEm;
-}
-
-float Font::lineHeight(float size) const {
-    if (_faces.empty())
-        return size * 1.2f;
-    const Face& f = *_faces[0];
-    return (f.ascent - f.descent + f.lineGap) * size / f.unitsPerEm;
-}
 
 const Font::Glyph& Font::glyph(u32 codepoint, float size, bool bold, int subpixel) {
     u64 key = (u64)codepoint | (u64)(u32)(size * 4) << 32 | (u64)(bold ? 1 : 0) << 52 | (u64)subpixel << 53;

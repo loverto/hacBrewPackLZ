@@ -100,7 +100,6 @@ private:
     bool _closed = false;
 };
 
-constexpr int MaxPhysicalBlockSize = 0x10000;
 /// Average padding in front of a compressed block, from the 0x10 alignment.
 constexpr int AveragePadding = 8;
 /// A block has to save more than it costs: splitting a raw run adds table entries and padding, and every read has to decode it.

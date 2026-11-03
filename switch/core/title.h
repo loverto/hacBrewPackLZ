@@ -377,7 +377,6 @@ struct SizeEstimate {
 
     i64 savedBytes() const { return inputBytes - outputBytes; }
     double savedFraction() const { return inputBytes > 0 ? (double)savedBytes() / (double)inputBytes : 0; }
-    double romFsFraction() const { return romFsBytes > 0 ? (double)romFsStoredBytes / (double)romFsBytes : 1; }
 };
 
 /// Predicts a conversion without doing it. Everything but the compressed data is worked out exactly from the headers; for the

@@ -297,8 +297,6 @@ internal sealed unsafe class ZstdDecoder
         return 8L + BinaryPrimitives.ReadUInt32LittleEndian(source[4..]);
     }
 
-    public static bool IsSkippable(uint magic) => (magic & SkippableMask) == SkippableMagic;
-
     /// <summary>Forgets everything that carries over between blocks, as every new frame has to.</summary>
     public void BeginFrame()
     {

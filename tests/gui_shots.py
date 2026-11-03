@@ -233,18 +233,6 @@ def walk_empty(tool, keys):
     popup = find(POPUP_CLASS, '', 3)
     if popup:
         click(popup, 60, 20)
-    build = find(WINDOW_CLASS, 'Build from folders', 3)
-    report('build from folders opens', bool(build))
-    if build:
-        shot(build, 'build')
-        click(build, 90, 58 + 38 + 17)
-        shot(build, 'build_title')
-        close(build)
-
-    click(window, *layout.more())
-    popup = find(POPUP_CLASS, '', 3)
-    if popup:
-        click(popup, 60, 52)
     verify = find(WINDOW_CLASS, 'Check an NSP', 3)
     report('check an NSP opens', bool(verify))
     if verify:

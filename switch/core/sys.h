@@ -21,10 +21,6 @@ public:
     ~File();
     File(const File&) = delete;
     File& operator=(const File&) = delete;
-    File(File&& other) noexcept;
-    File& operator=(File&& other) noexcept;
-
-    bool isOpen() const;
     i64 size();
     void setSize(i64 size);
     /// It's going to come to about this size. Where that helps, the room gets set aside now, in one piece, and setSize puts it right at the

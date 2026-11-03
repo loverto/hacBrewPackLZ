@@ -152,8 +152,6 @@ internal static unsafe class Win32
     public const uint WM_NCDESTROY = 0x0082;
     public const uint WM_KEYDOWN = 0x0100;
     public const uint WM_CHAR = 0x0102;
-    public const uint WM_SYSKEYDOWN = 0x0104;
-    public const uint WM_TIMER = 0x0113;
     public const uint WM_CTLCOLOREDIT = 0x0133;
     public const uint WM_CTLCOLORSTATIC = 0x0138;
     public const uint WM_MOUSEMOVE = 0x0200;
@@ -176,7 +174,6 @@ internal static unsafe class Win32
     public const uint WS_OVERLAPPEDWINDOW = 0x00CF0000;
     public const uint WS_POPUP = 0x80000000;
     public const uint WS_CHILD = 0x40000000;
-    public const uint WS_VISIBLE = 0x10000000;
     public const uint WS_CLIPCHILDREN = 0x02000000;
     public const uint WS_VSCROLL = 0x00200000;
     public const uint WS_EX_TOOLWINDOW = 0x00000080;
@@ -189,14 +186,11 @@ internal static unsafe class Win32
     public const uint CS_DBLCLKS = 0x0008;
     public const uint CS_DROPSHADOW = 0x00020000;
 
-    public const uint SWP_NOSIZE = 0x0001;
-    public const uint SWP_NOMOVE = 0x0002;
     public const uint SWP_NOZORDER = 0x0004;
     public const uint SWP_NOACTIVATE = 0x0010;
     public const uint SWP_SHOWWINDOW = 0x0040;
     public const uint SWP_HIDEWINDOW = 0x0080;
 
-    public const int SW_HIDE = 0;
     public const int SW_SHOW = 5;
     public const int SW_SHOWNORMAL = 1;
 
@@ -204,7 +198,6 @@ internal static unsafe class Win32
     public const uint TME_LEAVE = 2;
     public const uint SRCCOPY = 0x00CC0020;
     public const int TRANSPARENT = 1;
-    public const int LOGPIXELSX = 88;
     public const uint MB_OK = 0;
     public const uint MB_YESNOCANCEL = 3;
     public const uint MB_YESNO = 4;
@@ -214,15 +207,11 @@ internal static unsafe class Win32
     public const int IDCANCEL = 2;
     public const int IDYES = 6;
 
-    public const int VK_BACK = 0x08;
     public const int VK_TAB = 0x09;
     public const int VK_RETURN = 0x0D;
     public const int VK_SHIFT = 0x10;
-    public const int VK_CONTROL = 0x11;
     public const int VK_ESCAPE = 0x1B;
     public const int VK_SPACE = 0x20;
-    public const int VK_PRIOR = 0x21;
-    public const int VK_NEXT = 0x22;
     public const int VK_END = 0x23;
     public const int VK_HOME = 0x24;
     public const int VK_LEFT = 0x25;
@@ -233,8 +222,6 @@ internal static unsafe class Win32
 
     public const int CW_USEDEFAULT = unchecked((int)0x80000000);
     public const int IDC_ARROW = 32512;
-    public const int IDC_HAND = 32649;
-    public const int IDC_IBEAM = 32513;
     public const int AppIconResource = 32512;
     public const uint IMAGE_ICON = 1;
     public const int SM_CXICON = 11;
@@ -314,9 +301,6 @@ internal static unsafe class Win32
     public static extern bool EndPaint(IntPtr window, ref PAINTSTRUCT paint);
 
     [DllImport("user32.dll")]
-    public static extern bool GetClientRect(IntPtr window, out RECT rect);
-
-    [DllImport("user32.dll")]
     public static extern bool GetWindowRect(IntPtr window, out RECT rect);
 
     [DllImport("user32.dll")]
@@ -342,9 +326,6 @@ internal static unsafe class Win32
 
     [DllImport("user32.dll")]
     public static extern IntPtr SetFocus(IntPtr window);
-
-    [DllImport("user32.dll")]
-    public static extern IntPtr GetFocus();
 
     [DllImport("user32.dll")]
     public static extern short GetKeyState(int key);
@@ -528,9 +509,6 @@ internal static unsafe class Win32
 
     [DllImport("ole32.dll")]
     public static extern int RegisterDragDrop(IntPtr window, IntPtr target);
-
-    [DllImport("ole32.dll")]
-    public static extern int RevokeDragDrop(IntPtr window);
 
     [DllImport("ole32.dll")]
     public static extern void ReleaseStgMedium(ref STGMEDIUM medium);

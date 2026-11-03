@@ -698,11 +698,6 @@ std::unique_ptr<FirmwareView> readGameDataOf(const SourcePtr& raw, const std::st
 
 std::unique_ptr<FirmwareView> readLogoOf(const SourcePtr& raw, const std::string& name, const Keyset& keyset) { return std::make_unique<OwnLogo>(raw, name, keyset); }
 
-i64 Replacer::spaceNeeded(i64 estimatedOutput) {
-    // The new copy is written beside the old, with a little for good measure.
-    return estimatedOutput + (64LL << 20);
-}
-
 void Replacer::checkConsole(Storage storage, const ConvertOptions& options, const Keyset& keyset) {
     constexpr const char* Label = "Checking this console can read compressed games";
     constexpr int Attempts = 2;

@@ -410,7 +410,7 @@ internal sealed class MainWindow : AppWindow
         if (send.Connected.Length == 0)
         {
             _progress.Fraction = 0;
-            string how = $"On the Switch, open hacBrewPackLZ, press − on Installed games and choose {send.Machine}.";
+            string how = $"On the Switch, open hacBrewPackLZ: these games come up on Game files, as being on {send.Machine}.";
             string cable = send.UsbProblem is { } problem ? $"  By cable: {problem}" : "  The Switch can be on the same network, or on a USB cable.";
             return ($"{sharing}. Waiting for the Switch", p.Text, Fonts.Strong, how + cable);
         }

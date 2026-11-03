@@ -1,5 +1,6 @@
-// The Switch version: lists of what's on the console, on its SD card and on any USB drive, how much each would gain, and doing something
-// about it. It knows nothing of the console itself: everything it needs comes through Platform and ConsoleApi, so all of it runs on a PC too.
+// The Switch version: lists of what's on the console, and of game files wherever they're looked for, how much each would gain, and doing
+// something about it. It knows nothing of the console itself: everything it needs comes through Platform and ConsoleApi, so all of it runs
+// on a PC too.
 #pragma once
 
 #include <map>
@@ -151,14 +152,13 @@ private:
     enum class RowState { Ready, Working, Done, Failed };
     enum class JobKind { None, Starting, Scanning, Compressing, Extracting, Checking, Removing };
     enum class TickAction { All, None, WorthIt };
+    enum { MenuMain, MenuThisGame, MenuTicked, MenuList, MenuSources };
 
     static constexpr int TabInstalled = 0;
     /// Game files and the folders of extracted games, wherever they're looked for: they're all games that aren't installed.
     static constexpr int TabFiles = 1;
     static constexpr int TabSettings = 2;
     static constexpr int TabCount = 3;
-    /// Not a list anyone sees, but what's been picked out to install.
-    static constexpr int TabPicked = 3;
 
     struct Row {
         std::string key;
@@ -236,8 +236,10 @@ private:
         std::string nspFolder;
         std::string extractFolder;
         std::string filesFolder;
-        std::string gameFolder;
     };
+    /// The settings that are on or off, and the folders, with the names they're saved under.
+    static const std::pair<const char*, bool Settings::*> SavedFlags[];
+    static const std::pair<const char*, std::string Settings::*> SavedFolders[];
 
     struct OptionItem {
         std::string section;
@@ -276,6 +278,7 @@ private:
         /// B goes back from a page to the first one.
         int page = 0;
     };
+    struct MenuFacts;
 
     struct ResultLine {
         std::string name;
@@ -287,11 +290,13 @@ private:
         Color tile;
     };
 
+    /// Somewhere on the screen that does something when it's touched.
     struct Hit {
         Rect area;
         std::function<void()> action;
     };
 
+    /// A button and what it does, along the bottom of the screen.
     struct Hint {
         const char* button;
         std::string label;
@@ -299,31 +304,13 @@ private:
         bool enabled = true;
     };
 
+    /// Choosing a folder.
     struct Browser {
-        enum class Kind { Plain, Game, InGame };
         struct Entry {
             std::string name;
             std::string path;
             std::string note;
-            /// It's something that can be picked out, rather than a folder to go into.
-            bool pickable = false;
-            i64 size = -1;
-            /// A game with the files it's in under it, which ticks them all, or one of those files.
-            Kind kind = Kind::Plain;
-            std::vector<std::string> members;
-            std::shared_ptr<Image> icon;
-            Color tile;
-            /// A file that's still being looked into.
-            bool looking = false;
         };
-        struct File {
-            std::string name;
-            std::string path;
-            i64 size = 0;
-        };
-        /// What's in the folder: the folders come first, as they are, and the game files are grouped by game once it's known what's in them.
-        std::vector<Entry> folders;
-        std::vector<File> files;
         std::string title;
         std::string path;
         std::vector<Entry> entries;
@@ -334,9 +321,6 @@ private:
         double scrollShown = 0;
         std::string useDefaultLabel;
         std::function<void(const std::string&)> choose;
-        /// Game files get listed too, and can be ticked to install them, rather than choosing a folder.
-        bool picking = false;
-        std::set<std::string> picked;
     };
 
     /// What's known about a title in a game file, or an extracted game, without having to open it to find that out again.
@@ -361,7 +345,14 @@ private:
         std::vector<IndexedTitle> titles;
     };
 
-    /// What's under a list's folders, so that it can pick up where it left off after making way for another list.
+    /// One of the copies of a title there may be among the game files.
+    struct IndexedCopy {
+        const std::string* path = nullptr;
+        const IndexedFile* file = nullptr;
+        const IndexedTitle* title = nullptr;
+    };
+
+    /// What's under the folders the list of game files looks in, so that it can pick up where it left off after making way for the other list.
     struct FoundGames {
         bool walked = false;
         std::vector<std::pair<std::string, i64>> files;
@@ -391,189 +382,206 @@ private:
     struct LoadedGame;
     class Sink;
 
-    // Settings and what's remembered between runs (app.cpp)
-    void rotateLogs();
+    // Starting up, the log, the threads and updating (app.cpp)
+    void logLine(const std::string& text);
+    void removeOldLogs();
     void openLog();
     void logFolder(const std::string& folder);
+    void noteUnexpected(const std::string& what);
+    void loadKeys();
+    void lookForKeysAgain();
+    void startingUp();
+    void runInBackground(JobKind kind, std::function<void()> work);
+    void quietenWorker();
+    void stopAnalyst();
+    void checkScanStop();
+    void startAnalyzing();
+    void startWhatsDue();
+    void startUpdateCheck(bool byHand);
+    void checkForUpdate(bool byHand);
+
+    // What's kept between runs (app_saved.cpp)
     std::string readSaved(const char* name);
     void saveTwice(const char* name, const char* what, const std::string& text);
+    void noteSaveProblem(const std::string& what, const std::string& why);
     void loadSettings();
     void saveSettings();
     ConvertOptions convertOptions() const;
+    std::string nspFolder() const;
+    std::string extractFolder() const;
+    std::string cacheKey(const Row& row) const;
     void loadCache();
     void saveCacheLocked();
     void saveCacheSoonLocked();
-    void noteSaveProblem(const std::string& what, const std::string& why);
-    std::string cacheKey(const Row& row) const;
     void rememberEstimateLocked(const Row& row);
+    void rememberFailureLocked(const Row& row, const std::string& failure);
     bool recallEstimateLocked(Row& row);
     void loadHidden();
     void saveHiddenLocked();
-    void loadKeys();
-    void logLine(const std::string& text);
-    void noteUnexpected(const std::string& what);
     void loadList();
     void saveList();
     void loadFileIndex();
     void saveFileIndex();
-    std::string nspFolder() const;
-    std::string extractFolder() const;
-    std::string gameFolder() const;
-    std::vector<std::string> fileRoots();
-    std::vector<std::string> rootsOf(int tab);
-    void forgetFileScan();
-    void forgetFolderScan();
-    void quietenWorker();
 
-    // The list (app.cpp)
-    void judgeLocked(Row& row, const ConvertOptions& options);
-    void judgeAllLocked();
-    void sortRowsLocked();
-    Row* findLocked(const std::string& key);
-    /// Compressed by now, or found to be already. Nothing's left to do for it.
-    bool isCompressed(const Row& row) const;
-    bool leftOffListLocked(const Row& row) const;
-    bool installedCompressedLocked(const Row& row) const;
-    bool isDoneLocked(const Row& row) const;
-    bool compressedToInstallLocked(const Row& row) const;
-    bool hiddenAsDoneLocked(const Row& row) const;
-    /// Compressing a game file installs it, rather than saving an NSP.
-    bool installsGameFiles() const { return _console && _settings.installFiles; }
-    int compressedHiddenLocked(int tab) const;
-    std::vector<Row*> visibleRowsLocked();
-    std::vector<Row*> visibleRowsLocked(int tab);
-    std::vector<std::string> keysToAnalyzeLocked();
-    std::vector<std::string> keysToAnalyzeLocked(int tab);
+    // The lists (app_lists.cpp)
+    std::vector<std::string> fileRoots();
+    std::vector<std::string> pcRoots();
+    std::string whereIs(const std::string& path);
+    void forgetFileScan();
+    void updateFreeSpace();
+    std::shared_ptr<Image> listIconFrom(const Bytes& jpeg);
+    void bringIn(Row row, std::map<std::string, Row>* previous);
     std::string fingerprintOf(const InstalledGame& game) const;
     Row rowFor(const InstalledGame& game);
     void applyContents(Row& row, const InstalledGame& game);
-    void setRowIcon(Row& row, const Bytes& jpeg);
-    std::shared_ptr<Image> listIconFrom(const Bytes& jpeg);
-    void updateFreeSpace();
-    void bringIn(Row row, std::map<std::string, Row>* previous);
-    /// `waiting` is called while a PC works out what's in its file, and can throw to give up. Left out, it's the list scan's stop.
-    IndexedFile readIndexEntry(const std::string& path, i64 size, bool extracted, const std::function<void()>& waiting = {});
-    bool fromPc(const std::string& path, IndexedFile& entry, const std::function<void()>& waiting);
-    bool estimateOnPc(const Row& row, SizeEstimate& estimate);
-    void groupBrowserFiles();
-    void toggleSource(bool& source);
-    std::string whereIs(const std::string& path);
-    void stopBrowserReader();
+    void scanInstalled();
     FoundGames lookForGames(const std::vector<std::string>& roots);
-    std::vector<std::string> indexedPathsLocked(const std::vector<std::string>& roots, int tab);
-    std::vector<Row> rowsFromIndexLocked(int tab, const std::vector<std::string>& paths);
-    void showIndexRowsLocked(int tab, const std::vector<std::string>& paths, bool ready);
+    IndexedFile readIndexEntry(const std::string& path, i64 size, bool extracted);
+    bool fromPc(const std::string& path, IndexedFile& entry);
+    void showWhatsStillThere(const std::vector<std::string>& roots);
+    void scanFiles();
+    void logWhatsDoneLocked();
+    std::vector<std::string> indexedPathsLocked(const std::vector<std::string>& roots);
+    void showIndexRowsLocked(const std::vector<std::string>& paths, bool ready);
+    std::vector<Row> rowsFromIndexLocked(const std::vector<std::string>& paths);
+    static IndexedCopy newestCopy(std::vector<IndexedCopy> copies, const char* kind, std::vector<std::string>& notes);
+    static bool chooseCopy(const std::vector<IndexedCopy>& all, const std::vector<IndexedCopy>& updatesFor, const char* kind, std::vector<std::string>& notes, IndexedCopy& main, IndexedCopy& update);
+    Row rowForExtracted(const std::string& path, const IndexedTitle& title, bool done);
+    Row rowForGame(const IndexedCopy& main, const IndexedCopy* update, const std::vector<IndexedCopy>& dlcs, std::vector<std::string> notes, bool compressed);
     OpenedJob openJob(const Row& row);
     OpenedJobs openJobs(const Row& row);
     void closeOpenJob();
     ExtractedGame openExtracted(const std::string& path);
+    void judgeLocked(Row& row, const ConvertOptions& options);
+    void judgeAllLocked();
+    void sortRowsLocked();
+    Row* findLocked(const std::string& key);
+    /// Compressed by now, or found to be already.
+    bool isCompressed(const Row& row) const;
+    bool installedCompressedLocked(const Row& row) const;
+    bool isDoneLocked(const Row& row) const;
+    bool compressedToInstallLocked(const Row& row) const;
+    bool hiddenAsDoneLocked(const Row& row) const;
+    bool leftOffListLocked(const Row& row) const;
+    int doneHiddenLocked(int tab) const;
+    std::vector<Row*> visibleRowsLocked(int tab);
+    std::vector<std::string> keysToAnalyzeLocked(int tab);
+    /// Compressing a game file installs it, rather than saving an NSP.
+    bool installsGameFiles() const { return _console && _settings.installFiles; }
 
-    // Work, one job at a time on a thread of its own (app.cpp)
-    void runInBackground(JobKind kind, std::function<void()> work);
-    void startAnalyzing();
-    void checkScanStop();
-    void stopAnalyst();
-    void startingUp();
-    void scanInstalled();
-    void scanTab(int tab);
+    // The work (app_work.cpp)
+    std::unique_ptr<LoadedGame> loadGame(u64 application);
+    SizeEstimate estimateJob(const TitleJob& job, const ConvertOptions& options);
+    bool estimateOnPc(const Row& row, SizeEstimate& estimate);
+    SizeEstimate estimateRow(const Row& row);
     void analyze(const std::vector<std::string>& keys);
+    void needRoom(Storage storage, i64 output);
+    void needRoomIn(const std::string& folder, i64 output);
+    bool goesOnConsole(const Row& row) const;
+    bool replacesInstalled() const { return _settings.replaceInstalled; }
+    Storage installTarget() const { return _settings.installToConsole ? Storage::Nand : Storage::Sd; }
+    RoomPlan planRoom();
+    std::vector<const char*> stepsFor(const Row& row) const;
+    void workPlannedFor(const Row& row, JobKind kind, i64 (&planned)[2]) const;
+    void prepareJob(const std::vector<std::string>& keys, JobKind kind);
+    std::shared_ptr<Image> iconForJob(const Row& row);
+    void loadBigIcon(const Row& row);
+    void startGame(const Row& row, const std::vector<const char*>& steps);
+    void endGameLocked();
+    void noteWorkLocked(const char* label, i64 done);
+    double overallLocked(double* secondsLeft);
+    void noteStepLocked(const char* label);
+    void finishJob(const std::string& title, const std::string& detail);
+    InstalledGame whatsInstalled(u64 application, u32 versionComing, bool wholeGame, u64 titleId);
+    Replacer replacer();
+    bool consoleReadsWhatsMade(const std::vector<std::string>& keys);
     void compress(const std::vector<std::string>& keys);
-    void compressOne(const Row& row, ResultLine& result, bool& leftOut, std::vector<std::string>& installed);
+    std::string compressSummary(double seconds);
+    void compressOne(const Row& row, ResultLine& result, bool& leftOut);
+    void compressInstalled(const Row& row, const SizeEstimate& estimate, const ConvertOptions& options, ResultLine& result);
+    void buildExtracted(const Row& row, const SizeEstimate& estimate, const ConvertOptions& options, ResultLine& result);
+    void compressFiles(const Row& row, const SizeEstimate& estimate, const ConvertOptions& options, ResultLine& result);
     void deleteInstalledFiles(const std::vector<std::string>& installed, std::string& detail);
+    static ResultLine resultFor(const Row& row);
+    void workThrough(const std::vector<std::string>& keys, const char* whenItFails, const std::function<void(const Row&, ResultLine&)>& work, const std::function<std::string(int, double)>& summary);
+    void forEachTitle(const Row& row, const std::function<void(const TitleJob&, const TitleSet&)>& work);
     void extract(const std::vector<std::string>& keys);
     void check(const std::vector<std::string>& keys);
     void remove(const std::vector<std::string>& keys);
-    void workThrough(const std::vector<std::string>& keys, const char* whenItFails, const std::function<void(const Row&, ResultLine&)>& work, const std::function<std::string(int, double)>& summary);
-    std::unique_ptr<LoadedGame> loadGame(u64 application);
-    SizeEstimate estimateJob(const TitleJob& job, const ConvertOptions& options);
-    SizeEstimate estimateRow(const Row& row);
-    void needRoom(Storage storage, i64 output);
-    void needRoomIn(const std::string& folder, i64 output);
-    void loadBigIcon(const Row& row);
-    std::shared_ptr<Image> iconForJob(const Row& row);
-    void startGame(const Row& row, const std::vector<const char*>& steps);
-    void prepareJob(const std::vector<std::string>& keys, JobKind kind);
-    void noteStepLocked(const char* label);
-    void workPlannedFor(const Row& row, JobKind kind, i64 (&planned)[2]) const;
-    void noteWorkLocked(const char* label, i64 done);
-    void endGameLocked();
-    double overallLocked(double* secondsLeft);
-    void finishJob(const std::string& title, const std::string& detail);
-    void startWhatsDue();
-    RoomPlan planRoom();
-    bool replacesInstalled() const { return _settings.replaceInstalled; }
-    Storage installTarget() const { return _settings.installToConsole ? Storage::Nand : Storage::Sd; }
-    bool goesOnConsole(const Row& row) const;
-    std::vector<const char*> stepsFor(const Row& row) const;
-    InstalledGame whatsInstalled(u64 application, u32 versionComing, bool wholeGame, u64 titleId);
+    void uninstall(const Row& row);
+    void deleteFolder(const std::string& path);
 
-    // Updating (app.cpp)
-    void startUpdateCheck(bool byHand);
-    void checkForUpdate(bool byHand);
-
-    // What people can do (app.cpp)
+    // What people can do (app_actions.cpp)
+    void showMessage(const std::string& title, const std::string& text);
+    void showToast(const std::string& text);
+    void showAbout();
+    void toggleRow(int index);
+    void tickAll(bool ticked);
+    void tickWorthIt();
+    bool tickActionChangesLocked(TickAction action);
+    TickAction nextTickActionLocked();
+    static const char* tickActionLabel(TickAction action);
+    void cycleTicks();
+    void onlyTheSelected(std::function<void()> action);
+    void restoreTicks();
+    std::vector<std::string> tickedGames();
+    void setTab(int tab);
+    std::string sortDescription();
+    void changeSort(int direction);
+    void hideFocused();
+    void showHidden();
+    void setHideDone(bool hide);
+    void lookElsewhere();
+    void chooseFilesFolder();
+    void toggleSource(bool& source);
+    void analyzeAgain();
+    void refreshList();
+    void stopAnalyzing();
+    bool stopAsked() const;
     void doWhenFree(std::function<void()> action);
     void pressCompress();
     void pressInstall();
     void pressQuit();
+    void beginJob(JobKind kind, const std::vector<std::string>& keys, std::function<void()> work);
+    void beginCompress(const std::vector<std::string>& keys);
+    void beginCheck();
+    void beginExtract();
     bool askAboutGamesWithoutUpdates();
     void askToCompress();
-    void beginCompress(const std::vector<std::string>& keys);
-    void stopAnalyzing();
-    void resumeAnalyzing();
-    bool stopAsked() const;
-    void beginExtract();
-    void beginCheck();
-    std::vector<std::string> tickedGames();
     void askToStop();
-    enum { MenuMain, MenuThisGame, MenuTicked, MenuList, MenuSources };
-    void openMenu(int page = MenuMain);
-    void analyzeAgain();
-    void refreshList();
-    void buildOptions();
-    void buildWelcome();
-    void finishWelcome();
-    std::string shownFolder(const std::string& path, const char* otherwise);
-    void chooseWhatToInstall();
-    void installPicked();
-    void showPicked();
-    void endPicked();
-    int listTab() const { return _pickedNow ? TabPicked : _tab; }
-    void toggleRow(int index);
-    void tickAll(bool ticked);
-    void tickWorthIt();
-    TickAction nextTickActionLocked();
-    bool tickActionChangesLocked(TickAction action);
-    void cycleTicks();
-    void hideFocused();
-    void onlyTheSelected(std::function<void()> action);
-    void restoreTicks();
     /// What's selected, or everything that's ticked.
     void askToRemove(bool allTicked);
-    void showHidden();
-    void setHideCompressed(bool hide);
-    void showAbout();
-    void setTab(int tab);
-    void changeSort(int direction);
-    void showMessage(const std::string& title, const std::string& text);
-    void showToast(const std::string& text);
-    void chooseFolderForTab();
-    const char* verb() const { return _settings.compress ? "Compress" : "Repack"; }
-    const char* verbing() const { return _settings.compress ? "Compressing" : "Repacking"; }
-    const char* verbed() const { return _settings.compress ? "compressed" : "repacked"; }
-    std::string sortDescription();
-
-    // Choosing a folder (app.cpp)
+    MenuFacts menuFacts();
+    void openMenu(int page = MenuMain);
     void browse(const std::string& title, const std::string& start, const std::string& useDefaultLabel, std::function<void(const std::string&)> choose);
     /// By value, as what it's given is usually one of the entries it's about to replace.
     void browseTo(std::string path);
+    void browseInto(int index);
     void browseUp();
+    void browseChoose(std::string path);
     void browseUse();
-    void browseChoose(int index);
+    void browseUseDefault();
     void closeBrowser();
+    std::string shownFolder(const std::string& path, const char* otherwise);
+    OptionItem installedGamesOption(const char* section);
+    OptionItem gameFilesOption(const char* section, const char* help);
+    OptionItem nspFolderOption(const char* section);
+    OptionItem minimumSavingOption(const char* section);
+    OptionItem autoUpdateOption(const char* section);
+    void compressionChanged();
+    void buildOptions();
+    void buildWelcome();
+    void finishWelcome();
+    const char* verb() const { return _settings.compress ? "Compress" : "Repack"; }
+    const char* verbing() const { return _settings.compress ? "Compressing" : "Repacking"; }
+    const char* verbed() const { return _settings.compress ? "compressed" : "repacked"; }
 
-    // Input (app_ui.cpp)
+    // Input (app_input.cpp)
+    void showWhatsWaiting();
+    void catchUpWithDrives();
+    void catchUpWithPcs();
     void updateMain(u32 pressed, const InputState& input, double dt);
+    void updateOptionItem(OptionItem& item, u32 pressed, const InputState& input, double dt);
     void updateOptions(u32 pressed, const InputState& input, double dt);
     void updateWelcome(u32 pressed, const InputState& input, double dt);
     void updateResults(u32 pressed, const InputState& input, double dt);
@@ -589,13 +597,14 @@ private:
     /// The same, for what's scrolling.
     double glideTowards(double& shown, double target);
 
-    // Drawing (app_ui.cpp)
+    // Drawing (app_draw.cpp)
     void drawMain(Canvas& c);
     void drawTopBar(Canvas& c);
     void drawStorage(Canvas& c, int x, int width, const char* label, i64 free, i64 total);
     void drawColumns(Canvas& c, const std::vector<Row*>& rows);
     void drawRow(Canvas& c, const Row& row, int y);
     void drawEmpty(Canvas& c, const std::string& title, const std::string& detail, bool spinner);
+    void drawEmptyList(Canvas& c);
     void drawFooter(Canvas& c, const std::vector<Row*>& rows);
     void drawHints(Canvas& c, const std::vector<Hint>& hints);
     void drawButtonGlyph(Canvas& c, float cx, float cy, const char* name, float radius, Color fill, Color ink);
@@ -609,6 +618,7 @@ private:
     void drawDialog(Canvas& c);
     void drawMenu(Canvas& c);
     void drawMenuBehind(Canvas& c);
+    bool drawOverMenuBehind(Canvas& c);
     void drawToast(Canvas& c);
     void drawTick(Canvas& c, float cx, float cy, float radius, bool ticked, bool enabled);
     void drawTile(Canvas& c, const std::shared_ptr<Image>& icon, Color tile, const std::string& name, int x, int y, int size, int radius);
@@ -621,72 +631,69 @@ private:
     Keyset _keyset;
     std::string _keysPath;
     std::string _keysProblem;
-
-    sys::Mutex _mutex;
-    sys::Mutex _logMutex;
-    std::vector<Row> _rows;
-    std::map<std::string, std::string> _cache;
-    std::set<std::string> _hidden;
-    std::map<std::string, IndexedFile> _fileIndex;
-    bool _fileIndexChanged = false;
-    FoundGames _found[2];
-    std::shared_ptr<TitleSet> _openSet;
-    std::string _openSetFiles;
-    std::vector<std::string> _notes;
-    bool _sortedByGain[TabCount + 1] = {false, false, false, false};
-    bool _listChanged = false;
-    sys::Mutex _listSaving;
-    sys::Mutex _indexSaving;
-    bool _closedDown = false;
-    bool _cacheChanged = false;
-    double _cacheSavedAt = 0;
-    std::string _saveProblem;
-    bool _saveProblemShown = false;
-
-    sys::Thread _worker;
-    std::atomic<bool> _workerRunning{false};
-    /// Analyzing goes on beside whatever a list needs to come up, which is mostly waiting for the system's file service. Everything else waits for it to stop.
-    sys::Thread _analyst;
-    std::atomic<bool> _analystRunning{false};
-    /// A list coming up gives way to the one on the screen, without taking analyzing with it.
-    std::atomic<bool> _scanStop{false};
-    int _analysisIndex = 0;
-    int _analysisCount = 0;
-    std::string _analysisTitle;
-    std::atomic<bool> _resultsReady{false};
-    std::atomic<bool> _stopAfterGame{false};
-    std::atomic<bool> _scanned[TabCount] = {{false}, {false}, {true}};
-    std::atomic<bool> _rescanInstalled{false};
-    std::atomic<int> _scanningTab{-1};
-    std::atomic<int> _analyzingTab{-1};
-    bool _autoAnalyze[TabCount] = {true, true, false};
-    std::function<void()> _afterWork;
-    /// What's ticked gets installed this time, whatever the options say to do with it.
-    bool _installNow = false;
-    /// What's been picked out to install is what everything's about, rather than whichever list is showing.
-    bool _pickedNow = false;
-    std::atomic<bool> _pickedLoaded{false};
-    std::string _pickedProblem;
-    std::string _pickFolder;
-    /// Games with no update have been asked about, and are to be repacked anyway.
-    bool _keepGamesWithoutUpdates = false;
-    int _tickStep[TabCount] = {0, 0, 0};
-    std::set<Storage> _consoleChecked;
-    std::unique_ptr<Sink> _sink;
-    std::atomic<JobKind> _jobKind{JobKind::None};
-    bool _working = false;
+    bool _dark = true;
+    bool _memoryLimited = false;
     std::vector<Drive> _drives;
     bool _drivesChanged = false;
 
-    sys::Thread _updateThread;
-    std::atomic<bool> _updating{false};
-    std::atomic<bool> _updateStop{false};
-    std::string _updateState;
-    std::string _updateNoticeTitle;
-    std::string _updateNoticeText;
-    std::string _updatedProgram;
+    // The lists, and what's kept about them
+    sys::Mutex _mutex;
+    std::vector<Row> _rows;
+    std::map<std::string, std::string> _cache;
+    bool _cacheChanged = false;
+    double _cacheSavedAt = 0;
+    std::set<std::string> _hidden;
+    std::map<std::string, IndexedFile> _fileIndex;
+    bool _fileIndexChanged = false;
+    FoundGames _found;
+    bool _listChanged = false;
+    sys::Mutex _listSaving;
+    sys::Mutex _indexSaving;
+    bool _sortedByGain[TabCount] = {false, false, false};
+    std::shared_ptr<TitleSet> _openSet;
+    std::string _openSetFiles;
+    std::string _openExtractedPath;
+    std::shared_ptr<ExtractedGame> _openExtracted;
+    /// PCs sharing their games, which come and go: when that was last asked, and which the list of game files last looked in.
+    static constexpr double PcCheckSeconds = 1;
+    bool _pcsChanged = false;
+    double _lastPcCheck = 0;
+    sys::Mutex _pcsMutex;
+    std::vector<std::string> _pcsLookedIn;
+    Settings _settings;
 
-    // Everything below that changes during a job is guarded by _mutex.
+    // The threads
+    sys::Thread _worker;
+    std::atomic<bool> _workerRunning{false};
+    std::atomic<JobKind> _jobKind{JobKind::None};
+    std::unique_ptr<JobSink> _sink;
+    /// Analyzing goes on beside whatever a list needs to come up, which is mostly waiting for the system's file service. Everything else waits for it to stop.
+    sys::Thread _analyst;
+    std::atomic<bool> _analystRunning{false};
+    std::atomic<int> _analyzingTab{-1};
+    int _analysisIndex = 0;
+    int _analysisCount = 0;
+    std::string _analysisTitle;
+    bool _autoAnalyze[TabCount] = {true, true, false};
+    /// A list coming up gives way to the one on the screen, without taking analyzing with it.
+    std::atomic<bool> _scanStop{false};
+    std::atomic<bool> _scanned[TabCount] = {{false}, {false}, {true}};
+    bool _scanWanted[TabCount] = {false, false, false};
+    std::atomic<int> _scanningTab{-1};
+    std::atomic<bool> _rescanInstalled{false};
+    /// What's waiting for analyzing to stop, or for a list to come up.
+    std::function<void()> _afterWork;
+    /// Nothing should sleep while something's being done.
+    bool _working = false;
+
+    // The job, and how far along it is. Whatever changes during a job is guarded by _mutex.
+    std::atomic<bool> _resultsReady{false};
+    std::atomic<bool> _stopAfterGame{false};
+    /// What's ticked gets installed this time, whatever the options say to do with it.
+    bool _installNow = false;
+    /// Games with no update have been asked about, and are to be repacked anyway.
+    bool _keepGamesWithoutUpdates = false;
+    std::set<Storage> _consoleChecked;
     int _jobIndex = 0;
     int _jobCount = 0;
     std::string _jobTitle;
@@ -723,12 +730,44 @@ private:
     std::string _resultsTitle;
     std::string _resultsDetail;
     i64 _freeSd = -1, _totalSd = 0, _freeNand = -1, _totalNand = 0, _freeUsb = -1, _totalUsb = 0;
+    /// What went wrong that nothing was expecting, which gets shown, as there may be no log to look at.
+    std::string _unexpected;
 
+    // Updating
+    sys::Thread _updateThread;
+    std::atomic<bool> _updating{false};
+    std::atomic<bool> _updateStop{false};
+    std::string _updateState;
+    std::string _updateNoticeTitle;
+    std::string _updateNoticeText;
+    std::string _updatedProgram;
+
+    // The log
+    sys::Mutex _logMutex;
+    std::unique_ptr<sys::File> _log;
+    std::string _logPath;
+    i64 _logPosition = 0;
+    double _logClosedAt = 0;
+    /// What's said before there's any knowing whether there's to be a log, which is in the settings.
+    std::vector<std::string> _earlyLog;
+    bool _logDecided = false;
+    /// Why the log can't be written, which gets shown, as there's no log to look at.
+    std::string _logProblem;
+    bool _closedDown = false;
+    std::string _saveProblem;
+    bool _saveProblemShown = false;
+    /// What happened last time that's worth saying, such as a job a power cut interrupted.
+    std::vector<std::string> _notes;
+
+    // What's on the screen
     Screen _screen = Screen::Main;
     int _tab = TabInstalled;
     int _focus[TabCount] = {0, 0, 0};
     int _focusSeen[TabCount] = {0, 0, 0};
     double _scroll[TabCount] = {0, 0, 0};
+    int _tickStep[TabCount] = {0, 0, 0};
+    /// What was ticked before doing something to just the selected game, to go back to afterwards.
+    std::vector<std::pair<std::string, std::pair<bool, bool>>> _savedTicks;
     double _focusShown = 0;
     double _scrollShown = 0;
     double _tabShown = 0;
@@ -740,63 +779,34 @@ private:
     int _glideList = -1;
     double _glideShown = 0;
     double _glideStep = 1;
-    double _optionScrollShown = 0;
-    Settings _settings;
     std::vector<OptionItem> _options;
-    std::vector<OptionItem> _welcome;
-    int _welcomeFocus = 0;
     int _optionFocus = 0;
-    bool _rebuildOptions = false;
     int _lastOptionFocus = 0;
     double _optionScroll = 0;
+    double _optionScrollShown = 0;
+    bool _rebuildOptions = false;
+    std::vector<OptionItem> _welcome;
+    int _welcomeFocus = 0;
     int _resultTop = 0;
     std::unique_ptr<Dialog> _dialog;
     std::unique_ptr<Menu> _menu;
     std::unique_ptr<Browser> _browser;
-    /// Looks into the game files in a folder being browsed, to group them by game, without holding up the screen.
-    sys::Thread _browserReader;
-    std::atomic<bool> _browserReaderStop{false};
-    std::atomic<bool> _browserRegroup{false};
-    /// PCs sharing their games, which come and go: when that was last asked, and which the list of game files last looked in.
-    static constexpr double PcCheckSeconds = 1;
-    bool _pcsChanged = false;
-    double _lastPcCheck = 0;
-    sys::Mutex _pcsMutex;
-    std::vector<std::string> _pcsLookedIn;
-    std::vector<std::string> pcRoots();
     Screen _browseFrom = Screen::Main;
     std::vector<Hit> _hits;
     std::string _toast;
     double _toastUntil = 0;
+    double _time = 0;
+    double _lastWorkDraw = 0;
+    std::atomic<bool> _dirty{true};
+    bool _quit = false;
 
+    // The buttons and the touch screen
     u32 _lastHeld = 0;
     double _repeatTimer = 0;
     u32 _repeatButton = 0;
     bool _touchWasDown = false;
     int _touchStartX = 0, _touchStartY = 0, _touchLastY = 0;
     bool _touchDragged = false;
-    double _time = 0;
-    double _lastWorkDraw = 0;
-    std::atomic<bool> _dirty{true};
-    bool _quit = false;
-    bool _dark = true;
-    bool _memoryLimited = false;
-    std::unique_ptr<sys::File> _log;
-    i64 _logPosition = 0;
-    double _logClosedAt = 0;
-    /// What's said before there's any knowing whether there's to be a log, which is in the settings.
-    std::vector<std::string> _earlyLog;
-    bool _logDecided = false;
-    /// Going through a folder with thousands of files in it only needs doing once.
-    std::string _openExtractedPath;
-    std::shared_ptr<ExtractedGame> _openExtracted;
-    bool _scanWanted[TabCount] = {false, false, false};
-    std::string _logPath;
-    /// What was ticked before doing something to just the selected game, to go back to afterwards.
-    std::vector<std::pair<std::string, std::pair<bool, bool>>> _savedTicks;
-    /// Why the log can't be written, and what last went wrong that nothing was expecting. They get shown, as there may be no log to look at.
-    std::string _logProblem;
-    std::string _unexpected;
 };
 
 }  // namespace hbp

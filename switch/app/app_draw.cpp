@@ -1,13 +1,12 @@
-// What's on screen, and what the buttons and the touch screen do to it. Everything is drawn again from what's known whenever something
-// changes, so there's no screen state to get out of step with the work going on behind it.
-#include <algorithm>
+// What's on screen. Everything is drawn again from what's known whenever something changes, so there's no screen state to get out of step
+// with the work going on behind it.
+#include "app_internal.h"
+
 #include <cmath>
 
-#include "app.h"
-
-#include "../core/remote.h"
-
 namespace hbp {
+
+using namespace app;
 
 namespace {
 
@@ -25,20 +24,7 @@ const Theme LightTheme = {
     {214, 217, 221}, {0, 134, 120},   {255, 255, 255}, {170, 110, 10},  {198, 56, 42}, {0, 0, 0, 110},
 };
 
-constexpr int ScreenW = 1280;
-constexpr int ScreenH = 720;
-constexpr int Margin = 40;
-
-constexpr int TopBarH = 72;
-constexpr int ColumnsH = 32;
-constexpr int ListTop = TopBarH + ColumnsH;
-constexpr int RowH = 76;
-constexpr int VisibleRows = 7;
-constexpr int ListH = RowH * VisibleRows;
-constexpr int FooterY = ListTop + ListH + 4;
-constexpr int HintY = 680;
-constexpr int PageRows = VisibleRows - 1;
-
+// Where each part of a row goes.
 constexpr int TickX = 66;
 constexpr int IconX = 92;
 constexpr int IconSize = 60;
@@ -91,651 +77,14 @@ std::string initialsOf(const std::string& name) {
 }
 
 }  // namespace
-
-// -------------------------------------------------------------------------------------------------------------------
-// Input
-
-bool App::repeated(u32 held, u32 button, double dt) {
-    constexpr double FirstDelay = 0.34;
-    constexpr double NextDelay = 0.07;
-    if (!(held & button)) {
-        if (_repeatButton == button)
-            _repeatButton = 0;
-        return false;
-    }
-    if (!(_lastHeld & button)) {
-        _repeatButton = button;
-        _repeatTimer = FirstDelay;
-        return true;
-    }
-    if (_repeatButton != button)
-        return false;
-    _repeatTimer -= dt;
-    if (_repeatTimer <= 0) {
-        _repeatTimer += NextDelay;
-        return true;
-    }
-    return false;
-}
-
-void App::update(const InputState& input, double dt) {
-    _time += dt;
-    u32 pressed = input.held & ~_lastHeld;
-
-    if (_resultsReady.exchange(false)) {
-        _screen = Screen::Results;
-        _resultTop = 0;
-        _dialog.reset();
-        _menu.reset();
-        _dirty = true;
-    } else if (_screen == Screen::Job && !_workerRunning) {
-        // A job only ends without results if something unexpected got in its way.
-        _screen = Screen::Main;
-        std::string why;
-        {
-            sys::Lock lock(_mutex);
-            why = _unexpected;
-        }
-        showMessage("That didn't work", (why.empty() ? std::string("Something unexpected went wrong.") : why + ".") + (!_logProblem.empty() ? " And the log couldn't be written: " + _logProblem : _log ? " There's more in " + _logPath : std::string()));
-    }
-
-    // A USB drive can come and go at any time. Anything being written to one when it goes fails by itself, and otherwise the lists catch up.
-    _drivesChanged = _platform.drivesChanged() || _drivesChanged;
-    JobKind running = _jobKind;
-    if (_drivesChanged && running != JobKind::Compressing && running != JobKind::Extracting && running != JobKind::Checking && running != JobKind::Removing) {
-        _drivesChanged = false;
-        quietenWorker();
-        size_t before = _drives.size();
-        _drives = _platform.drives();
-        forgetFileScan();
-        forgetFolderScan();
-        {
-            sys::Lock lock(_mutex);
-            for (auto& row : _rows) {
-                if (row.tab == TabFiles)
-                    row.ready = false;
-            }
-        }
-        if (_drives.size() != before)
-            showToast(_drives.size() > before ? "USB drive found" : "USB drive taken out");
-        if (_browser && _browser->path.empty())
-            browseTo("");
-    }
-
-    // So can a PC sharing its games: it's heard from a second or so after this opens, which is after the list has first been looked
-    // through, and it can be closed or plugged in at any time.
-    bool fromPcs = (_settings.fromPcNetwork || _settings.fromPcCable) && _settings.filesFolder.empty();
-    if (fromPcs && _time - _lastPcCheck >= PcCheckSeconds) {
-        _lastPcCheck = _time;
-        _pcsChanged = remote::peersChanged() || _pcsChanged;
-    }
-    if (_pcsChanged && running != JobKind::Compressing && running != JobKind::Extracting && running != JobKind::Checking && running != JobKind::Removing) {
-        _pcsChanged = false;
-        if (_browser && _browser->path.empty())
-            browseTo("");
-        std::vector<std::string> now = fromPcs ? pcRoots() : std::vector<std::string>();
-        std::vector<std::string> before;
-        {
-            sys::Lock lock(_pcsMutex);
-            before = _pcsLookedIn;
-        }
-        if (fromPcs && now != before) {
-            quietenWorker();
-            forgetFileScan();
-            showToast(now.size() >= before.size() ? "Found a PC sharing its games" : "A PC stopped sharing its games");
-        }
-    }
-
-    if (_toastUntil > 0 && _time >= _toastUntil) {
-        _toastUntil = 0;
-        _toast.clear();
-        _dirty = true;
-    }
-
-    if (!_dialog && !_menu && _screen == Screen::Main) {
-        std::string problem;
-        {
-            sys::Lock lock(_logMutex);
-            problem.swap(_saveProblem);
-            _saveProblemShown = _saveProblemShown || !problem.empty();
-        }
-        if (!problem.empty())
-            showMessage("That couldn't be saved", problem);
-    }
-
-    if (!_dialog && !_menu && _screen == Screen::Main) {
-        std::string title, text, program;
-        {
-            sys::Lock lock(_mutex);
-            title.swap(_updateNoticeTitle);
-            text.swap(_updateNoticeText);
-            program.swap(_updatedProgram);
-        }
-        if (!title.empty()) {
-            showMessage(title, text);
-            if (!program.empty()) {
-                _dialog->choices.clear();
-                _dialog->choices.push_back({"Restart now", [this, program] {
-                    if (_platform.restartAfterExit(program))
-                        _quit = true;
-                    else
-                        showMessage("It can't restart from here", "Close this and open it again to use the new version.");
-                }});
-                _dialog->choices.push_back({"Later", nullptr});
-                _dialog->cancelChoice = 1;
-            }
-        }
-    }
-
-    if (!_dialog && !_menu) {
-        std::string notes;
-        {
-            sys::Lock lock(_mutex);
-            for (auto& note : _notes)
-                notes += (notes.empty() ? "" : " ") + note;
-            _notes.clear();
-        }
-        if (!notes.empty())
-            showMessage("Last time", notes);
-    }
-
-    // Set from here, so that it all happens on one thread.
-    JobKind kind = _jobKind;
-    bool working = _analystRunning || (kind != JobKind::None && kind != JobKind::Scanning && kind != JobKind::Starting);
-    if (working != _working) {
-        _working = working;
-        _platform.setWorking(working, working && _settings.boost);
-    }
-
-    handleTouch(input);
-
-    // What was picked out to install is only of interest until it's been installed, or it's been decided not to.
-    if (_pickedLoaded && !_workerRunning) {
-        _pickedLoaded = false;
-        showPicked();
-    } else if (_pickedNow && !_dialog && !busy() && _screen != Screen::Job && _screen != Screen::Results) {
-        endPicked();
-    }
-
-    if (_dialog) {
-        updateDialog(pressed);
-    } else if (_menu) {
-        updateMenu(pressed, input, dt);
-    } else {
-        switch (_screen) {
-            case Screen::Main:
-                updateMain(pressed, input, dt);
-                break;
-            case Screen::Job:
-                // Half a game removed is of no use to anyone, and it doesn't take long.
-                if ((pressed & ButtonB) && !stopAsked() && _jobKind != JobKind::Removing)
-                    askToStop();
-                break;
-            case Screen::Results:
-                updateResults(pressed, input, dt);
-                break;
-            case Screen::NoKeys:
-                if (pressed & (ButtonPlus | ButtonB))
-                    pressQuit();
-                if (pressed & ButtonA) {
-                    loadKeys();
-                    if (!_keysPath.empty()) {
-                        _screen = _settings.welcomed ? Screen::Main : Screen::Welcome;
-                        loadList();
-                        loadFileIndex();
-                        runInBackground(JobKind::Starting, [this] { startingUp(); });
-                    }
-                    _dirty = true;
-                }
-                break;
-            case Screen::Browse:
-                updateBrowse(pressed, input, dt);
-                break;
-            case Screen::Welcome:
-                updateWelcome(pressed, input, dt);
-                break;
-        }
-    }
-
-    if (!_savedTicks.empty() && _screen == Screen::Main && !_dialog && !_menu && !_afterWork && !busy())
-        restoreTicks();
-    startWhatsDue();
-    animate(dt);
-    _lastHeld = input.held;
-}
-
-void App::keepFocusVisible() {
-    double top = _focus[_tab] * (double)RowH;
-    if (top < _scroll[_tab])
-        _scroll[_tab] = top;
-    if (top + RowH > _scroll[_tab] + ListH)
-        _scroll[_tab] = top + RowH - ListH;
-}
-
-double App::glide(int list, double target) {
-    if (list != _glideList) {
-        _glideList = list;
-        _glideShown = target;
-    }
-    return glideTowards(_glideShown, target);
-}
-
-double App::glideTowards(double& shown, double target) {
-    constexpr double CloseEnough = 0.5;
-    shown += (target - shown) * _glideStep;
-    if (fabs(shown - target) < CloseEnough)
-        shown = target;
-    else
-        _dirty = true;
-    return shown;
-}
-
-void App::animate(double dt) {
-    double k = 1 - exp(-dt * 18);
-    _glideStep = k;
-    auto approach = [&](double& value, double target, double close) {
-        if (value == target)
-            return;
-        value += (target - value) * k;
-        if (fabs(value - target) < close)
-            value = target;
-        _dirty = true;
-    };
-    approach(_tabShown, _tab, 0.004);
-    approach(_focusShown, _focus[_tab], 0.004);
-    approach(_scrollShown, _scroll[_tab], 0.5);
-}
-
-void App::updateMain(u32 pressed, const InputState& input, double dt) {
-    if (pressed & ButtonL)
-        setTab((_tab + TabCount - 1) % TabCount);
-    if (pressed & ButtonR)
-        setTab((_tab + 1) % TabCount);
-    if (pressed & ButtonB)
-        pressQuit();
-    if (_tab == TabSettings) {
-        updateOptions(pressed, input, dt);
-        return;
-    }
-
-    int count;
-    {
-        sys::Lock lock(_mutex);
-        count = (int)visibleRowsLocked().size();
-    }
-    int& focus = _focus[_tab];
-    if (focus >= count)
-        focus = std::max(count - 1, 0);
-    if (repeated(input.held, ButtonUp, dt))
-        focus = std::max(focus - 1, 0);
-    if (repeated(input.held, ButtonDown, dt))
-        focus = std::min(focus + 1, std::max(count - 1, 0));
-    if (repeated(input.held, ButtonZL, dt))
-        focus = std::max(focus - PageRows, 0);
-    if (repeated(input.held, ButtonZR, dt))
-        focus = std::min(focus + PageRows, std::max(count - 1, 0));
-
-    // Whatever moved it, a button, a tap or the list being put in a new order, it stays in sight. Dragging only moves the list.
-    if (focus != _focusSeen[_tab]) {
-        _focusSeen[_tab] = focus;
-        keepFocusVisible();
-        _dirty = true;
-    }
-    double most = std::max(0.0, (double)count * RowH - ListH);
-    if (_scroll[_tab] > most)
-        _scroll[_tab] = most;
-
-    if (pressed & ButtonA)
-        toggleRow(_focus[_tab]);
-    if (pressed & ButtonY)
-        cycleTicks();
-    if (pressed & ButtonX)
-        pressCompress();
-    if (pressed & ButtonPlus)
-        openMenu();
-}
-
-void App::updateOptions(u32 pressed, const InputState& input, double dt) {
-    if (repeated(input.held, ButtonUp, dt) && _optionFocus > 0) {
-        _optionFocus--;
-        _dirty = true;
-    }
-    // Not while one of them is being used, which is what asks for it.
-    if (_rebuildOptions) {
-        _rebuildOptions = false;
-        buildOptions();
-        _optionFocus = std::min(_optionFocus, (int)_options.size() - 1);
-        for (int i = 0; i < (int)_options.size(); i++) {
-            if (_options[(size_t)i].label == "More settings" || _options[(size_t)i].label == "Fewer settings")
-                _optionFocus = i;
-        }
-        _dirty = true;
-    }
-    if (repeated(input.held, ButtonDown, dt) && _optionFocus < (int)_options.size() - 1) {
-        _optionFocus++;
-        _dirty = true;
-    }
-    OptionItem& item = _options[(size_t)_optionFocus];
-    bool left = item.repeats ? repeated(input.held, ButtonLeft, dt) : (pressed & ButtonLeft) != 0;
-    bool right = item.repeats ? repeated(input.held, ButtonRight, dt) : (pressed & ButtonRight) != 0;
-    if (left && !item.action) {
-        item.change(-1);
-        _dirty = true;
-    }
-    if ((pressed & ButtonA) || (right && !item.action)) {
-        item.change(1);
-        _dirty = true;
-    }
-}
-
-void App::updateWelcome(u32 pressed, const InputState& input, double dt) {
-    if (repeated(input.held, ButtonUp, dt) && _welcomeFocus > 0) {
-        _welcomeFocus--;
-        _dirty = true;
-    }
-    if (repeated(input.held, ButtonDown, dt) && _welcomeFocus < (int)_welcome.size() - 1) {
-        _welcomeFocus++;
-        _dirty = true;
-    }
-    OptionItem& item = _welcome[(size_t)_welcomeFocus];
-    bool left = item.repeats ? repeated(input.held, ButtonLeft, dt) : (pressed & ButtonLeft) != 0;
-    bool right = item.repeats ? repeated(input.held, ButtonRight, dt) : (pressed & ButtonRight) != 0;
-    if (left && !item.action) {
-        item.change(-1);
-        _dirty = true;
-    }
-    if ((pressed & ButtonA) || (right && !item.action)) {
-        item.change(1);
-        _dirty = true;
-    }
-    if (pressed & ButtonPlus)
-        finishWelcome();
-    else if (pressed & ButtonB)
-        pressQuit();
-}
-
-void App::updateBrowse(u32 pressed, const InputState& input, double dt) {
-    // PCs come and go on the network, which update() keeps an eye on, as the lists need to know as well.
-    if (_browser->path.empty() && _time - _lastPcCheck >= PcCheckSeconds) {
-        _lastPcCheck = _time;
-        _pcsChanged = remote::peersChanged() || _pcsChanged;
-    }
-    // What's in the game files comes in as they're looked into.
-    if (_browser && _browserRegroup.exchange(false))
-        groupBrowserFiles();
-    Browser& browser = *_browser;
-    int count = (int)browser.entries.size();
-    int focus = browser.focus;
-    if (repeated(input.held, ButtonUp, dt))
-        focus = std::max(focus - 1, 0);
-    if (repeated(input.held, ButtonDown, dt))
-        focus = std::min(focus + 1, std::max(count - 1, 0));
-    if (repeated(input.held, ButtonZL, dt))
-        focus = std::max(focus - 8, 0);
-    if (repeated(input.held, ButtonZR, dt))
-        focus = std::min(focus + 8, std::max(count - 1, 0));
-    if (focus != browser.focus) {
-        browser.focus = focus;
-        _dirty = true;
-    }
-    if (pressed & ButtonMinus) {
-        closeBrowser();
-        return;
-    }
-    if ((pressed & ButtonA) && count > 0) {
-        browseChoose(browser.focus);
-        return;
-    }
-    if (pressed & ButtonB) {
-        browseUp();
-        return;
-    }
-    if (pressed & ButtonX) {
-        browseUse();
-        return;
-    }
-    if ((pressed & ButtonY) && !browser.useDefaultLabel.empty()) {
-        auto choose = browser.choose;
-        _browser.reset();
-        _screen = _browseFrom;
-        _dirty = true;
-        choose("");
-    }
-}
-
-void App::updateResults(u32 pressed, const InputState& input, double dt) {
-    int count;
-    {
-        sys::Lock lock(_mutex);
-        count = (int)_results.size();
-    }
-    int most = std::max(count - VisibleRows, 0);
-    if (repeated(input.held, ButtonUp, dt) && _resultTop > 0) {
-        _resultTop--;
-        _dirty = true;
-    }
-    if (repeated(input.held, ButtonDown, dt) && _resultTop < most) {
-        _resultTop++;
-        _dirty = true;
-    }
-    if (pressed & (ButtonA | ButtonB)) {
-        _screen = Screen::Main;
-        _dirty = true;
-    }
-}
-
-void App::updateDialog(u32 pressed) {
-    Dialog& dialog = *_dialog;
-    if (pressed & (ButtonLeft | ButtonUp)) {
-        dialog.focus = std::max(dialog.focus - 1, 0);
-        _dirty = true;
-    }
-    if (pressed & (ButtonRight | ButtonDown)) {
-        dialog.focus = std::min(dialog.focus + 1, (int)dialog.choices.size() - 1);
-        _dirty = true;
-    }
-    int chosen = (pressed & ButtonA) ? dialog.focus : (pressed & ButtonB) ? dialog.cancelChoice : -1;
-    if (chosen >= 0) {
-        auto action = dialog.choices[(size_t)chosen].action;
-        _dialog.reset();
-        _dirty = true;
-        if (action)
-            action();
-    }
-}
-
-void App::updateMenu(u32 pressed, const InputState& input, double dt) {
-    Menu& menu = *_menu;
-    if (repeated(input.held, ButtonUp, dt)) {
-        menu.focus = std::max(menu.focus - 1, 0);
-        _dirty = true;
-    }
-    if (repeated(input.held, ButtonDown, dt)) {
-        menu.focus = std::min(menu.focus + 1, (int)menu.items.size() - 1);
-        _dirty = true;
-    }
-    Menu::Item& item = menu.items[(size_t)menu.focus];
-    if (item.change && (pressed & (ButtonLeft | ButtonRight))) {
-        item.change(pressed & ButtonLeft ? -1 : 1);
-        _dirty = true;
-    }
-    if (pressed & ButtonA) {
-        if (item.change) {
-            item.change(1);
-            _dirty = true;
-            return;
-        }
-        auto action = item.action;
-        _menu.reset();
-        _dirty = true;
-        if (action)
-            action();
-    } else if (pressed & ButtonB && menu.page != MenuMain) {
-        openMenu();
-    } else if (pressed & (ButtonB | ButtonPlus)) {
-        _menu.reset();
-        _dirty = true;
-    }
-}
-
-void App::handleTouch(const InputState& input) {
-    constexpr int TapDistance = 16;
-    if (input.touching && !_touchWasDown) {
-        _touchStartX = input.touchX;
-        _touchStartY = input.touchY;
-        _touchLastY = input.touchY;
-        _touchDragged = false;
-    } else if (input.touching) {
-        if (abs(input.touchY - _touchStartY) > TapDistance || abs(input.touchX - _touchStartX) > TapDistance)
-            _touchDragged = true;
-        if (_touchDragged && _screen == Screen::Browse && _browser && !_dialog) {
-            _browser->scroll = std::max(0.0, _browser->scroll - (input.touchY - _touchLastY));
-            _dirty = true;
-        } else if (_touchDragged && _screen == Screen::Main && _tab == TabSettings && !_dialog) {
-            _optionScroll = std::max(0.0, _optionScroll - (input.touchY - _touchLastY));
-            _dirty = true;
-        } else if (_touchDragged && _screen == Screen::Main && !_dialog && !_menu) {
-            int count;
-            {
-                sys::Lock lock(_mutex);
-                count = (int)visibleRowsLocked().size();
-            }
-            double most = std::max(0.0, (double)count * RowH - ListH);
-            _scroll[_tab] = std::max(0.0, std::min(most, _scroll[_tab] - (input.touchY - _touchLastY)));
-            _scrollShown = _scroll[_tab];
-            _dirty = true;
-        }
-        _touchLastY = input.touchY;
-    } else if (_touchWasDown && !_touchDragged) {
-        // Whatever was drawn last is on top.
-        for (auto it = _hits.rbegin(); it != _hits.rend(); ++it) {
-            if (it->area.contains(_touchStartX, _touchStartY)) {
-                auto action = it->action;
-                _dirty = true;
-                if (action)
-                    action();
-                break;
-            }
-        }
-    }
-    _touchWasDown = input.touching;
-}
-
-App::Snapshot App::snapshot() {
-    static const char* const screens[] = {"Main", "Job", "Results", "NoKeys", "Browse", "Welcome"};
-    Snapshot s;
-    s.screen = _screen == Screen::Main && _tab == TabSettings ? "Options" : screens[(int)_screen];
-    s.tab = _tab;
-    s.analyzing = _analystRunning;
-    s.scanning = _jobKind == JobKind::Scanning || _jobKind == JobKind::Starting;
-    s.dialog = _dialog ? _dialog->title : "";
-    if (_dialog) {
-        for (auto& paragraph : _dialog->paragraphs)
-            s.dialogText += paragraph + "\n";
-    }
-    s.toast = _toast;
-    s.actionWord = verb();
-    if (_browser) {
-        s.browsing = _browser->path;
-        for (auto& entry : _browser->entries) {
-            // A game in one file goes by the game's name, and its file's is there too.
-            std::string file;
-            if (entry.kind == Browser::Kind::Game && entry.members.size() <= 1)
-                file = " - " + entry.path.substr(entry.path.find_last_of('/') + 1);
-            s.browseEntries.push_back(entry.name + file + (entry.note.empty() ? "" : " (" + entry.note + ")"));
-        }
-    }
-    for (auto& item : _welcome)
-        s.welcome.push_back(item.label + ": " + item.value());
-    s.welcomeFocus = _welcomeFocus;
-    for (auto& item : _options)
-        s.options.push_back(item.label + ": " + item.value());
-    s.optionFocus = _optionFocus;
-    if (_menu) {
-        for (auto& item : _menu->items)
-            s.menu.push_back(item.value ? item.label + ": " + item.value() : item.label);
-        s.menuFocus = _menu->focus;
-    }
-    sys::Lock lock(_mutex);
-    s.updateState = _updateState;
-    s.sortedBy = sortDescription();
-    switch (nextTickActionLocked()) {
-        case TickAction::All:
-            s.tickHint = "Tick all";
-            break;
-        case TickAction::None:
-            s.tickHint = "Untick all";
-            break;
-        case TickAction::WorthIt:
-            s.tickHint = "Worth it only";
-            break;
-    }
-    s.label = _jobLabel;
-    s.overall = overallLocked(nullptr);
-    s.resultsTitle = _resultsTitle;
-    s.resultsDetail = _resultsDetail;
-    for (auto& result : _results)
-        s.results.push_back(result.name + ": " + result.outcome + (result.message.empty() ? "" : " (" + result.message + ")"));
-    for (auto* row : visibleRowsLocked()) {
-        RowView view;
-        view.name = row->name;
-        view.ticked = row->ticked;
-        view.hasEstimate = row->hasEstimate;
-        view.compressed = isCompressed(*row);
-        view.note = !row->blocked.empty() ? row->blocked : !row->message.empty() ? row->message : row->belowMinimum;
-        view.detail = row->detail;
-        view.notes = (int)row->notes.size();
-        s.rows.push_back(view);
-    }
-    s.compressedHidden = compressedHiddenLocked(_tab < TabCount ? _tab : TabInstalled);
-    return s;
-}
-
-bool App::needsDrawing() {
-    // A spinner wants to keep turning, while a job wants the processor for itself.
-    double now = sys::now();
-    bool busy = this->busy();
-    double interval = _screen == Screen::Job || _analystRunning ? 0.25 : 0.1;
-    if (_dirty.exchange(false) || (busy && now - _lastWorkDraw >= interval)) {
-        _lastWorkDraw = now;
-        return true;
-    }
-    return false;
-}
-
 // -------------------------------------------------------------------------------------------------------------------
 // Pieces
 
 void App::draw(Canvas& c) {
     const Theme& t = _dark ? DarkTheme : LightTheme;
     c.clearClip();
-    // Everything behind it stays as it was until it closes, but for the line at the bottom saying what's going on.
-    if (_menu && _menuBehindPage == _menu->page && _menuBehindItems == (int)_menu->items.size() && !_menuBehind.empty()) {
-        std::string status;
-        if (_screen == Screen::Main && _tab != TabSettings) {
-            sys::Lock lock(_mutex);
-            status = format("%d %d %d %d %d %d ", (int)_jobKind.load(), _analystRunning ? 1 : 0, _analysisIndex, _jobIndex, _jobCount, _scanningTab.load()) + _analysisTitle;
-            if (status != _menuBehindStatus) {
-                _menuBehindStatus = status;
-                Rect strip{0, FooterY, ScreenW, ScreenH - FooterY};
-                for (int y = 0; y < c.height(); y++)
-                    memcpy(c.row(y), _menuBehind.data() + (size_t)y * c.width(), (size_t)c.width() * sizeof(u32));
-                c.setClip(strip);
-                c.fill(strip, t.background);
-                drawFooter(c, visibleRowsLocked());
-                c.fill(strip, t.scrim.withAlpha(150));
-                c.clearClip();
-                for (int y = FooterY; y < c.height(); y++)
-                    memcpy(_menuBehind.data() + (size_t)y * c.width(), c.row(y), (size_t)c.width() * sizeof(u32));
-            }
-        }
-        for (int y = 0; y < c.height(); y++)
-            memcpy(c.row(y), _menuBehind.data() + (size_t)y * c.width(), (size_t)c.width() * sizeof(u32));
-        drawMenu(c);
-        if (_dialog)
-            drawDialog(c);
+    if (drawOverMenuBehind(c))
         return;
-    }
     c.clear(t.background);
     _hits.clear();
     switch (_screen) {
@@ -774,6 +123,39 @@ void App::draw(Canvas& c) {
     }
     if (_dialog)
         drawDialog(c);
+}
+
+/// With the + menu open, everything behind it stays as it was until it closes, but for the line at the bottom saying what's going on.
+/// False if there's nothing kept from before to draw it over.
+bool App::drawOverMenuBehind(Canvas& c) {
+    if (!_menu || _menuBehindPage != _menu->page || _menuBehindItems != (int)_menu->items.size() || _menuBehind.empty())
+        return false;
+    const Theme& t = _dark ? DarkTheme : LightTheme;
+    auto restore = [&] {
+        for (int y = 0; y < c.height(); y++)
+            memcpy(c.row(y), _menuBehind.data() + (size_t)y * c.width(), (size_t)c.width() * sizeof(u32));
+    };
+    if (_screen == Screen::Main && _tab != TabSettings) {
+        sys::Lock lock(_mutex);
+        std::string status = format("%d %d %d %d %d %d ", (int)_jobKind.load(), _analystRunning ? 1 : 0, _analysisIndex, _jobIndex, _jobCount, _scanningTab.load()) + _analysisTitle;
+        if (status != _menuBehindStatus) {
+            _menuBehindStatus = status;
+            Rect strip{0, FooterY, ScreenW, ScreenH - FooterY};
+            restore();
+            c.setClip(strip);
+            c.fill(strip, t.background);
+            drawFooter(c, visibleRowsLocked(_tab));
+            c.fill(strip, t.scrim.withAlpha(150));
+            c.clearClip();
+            for (int y = FooterY; y < c.height(); y++)
+                memcpy(_menuBehind.data() + (size_t)y * c.width(), c.row(y), (size_t)c.width() * sizeof(u32));
+        }
+    }
+    restore();
+    drawMenu(c);
+    if (_dialog)
+        drawDialog(c);
+    return true;
 }
 
 void App::drawToast(Canvas& c) {
@@ -1056,40 +438,13 @@ void App::drawMain(Canvas& c) {
         return;
     }
     sys::Lock lock(_mutex);
-    auto rows = visibleRowsLocked();
+    auto rows = visibleRowsLocked(_tab);
     drawTopBar(c);
     drawColumns(c, rows);
 
     int count = (int)rows.size();
-    JobKind kind = _jobKind;
     if (count == 0) {
-        bool usb = false;
-        for (auto& drive : _drives)
-            usb = usb || drive.isUsb;
-        std::vector<std::string> places;
-        if (_settings.fromSd)
-            places.push_back("the SD card");
-        if (_settings.fromUsb && usb)
-            places.push_back("the USB drive");
-        if (_settings.fromPcNetwork || _settings.fromPcCable)
-            places.push_back("PCs sharing their games");
-        std::string listed;
-        for (size_t i = 0; i < places.size(); i++)
-            listed += (i == 0 ? "" : i + 1 == places.size() ? " and " : ", ") + places[i];
-        std::string where = !_settings.filesFolder.empty() ? "that folder" : places.empty() ? "nowhere" : listed;
-        bool scanning = !_scanned[_tab] || kind == JobKind::Starting || (kind == JobKind::Scanning && _scanningTab == _tab);
-        if (_tab == TabInstalled && !_console)
-            drawEmpty(c, "The console's games can't be read", _platform.consoleProblem(), false);
-        else if (scanning && _tab == TabInstalled)
-            drawEmpty(c, "Looking at what's installed", "", true);
-        else if (scanning)
-            drawEmpty(c, "Looking for game files", "Going through " + where + " for NSP, NSZ, XCI and XCZ files, and the folders of extracted games.", true);
-        else if (compressedHiddenLocked(_tab) > 0)
-            drawEmpty(c, "Everything here is done", format("%d %s hidden, with nothing left to do with them. The + button brings them back.", compressedHiddenLocked(_tab), compressedHiddenLocked(_tab) == 1 ? "game" : "games"), false);
-        else if (_tab == TabInstalled)
-            drawEmpty(c, "No games are installed", _hidden.empty() ? "" : "Games you've hidden can be brought back with the + button.", false);
-        else
-            drawEmpty(c, "No game files here", "NSP, NSZ, XCI and XCZ files and the folders of extracted games on " + where + " show up here. Where to look, in the + menu, chooses which of those.", false);
+        drawEmptyList(c);
     } else {
         c.setClip(Rect{0, ListTop, ScreenW, ListH});
         int focusY = ListTop + (int)lround(_focusShown * RowH - _scrollShown);
@@ -1123,6 +478,39 @@ void App::drawMain(Canvas& c) {
     drawFooter(c, rows);
 }
 
+/// What a list with nothing on it says instead, which depends on why there's nothing.
+void App::drawEmptyList(Canvas& c) {
+    bool usb = false;
+    for (auto& drive : _drives)
+        usb = usb || drive.isUsb;
+    std::vector<std::string> places;
+    if (_settings.fromSd)
+        places.push_back("the SD card");
+    if (_settings.fromUsb && usb)
+        places.push_back("the USB drive");
+    if (_settings.fromPcNetwork || _settings.fromPcCable)
+        places.push_back("PCs sharing their games");
+    std::string listed;
+    for (size_t i = 0; i < places.size(); i++)
+        listed += (i == 0 ? "" : i + 1 == places.size() ? " and " : ", ") + places[i];
+    std::string where = !_settings.filesFolder.empty() ? "that folder" : places.empty() ? "nowhere" : listed;
+    JobKind kind = _jobKind;
+    bool scanning = !_scanned[_tab] || kind == JobKind::Starting || (kind == JobKind::Scanning && _scanningTab == _tab);
+    int done = doneHiddenLocked(_tab);
+    if (_tab == TabInstalled && !_console)
+        drawEmpty(c, "The console's games can't be read", _platform.consoleProblem(), false);
+    else if (scanning && _tab == TabInstalled)
+        drawEmpty(c, "Looking at what's installed", "", true);
+    else if (scanning)
+        drawEmpty(c, "Looking for game files", "Going through " + where + " for NSP, NSZ, XCI and XCZ files, and the folders of extracted games.", true);
+    else if (done > 0)
+        drawEmpty(c, "Everything here is done", format("%d %s hidden, with nothing left to do with them. The + button brings them back.", done, done == 1 ? "game" : "games"), false);
+    else if (_tab == TabInstalled)
+        drawEmpty(c, "No games are installed", _hidden.empty() ? "" : "Games you've hidden can be brought back with the + button.", false);
+    else
+        drawEmpty(c, "No game files here", "NSP, NSZ, XCI and XCZ files and the folders of extracted games on " + where + " show up here. Where to look, in the + menu, chooses which of those.", false);
+}
+
 void App::drawFooter(Canvas& c, const std::vector<Row*>& rows) {
     const Theme& t = _dark ? DarkTheme : LightTheme;
     c.fill(Rect{0, FooterY, ScreenW, 1}, t.line);
@@ -1132,15 +520,15 @@ void App::drawFooter(Canvas& c, const std::vector<Row*>& rows) {
     JobKind kind = _jobKind;
     // A list that hasn't come up yet may only be waiting for another one to give way. What's being analyzed for another list is that list's business.
     bool scanningThis = _scanningTab == _tab && kind == JobKind::Scanning;
-    bool looking = kind == JobKind::Starting || scanningThis || (!_pickedNow && !_scanned[_tab]);
-    bool analyzing = _analystRunning && _analyzingTab == listTab() && !looking;
+    bool looking = kind == JobKind::Starting || scanningThis || !_scanned[_tab];
+    bool analyzing = _analystRunning && _analyzingTab == _tab && !looking;
     // What's going on for another list, as there's otherwise no telling anything is.
-    static const char* const ListNames[] = {"installed games", "game files", "game folders"};
+    static const char* const ListNames[] = {"installed games", "game files"};
     bool scanningOther = kind == JobKind::Scanning && _scanningTab != _tab && _scanningTab >= 0 && _scanningTab < TabSettings;
     std::string elsewhere;
     if (scanningOther)
         elsewhere = std::string("Also looking through ") + ListNames[_scanningTab.load()];
-    else if (_analystRunning && _analyzingTab != listTab())
+    else if (_analystRunning && _analyzingTab != _tab)
         elsewhere = "Also analyzing " + _analysisTitle;
 
     int ticked = 0, unknown = 0;
@@ -1167,7 +555,7 @@ void App::drawFooter(Canvas& c, const std::vector<Row*>& rows) {
         if (scanningOther)
             second = std::string("After ") + ListNames[_scanningTab.load()];
         else if (_analystRunning)
-            second += (second.empty() ? "" : "  \xC2\xB7  ") + std::string("Also analyzing ") + _analysisTitle;
+            second += (second.empty() ? "" : Dot) + std::string("Also analyzing ") + _analysisTitle;
         c.textFit(_font, Margin, Line2, second, 14.5f, Width, t.dim);
     } else if (!rows.empty()) {
         c.text(_font, Margin, Line1, format("%d of %d ticked", ticked, (int)rows.size()), 17, t.text, true);
@@ -1189,7 +577,7 @@ void App::drawFooter(Canvas& c, const std::vector<Row*>& rows) {
             second = "Nothing to gain";
         }
         if (!elsewhere.empty())
-            second += (second.empty() ? "" : "  \xC2\xB7  ") + elsewhere;
+            second += (second.empty() ? "" : Dot) + elsewhere;
         c.textFit(_font, Margin, Line2, second, 14.5f, Width, color);
     } else if (!elsewhere.empty()) {
         c.textFit(_font, Margin, Line2, elsewhere, 14.5f, Width, t.dim);
@@ -1198,21 +586,7 @@ void App::drawFooter(Canvas& c, const std::vector<Row*>& rows) {
     std::vector<Hint> hints;
     if (!rows.empty()) {
         hints.push_back({"A", "Tick", [this] { toggleRow(_focus[_tab]); }});
-        const char* tickLabel = "";
-        switch (nextTickActionLocked()) {
-            case TickAction::All:
-                tickLabel = "Tick all";
-                break;
-            case TickAction::None:
-                tickLabel = "Untick all";
-                break;
-            case TickAction::WorthIt:
-                tickLabel = "Worth it only";
-                break;
-        }
-        hints.push_back({"Y", tickLabel, [this] { cycleTicks(); }});
-    }
-    if (!rows.empty()) {
+        hints.push_back({"Y", tickActionLabel(nextTickActionLocked()), [this] { cycleTicks(); }});
         hints.push_back({"X", verb(), [this] { pressCompress(); }, ticked > 0});
     }
     hints.push_back({"+", "Menu", [this] { openMenu(); }});
@@ -1425,10 +799,7 @@ void App::drawBrowse(Canvas& c) {
     browser.scroll = std::max(0.0, std::min(browser.scroll, std::max(0.0, (double)count * EntryH - view)));
 
     if (count == 0) {
-        if (browser.picking)
-            drawEmpty(c, browser.path.empty() ? "Nothing to choose from" : "Nothing to install in here", browser.path.empty() ? "" : "Only folders and game files show up here.", false);
-        else
-            drawEmpty(c, browser.path.empty() ? "Nothing to choose from" : "No folders in here", browser.path.empty() ? "" : "This folder can be chosen as it is.", false);
+        drawEmpty(c, browser.path.empty() ? "Nothing to choose from" : "No folders in here", browser.path.empty() ? "" : "This folder can be chosen as it is.", false);
     } else {
         c.setClip(Rect{0, ListStart, ScreenW, view});
         int scrolled = (int)glideTowards(browser.scrollShown, browser.scroll);
@@ -1442,49 +813,21 @@ void App::drawBrowse(Canvas& c) {
             if (y + EntryH < ListStart || y > ListEnd)
                 continue;
             const Browser::Entry& entry = browser.entries[(size_t)i];
-            float textX = Margin + 44.0f;
-            if (entry.kind == Browser::Kind::Game) {
-                size_t ticked = (size_t)std::count_if(entry.members.begin(), entry.members.end(), [&](const std::string& path) { return browser.picked.count(path) > 0; });
-                drawTick(c, Margin + 16.0f, y + EntryH / 2.0f, 13, ticked == entry.members.size(), true);
-                // Some of its files, but not all.
-                if (ticked > 0 && ticked < entry.members.size())
-                    c.fillCircle(Margin + 16.0f, y + EntryH / 2.0f, 5, t.accent);
-                drawTile(c, entry.icon, entry.tile, entry.name, (int)Margin + 40, y + 6, EntryH - 12, 8);
-                textX = Margin + 40.0f + EntryH;
-            } else if (entry.kind == Browser::Kind::InGame) {
-                drawTick(c, Margin + 70.0f, y + EntryH / 2.0f, 11, browser.picked.count(entry.path) > 0, true);
-                textX = Margin + 96.0f;
-            } else if (entry.pickable) {
-                drawTick(c, Margin + 16.0f, y + EntryH / 2.0f, 13, browser.picked.count(entry.path) > 0, true);
-            } else {
-                // A folder, drawn simply.
-                Rect tab{Margin + 2, y + 16, 12, 5};
-                Rect body{Margin + 2, y + 20, 28, 19};
-                c.fillRound(tab, 2, t.dim);
-                c.fillRound(body, 3, entry.note.empty() ? t.dim : t.accent);
-            }
-            if (entry.kind == Browser::Kind::Plain) {
-                c.textFit(_font, textX, y + 35.0f, entry.name, 18.5f, 900, t.text);
-                if (entry.looking)
-                    c.textRight(_font, ScreenW - Margin, y + 35.0f, "Looking inside", 15, t.faint);
-                else if (!entry.note.empty())
-                    c.textRight(_font, ScreenW - Margin, y + 35.0f, entry.note, 15, t.accent);
-                else if (entry.size >= 0)
-                    c.textRight(_font, ScreenW - Margin, y + 35.0f, formatSize(entry.size), 15, t.dim);
-            } else {
-                // What it is and how big, on the right, and the name in what room is left.
-                std::string right = entry.note + (entry.size >= 0 ? (entry.note.empty() ? std::string() : std::string("  \xC2\xB7  ")) + formatSize(entry.size) : std::string());
-                float rightWidth = _font.measure(right, 15);
-                c.textRight(_font, ScreenW - Margin, y + 35.0f, right, 15, entry.kind == Browser::Kind::Game ? t.dim : t.faint);
-                c.textFit(_font, textX, y + 35.0f, entry.name, entry.kind == Browser::Kind::Game ? 18.5f : 16, ScreenW - Margin - textX - rightWidth - 24, t.text, entry.kind == Browser::Kind::Game);
-            }
+            // A folder, drawn simply.
+            Rect tab{Margin + 2, y + 16, 12, 5};
+            Rect body{Margin + 2, y + 20, 28, 19};
+            c.fillRound(tab, 2, t.dim);
+            c.fillRound(body, 3, entry.note.empty() ? t.dim : t.accent);
+            c.textFit(_font, Margin + 44.0f, y + 35.0f, entry.name, 18.5f, 900, t.text);
+            if (!entry.note.empty())
+                c.textRight(_font, ScreenW - Margin, y + 35.0f, entry.note, 15, t.accent);
             int topEdge = std::max(y, ListStart), bottomEdge = std::min(y + EntryH, ListEnd);
             if (bottomEdge > topEdge) {
                 _hits.push_back(Hit{Rect{0, topEdge, ScreenW, bottomEdge - topEdge}, [this, i] {
                     if (!_browser || i >= (int)_browser->entries.size())
                         return;
                     if (_browser->focus == i)
-                        browseChoose(i);
+                        browseInto(i);
                     else
                         _browser->focus = i;
                 }});
@@ -1496,18 +839,12 @@ void App::drawBrowse(Canvas& c) {
     c.fill(Rect{0, FooterY, ScreenW, 1}, t.line);
     std::vector<Hint> hints;
     if (count > 0) {
-        bool game = browser.focus < count && browser.entries[(size_t)browser.focus].members.size() > 1;
-        hints.push_back({"A", game ? "Tick the game" : browser.focus < count && browser.entries[(size_t)browser.focus].pickable ? "Tick" : "Open", [this] {
+        hints.push_back({"A", "Open", [this] {
             if (_browser)
-                browseChoose(_browser->focus);
+                browseInto(_browser->focus);
         }});
     }
-    if (browser.picking) {
-        hints.push_back({"X", browser.picked.empty() ? std::string("Install") : format("Install %d", (int)browser.picked.size()), [this] {
-            if (_browser)
-                browseUse();
-        }});
-    } else if (!browser.path.empty()) {
+    if (!browser.path.empty()) {
         hints.push_back({"X", "Use this folder", [this] {
             if (_browser)
                 browseUse();
@@ -1515,13 +852,8 @@ void App::drawBrowse(Canvas& c) {
     }
     if (!browser.useDefaultLabel.empty()) {
         hints.push_back({"Y", browser.useDefaultLabel, [this] {
-            if (!_browser)
-                return;
-            auto choose = _browser->choose;
-            _browser.reset();
-            _screen = _browseFrom;
-            _dirty = true;
-            choose("");
+            if (_browser)
+                browseUseDefault();
         }});
     }
     hints.push_back({"B", browser.path.empty() ? "Cancel" : "Up", [this] {
@@ -1710,16 +1042,7 @@ void App::drawNoKeys(Canvas& c) {
         c.textWrapped(_font, Left, y + 26, _keysProblem, 15, Width, 21, t.warn, 3);
 
     c.fill(Rect{0, FooterY, ScreenW, 1}, t.line);
-    drawHints(c, {{"A", "Try again", [this] {
-                       loadKeys();
-                       if (!_keysPath.empty()) {
-                           _screen = _settings.welcomed ? Screen::Main : Screen::Welcome;
-                           loadList();
-                           loadFileIndex();
-                           runInBackground(JobKind::Starting, [this] { startingUp(); });
-                       }
-                   }},
-                  {"+", "Quit", [this] { pressQuit(); }}});
+    drawHints(c, {{"A", "Try again", [this] { lookForKeysAgain(); }}, {"+", "Quit", [this] { pressQuit(); }}});
 }
 
 void App::drawDialog(Canvas& c) {

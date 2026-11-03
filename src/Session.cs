@@ -824,7 +824,7 @@ internal sealed class Session : IUiSink, IDisposable
 
         Reading("Looking through folders", 0, 0);
         var foundFolders = new List<string>();
-        var found = TitleSet.Expand(queued, notes, issues, foundFolders);
+        var found = TitleSet.Expand(queued, issues, foundFolders);
         List<string> files, folders;
         lock (_gate)
         {

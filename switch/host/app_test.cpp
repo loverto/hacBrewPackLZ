@@ -417,32 +417,6 @@ public:
         settle(20);
     }
 
-    void tap(int x, int y) {
-        // Whatever can be touched is worked out as it's drawn.
-        Canvas canvas(_pixels.data(), 1280, 720, 1280);
-        _app.draw(canvas);
-        InputState down;
-        down.touching = true;
-        down.touchX = x;
-        down.touchY = y;
-        frame(down);
-        frame();
-        settle(20);
-    }
-
-    void drag(int x, int fromY, int toY) {
-        InputState touch;
-        touch.touching = true;
-        touch.touchX = x;
-        int steps = 10;
-        for (int i = 0; i <= steps; i++) {
-            touch.touchY = fromY + (toY - fromY) * i / steps;
-            frame(touch);
-        }
-        frame();
-        settle(10);
-    }
-
     void waitUntilIdle(double seconds = 600) {
         // One thing can lead to another: only a while with nothing going on counts.
         double start = sys::now();
@@ -665,8 +639,7 @@ int runDemo(const std::string& keys, const std::string& folder, const std::strin
         person.press(ButtonPlus);
         person.shot(theme + "_menu_files");
         person.press(ButtonB);
-        person.press(ButtonL);
-        goToMenuRow(person, app, "Install from a file or folder");
+        goToMenuRow(person, app, "Only look in one folder");
         person.press(ButtonA);
         person.shot(theme + "_browse");
         person.press(ButtonA);
@@ -2975,7 +2948,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         }
     }
 
-    // The - button on the installed games: a file explorer to pick something out to install.
+    // A game file that's set to be saved as an NSP, installed from the + menu instead, and the folder chooser along the way.
     {
         sys::removeTree(root + "/console7");
         wipeData(root);
@@ -2996,42 +2969,46 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         Person person(app, shots);
         person.waitUntilIdle();
         report("nothing's installed to begin with", app.snapshot().rows.empty(), format("%d", (int)app.snapshot().rows.size()));
-        goToMenuRow(person, app, "Install from a file or folder");
+        person.press(ButtonR);
+        person.waitUntilIdle();
+        report("the game file is on the list, and nothing else", app.snapshot().rows.size() == 1, format("%d", (int)app.snapshot().rows.size()));
+
+        goToMenuRow(person, app, "Only look in one folder");
         person.press(ButtonA);
-        report("the + menu opens a file explorer", app.snapshot().screen == "Browse", app.snapshot().screen);
+        report("the + menu opens a folder chooser", app.snapshot().screen == "Browse", app.snapshot().screen);
         person.press(ButtonMinus);
         report("and - closes it", app.snapshot().screen == "Main", app.snapshot().screen);
-        goToMenuRow(person, app, "Install from a file or folder");
+        goToMenuRow(person, app, "Only look in one folder");
         person.press(ButtonA);
         person.press(ButtonA);
         App::Snapshot inside = app.snapshot();
         report("in folders", !inside.browseEntries.empty() && inside.browseEntries[0] == "games", inside.browseEntries.empty() ? "" : inside.browseEntries[0]);
         person.press(ButtonA);
         inside = app.snapshot();
-        report("with game files listed, and nothing else", inside.browseEntries.size() == 2 && inside.browseEntries[0] == "more" && inside.browseEntries[1] == "one to install.nsp", inside.browseEntries.empty() ? "" : inside.browseEntries.back());
-        person.press(ButtonX);
-        report("with nothing picked out, it says so", app.snapshot().toast.find("Tick") == 0 && app.snapshot().screen == "Browse", app.snapshot().toast);
-        person.press(ButtonDown);
+        report("with only folders listed", inside.browseEntries.size() == 1 && inside.browseEntries[0] == "more", inside.browseEntries.empty() ? "" : inside.browseEntries.back());
+        person.press(ButtonMinus);
+
+        goToMenuRow(person, app, "Install this game");
         person.press(ButtonA);
-        report("A ticks a file, rather than opening it", app.snapshot().browsing.find("/sd/games") != std::string::npos && app.snapshot().screen == "Browse", app.snapshot().browsing);
-        person.shot("real_pick_to_install");
-        person.press(ButtonX);
         bool asked = person.waitFor([&] { return !app.snapshot().dialog.empty(); }, 60);
-        report("installing what's ticked asks first", asked && app.snapshot().dialog == "Install this game?", app.snapshot().dialog);
-        person.shot("real_pick_confirm");
+        report("installing it asks first", asked && app.snapshot().dialog == "Install this game?", app.snapshot().dialog);
+        person.shot("real_install_confirm");
         person.press(ButtonB);
         person.settle();
-        report("saying no goes back to the explorer", app.snapshot().screen == "Browse" && app.snapshot().rows.empty(), app.snapshot().screen);
-        person.press(ButtonX);
+        report("saying no changes nothing", app.snapshot().screen == "Main" && console.listApplications().empty(), app.snapshot().screen);
+        goToMenuRow(person, app, "Install this game");
+        person.press(ButtonA);
         person.waitFor([&] { return !app.snapshot().dialog.empty(); }, 60);
         person.press(ButtonA);
         person.waitUntilIdle();
         report("and it installs", app.snapshot().resultsTitle == "Finished", app.snapshot().resultsTitle + " " + app.snapshot().resultsDetail);
-        person.shot("real_pick_results");
+        person.shot("real_install_results");
         person.press(ButtonA);
+        person.press(ButtonL);
         person.waitUntilIdle();
         person.settle();
-        report("back on the list of what's installed", app.snapshot().tab == 0 && app.snapshot().rows.size() == 1, format("%d", (int)app.snapshot().rows.size()));
+        report("on the list of what's installed", app.snapshot().tab == 0 && app.snapshot().rows.size() == 1, format("%d", (int)app.snapshot().rows.size()));
+        report("and the file is kept, as it was set to be saved", sys::exists(root + "/sd/games/one to install.nsp"));
         std::string problem = console.checkConsistent(keyset);
         report("and it's whole", problem.empty() && console.listApplications().size() == 1, problem);
         auto stray = console.strayFiles();

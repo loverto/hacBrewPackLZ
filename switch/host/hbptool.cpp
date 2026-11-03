@@ -39,7 +39,6 @@ struct Args {
     std::string nspDir;
     std::string outDir;
     std::string temp;
-    bool verbose = false;
     ConvertOptions options;
     std::vector<std::string> inputs;
 };

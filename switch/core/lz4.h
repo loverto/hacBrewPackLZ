@@ -9,8 +9,6 @@ namespace hbp {
 class Lz4Encoder {
 public:
     static constexpr int MaxBlockSize = 0x10000;
-    static constexpr int MinLevel = 1;
-    static constexpr int MaxLevel = 12;
 
     Lz4Encoder();
     ~Lz4Encoder();

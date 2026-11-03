@@ -420,12 +420,6 @@ internal sealed class Settings
             _values[flag] = value;
     }
 
-    public void ResetGroup(OptionGroup group)
-    {
-        foreach (var option in group.Options)
-            _values.Remove(option.Flag);
-    }
-
     /// <summary>Parses just the options a job reads, so it reports problems in the same words as the command line.</summary>
     public Options ToOptions(OptionUse use) => Options.Parse(ToArguments(use));
 

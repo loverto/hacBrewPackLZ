@@ -1247,39 +1247,43 @@ void copyOut(DataSource& source, i64 offset, i64 size, const std::string& path, 
     }
 }
 
-/// Goes through a game's files with everything there is. Threads on every core read, decrypt and check the game data as far ahead as memory allows, and
-/// more threads than that write it out, as most of what they do is wait for the file service, and creating a file takes far longer than what's in it.
-/// Small files, which there can be hundreds of thousands of, are read together in batches.
-void copyAllOut(DataSource& image, const std::vector<RomFsArchive::Entry>& files, const std::string& folder, std::set<std::string>& seen, Progress& progress) {
+/// Read from the game data in one go, and shared among the files written from it.
+struct Block {
+    Bytes data;
+    std::atomic<size_t> left{0};
+};
+
+/// A file large enough to be written a piece at a time, by whichever writers get to its pieces.
+struct LargeOutput {
+    std::string path;
+    i64 size = 0;
+    sys::Mutex mutex;
+    std::unique_ptr<sys::File> file;
+    std::atomic<int> left{0};
+};
+
+/// A small file, or a piece of a large one, and where it is in the block it's read into.
+struct OutputItem {
+    std::shared_ptr<Block> block;
+    size_t at = 0;
+    i64 size = 0;
+    std::string path;
+    std::shared_ptr<LargeOutput> large;
+    i64 fileOffset = 0;
+};
+
+/// What's read in one go: a piece of a large file, or small files next to each other.
+struct Span {
+    i64 offset = 0, length = 0;
+    std::vector<OutputItem> items;
+};
+
+/// Small files, which there can be hundreds of thousands of, are read together in batches, and large ones in pieces.
+std::vector<Span> spansFor(const std::vector<RomFsArchive::Entry>& files, const std::string& folder, std::set<std::string>& seen) {
     Progress preparing("Getting its files ready", (i64)files.size());
     constexpr i64 LargeFile = 1 << 20;
     constexpr i64 PieceBytes = 8 << 20;
     constexpr i64 BatchBytes = 16 << 20;
-    constexpr i64 LeastAhead = 128LL << 20, MostAhead = 1LL << 30;
-
-    struct Block {
-        Bytes data;
-        std::atomic<size_t> left{0};
-    };
-    struct LargeOutput {
-        std::string path;
-        i64 size = 0;
-        sys::Mutex mutex;
-        std::unique_ptr<sys::File> file;
-        std::atomic<int> left{0};
-    };
-    struct Item {
-        std::shared_ptr<Block> block;
-        size_t at = 0;
-        i64 size = 0;
-        std::string path;
-        std::shared_ptr<LargeOutput> large;
-        i64 fileOffset = 0;
-    };
-    struct Span {
-        i64 offset = 0, length = 0;
-        std::vector<Item> items;
-    };
 
     std::vector<Span> spans;
     for (size_t index = 0; index < files.size();) {
@@ -1294,7 +1298,7 @@ void copyAllOut(DataSource& image, const std::vector<RomFsArchive::Entry>& files
                 Span span;
                 span.offset = first.offset + done;
                 span.length = std::min(PieceBytes, first.size - done);
-                Item item;
+                OutputItem item;
                 item.size = span.length;
                 item.large = large;
                 item.fileOffset = done;
@@ -1309,7 +1313,7 @@ void copyAllOut(DataSource& image, const std::vector<RomFsArchive::Entry>& files
         i64 end = first.offset;
         for (; index < files.size() && files[index].size < LargeFile && files[index].offset + files[index].size - first.offset <= BatchBytes; index++) {
             const RomFsArchive::Entry& file = files[index];
-            Item item;
+            OutputItem item;
             item.at = (size_t)(file.offset - first.offset);
             item.size = file.size;
             item.path = targetPath(folder, file.path, seen);
@@ -1319,10 +1323,18 @@ void copyAllOut(DataSource& image, const std::vector<RomFsArchive::Entry>& files
         span.length = end - first.offset;
         spans.push_back(std::move(span));
     }
+    return spans;
+}
+
+/// Goes through a game's files with everything there is. Threads on every core read, decrypt and check the game data as far ahead as memory allows, and
+/// more threads than that write it out, as most of what they do is wait for the file service, and creating a file takes far longer than what's in it.
+void copyAllOut(DataSource& image, const std::vector<RomFsArchive::Entry>& files, const std::string& folder, std::set<std::string>& seen, Progress& progress) {
+    constexpr i64 LeastAhead = 128LL << 20, MostAhead = 1LL << 30;
+    std::vector<Span> spans = spansFor(files, folder, seen);
 
     sys::Mutex mutex;
     sys::CondVar changed;
-    std::deque<Item> queue;
+    std::deque<OutputItem> queue;
     i64 ahead = 0, written = 0, filesWritten = 0;
     bool readingDone = false;
     std::exception_ptr failure;
@@ -1335,7 +1347,7 @@ void copyAllOut(DataSource& image, const std::vector<RomFsArchive::Entry>& files
         changed.wakeAll();
     };
 
-    auto writeOne = [&](Item& item) {
+    auto writeOne = [&](OutputItem& item) {
         if (item.large) {
             sys::File* output;
             {
@@ -1366,38 +1378,38 @@ void copyAllOut(DataSource& image, const std::vector<RomFsArchive::Entry>& files
             writer->join();
     };
     try {
-    for (int i = 0; i < sys::FileThreads; i++) {
-        writers.emplace_back(new sys::Thread);
-        writers.back()->start([&, i] {
-            try {
-                while (true) {
-                    Item item;
-                    {
+        for (int i = 0; i < sys::FileThreads; i++) {
+            writers.emplace_back(new sys::Thread);
+            writers.back()->start([&, i] {
+                try {
+                    while (true) {
+                        OutputItem item;
+                        {
+                            sys::Lock lock(mutex);
+                            while (queue.empty() && !readingDone && !failure)
+                                changed.wait(mutex);
+                            if (failure || queue.empty())
+                                return;
+                            item = std::move(queue.front());
+                            queue.pop_front();
+                        }
+                        checkStop();
+                        writeOne(item);
                         sys::Lock lock(mutex);
-                        while (queue.empty() && !readingDone && !failure)
-                            changed.wait(mutex);
-                        if (failure || queue.empty())
-                            return;
-                        item = std::move(queue.front());
-                        queue.pop_front();
+                        written += item.size;
+                        progress.report(written, written);
+                        if (!item.large || item.fileOffset + item.size >= item.large->size)
+                            sink().files(++filesWritten, (i64)files.size());
+                        if (--item.block->left == 0) {
+                            ahead -= (i64)item.block->data.size();
+                            changed.wakeAll();
+                        }
                     }
-                    checkStop();
-                    writeOne(item);
-                    sys::Lock lock(mutex);
-                    written += item.size;
-                    progress.report(written, written);
-                    if (!item.large || item.fileOffset + item.size >= item.large->size)
-                        sink().files(++filesWritten, (i64)files.size());
-                    if (--item.block->left == 0) {
-                        ahead -= (i64)item.block->data.size();
-                        changed.wakeAll();
-                    }
+                } catch (...) {
+                    fail(std::current_exception());
                 }
-            } catch (...) {
-                fail(std::current_exception());
-            }
-        }, sys::workerCore(i), 1 << 18, true);
-    }
+            }, sys::workerCore(i), 1 << 18, true);
+        }
     } catch (...) {
         // Whichever ones did start are waiting to be told there's nothing more coming.
         endWriters();

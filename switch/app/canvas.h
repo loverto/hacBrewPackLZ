@@ -11,7 +11,6 @@ namespace hbp {
 struct Color {
     u8 r = 0, g = 0, b = 0, a = 255;
     Color withAlpha(int alpha) const { return Color{r, g, b, (u8)(a * alpha / 255)}; }
-    static Color mix(Color from, Color to, double t);
 };
 
 struct Rect {
@@ -19,7 +18,6 @@ struct Rect {
     int right() const { return x + w; }
     int bottom() const { return y + h; }
     bool contains(int px, int py) const { return px >= x && py >= y && px < right() && py < bottom(); }
-    Rect inset(int by) const { return Rect{x + by, y + by, w - by * 2, h - by * 2}; }
 };
 
 struct Image {
@@ -40,8 +38,6 @@ public:
     bool hasFaces() const;
 
     float measure(const std::string& text, float size, bool bold = false);
-    float ascent(float size) const;
-    float lineHeight(float size) const;
 
     struct Glyph {
         int left = 0, top = 0, w = 0, h = 0;

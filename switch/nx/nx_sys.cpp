@@ -178,17 +178,6 @@ File::File(const std::string& path, Mode mode, i64 sizeHint) {
 
 File::~File() { close(); }
 
-File::File(File&& other) noexcept : _impl(other._impl) { other._impl = nullptr; }
-
-File& File::operator=(File&& other) noexcept {
-    close();
-    _impl = other._impl;
-    other._impl = nullptr;
-    return *this;
-}
-
-bool File::isOpen() const { return _impl != nullptr; }
-
 i64 File::size() {
     if (_impl->remote)
         return _impl->remote->size();

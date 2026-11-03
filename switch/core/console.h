@@ -139,9 +139,6 @@ class Replacer {
 public:
     Replacer(ConsoleApi& console, std::string journalFolder) : _console(console), _journalFolder(std::move(journalFolder)) {}
 
-    /// Space this will need at its peak on the storage the title is on.
-    static i64 spaceNeeded(i64 estimatedOutput);
-
     /// Whether this console can read compressed games is best found out before any time goes on one, and only takes finding out the once.
     /// A small test copy is written, read back through the firmware's own code, and taken away again. Throws if that doesn't work.
     void checkConsole(Storage storage, const ConvertOptions& options, const Keyset& keyset);
