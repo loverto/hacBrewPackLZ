@@ -124,20 +124,7 @@ A game that's already stored compressed, with no update to make part of it, does
 
 There's no reading the card's own tables from here the way Everything does on Windows, but the idea is the same: answer from what's already been noted down, instead of going to the disk. What's in each game file is noted down the first time it's seen, with its icon. After that, bringing the lists up to date only takes going through the folders, a level at a time with all the cores working on it, and asking for nothing but names, and only a file that's new or has changed in size gets opened. **Refresh the list** in the + menu looks at all of it again. Opening one takes a few small reads, several at a time. Its hash trees don't get read for it, as all it's after is a name and an icon. Nothing else about a game file gets opened until there's something to do with it. Installed games work the same way, and the names and icons of those it hasn't seen get read several at a time as well.
 
-## How far it's been tested
-
-On a real console it has listed installed games, game files and game folders, analyzed them, compressed installed games and game folders, extracted a game with thousands of files, and deleted folders. Everything else has been tried on a PC against a pretend console, so these are the first things to suspect if something goes wrong:
-
-- Writing without a temporary file, which registers a new copy under a temporary name to read it back, and changes the name afterwards.
-- The hash levels coming after the data in what gets written. LibHac reads them, and the firmware's own code says it goes by the header, but only a console can say for sure. The test copy finds out before any game is touched.
-- Reading names and icons straight from a game's files, with the system's service to fall back on.
-- USB drives, and anything to do with the network.
-- Reading installed games straight from the file system, with the content manager to fall back on.
-- Using the fourth processor core, and whether the home menu stays as quick as it should while that's going on.
-- Installing from game files, uninstalling, and replacing an installed game that has DLC.
-- Telling the console which version of a game counts after installing it, so it doesn't ask for an update.
-
-What's been learned on a console:
+## What's been learned on a console
 
 - With Atmosphere, everything the app reads and writes goes through its fs.mitm module, which has been seen to abort, taking the console with it, when several requests overlap. So the app sends one at a time. It only costs a little, as the file service runs on one core anyway.
 - Creating and opening some files has come back as "out of handles" (2001-0106), at no particular time, and the app asks again. When it's always the same file, a disk check of the SD card is worth doing.

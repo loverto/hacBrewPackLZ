@@ -2,7 +2,7 @@
 
 Makes your games smaller, right on the console. It lists what's installed and the games that aren't, as files or extracted folders on the SD card, USB drives or a PC, says how much each would save, and compresses the ones you tick.
 
-**This is a beta.** It has been used on a real console, but not everything it does has been tried there yet. Keep copies of anything you'd mind losing, and start with one small game.
+**This is a beta.** Keep copies of anything you'd mind losing, and start with one small game.
 
 ## What you need
 
@@ -47,4 +47,4 @@ The original game stays until the new copy has been checked, even if the power g
 
 ## More
 
-[Everything in detail](DETAILS.md): every setting, how it works, what's been tested on a console, and how to build and test it.
+[Everything in detail](DETAILS.md): every setting, how it works, and how to build and test it.

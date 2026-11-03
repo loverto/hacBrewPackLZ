@@ -4,7 +4,7 @@ Everything about the PC versions that the [README](../README.md) leaves out.
 
 ## Ways to use it
 
-**The GUI** is `hacbrewpacklz-gui.exe`, for Windows. Drop game files or folders on it, pick them with **Add files** or **Add folder**, or use **Search a location** to look through a folder or drive and tick the ones you want. A game folder, with exefs, romfs and control in it, is built into an NSP like any other game. Then choose **Analyze**, to see what each would save, or **Compress**. The arrow on **Compress** has **Send to Switch** and **Extract to folders**. **Options** has the settings, and the **...** menu has checking an NSP. It follows Windows' light or dark setting and shows a long job on its taskbar button.
+**The GUI** is `hacbrewpacklz-gui.exe`, for Windows. Drop game files or folders on it, pick them with **Add files** or **Add folder**, or use **Search a location** to look through a folder or drive and tick the ones you want. A game folder, with exefs, romfs and control in it, is built into an NSP like any other game. Then choose **Analyze**, to see what each would save, or **Compress**. The arrow on **Compress** has **Send to Switch** and **Extract to folders**. **Options** has the settings, and the **...** menu has checking an NSP. It follows Windows' light or dark setting and shows a long job on its taskbar button. Being drawn directly on the Windows API, it isn't visible to screen readers.
 
 **The home screen** is what you get by double clicking `hacbrewpacklz.exe` or dropping files on it. It takes over the console window and stays open until you press Q. It draws itself to fit, so you can resize the window to anything without the text wrapping. Drop files or folders on it, or press **P** to type a path. Along the bottom are the keys for what comes next, such as **A** to analyze and **C** to compress, and **O** for the options. Everything else is under **M**, More: sending to a Switch, extracting, checking an NSP and help, each with a key that also works by itself. On Linux and Mac, `hacbrewpacklz menu` opens it.
 
@@ -188,22 +188,6 @@ Smaller blocks cost some size but mean less decoding for small reads, which coul
 `hactool` and `nstool` do not understand the compression layer and report the RomFS section as corrupt. This also happens with retail NCAs that use compression, and it does not mean the NSP is bad. LibHac based tools (`hactoolnet`, Ryujinx) read these NCAs, and so does `hacbrewpacklz verify`.
 
 Only Application NSPs are built, as with hacBrewPack. Update and DLC NSPs are not supported.
-
-## Test status
-
-- **Without compression**, NCAs are byte-identical to hacBrewPack's across its options, so everything except the compression layer matches a tool known to work on hardware.
-- **With compression**, every build was read back by LibHac, an independent implementation, and every file compared with its source. See [tests/README.md](../tests/README.md).
-- **Against retail NCAs**, a retail compressed game uses the same layout this tool writes: 64 KiB blocks, 0x10 physical alignment, merged raw runs with a physical size of -1, and a 16 KiB aligned table. The one difference is that retail restarts blocks at each file, while this tool uses a fixed grid.
-- **Repacking retail games**, a base with a classic update (726 files, 6.1 GB) and a retail compressed base with a retail compressed update (2,117 files, 6.7 GB) both came out byte-identical to LibHac's own patching of the originals. The second NSP is smaller than the retail base alone: 2.14 GiB against 2.32 GiB.
-- **Repacked games on a real console**: a repacked retail game has been installed and run on a console, and works (2026-10-30).
-- **On a real console**, the self-test below passes (2026-10-30), so the firmware's own FS driver mounts the compression layer and returns the correct bytes for sequential, unaligned, very large and random reads. A full game has not been reported yet, and no retail compressed NCA was available to compare the layout against.
-- **The home screen** has been driven in a real console window from 133 columns down to a tiny window, with a file dropped on it and a job run, and nothing wrapped or reached the edge.
-- **The GUI** has been walked through window by window with a real job, the Stop button, closing part way through, and a real drag and drop. Being drawn directly on the Windows API, it isn't visible to screen readers.
-- **NSZ, XCI and XCZ**: the tests generate all of them with the real Zstandard library, in every layout, and each must give the same NSP byte for byte as the NSP it came from. A real solid retail NSZ of a base game and its update was also tested: the NSP built from them was identical byte for byte to the one built from the matching NSPs, compressed and uncompressed. So was a real cartridge dump holding a game and its update: its NSP was identical to the one built from the same NCAs copied out into NSPs, and its files matched LibHac's own patching of the originals. No real XCZ or block NSZ was available to test: those were generated following how `nsz` lays them out, so please report any that won't open.
-- **The Zstandard decoder** was written for this tool and checked against the real library on every kind of frame, then on thousands of deliberately damaged copies, which it must refuse or decode without crashing.
-- **On Linux**, run under WSL1, the x64 build produced NCAs byte-identical to the Windows build's from the same input, and `verify` passed.
-- **On Mac**, the builds have never been run. They have only been confirmed to be valid programs for their processors.
-- **The Switch version** has been used on a real console, compressing several games in a row. Its engine gives the same bytes as this tool on every format and setting, and its replacing of installed games and its whole interface are also tested on a PC against a pretend console, including a power cut at each step. What came after that first use is only tested that way so far, and the hash levels coming after the data have been read back by LibHac, but not yet by a console. See [its page](../switch/README.md).
 
 ## Testing on a console
 
