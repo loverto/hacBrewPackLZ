@@ -25,7 +25,8 @@ internal static class LocalNames
     /// <summary>Makes one name usable as a file name here. Returns the same string when it needs no change.</summary>
     public static string ForFileSystem(string name)
     {
-        if (!OperatingSystem.IsWindows())
+        // Android's shared storage and memory cards take no more than Windows does.
+        if (!OperatingSystem.IsWindows() && !OperatingSystem.IsAndroid())
             return name;
 
         var clean = new StringBuilder(name.Length);

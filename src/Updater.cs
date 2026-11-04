@@ -25,6 +25,8 @@ internal static class Updater
     /// <summary>What this program is called among the files of a release.</summary>
     private static string ReleaseFileName()
     {
+        if (OperatingSystem.IsAndroid())
+            return "hacbrewpacklz-android.apk";
         if (OperatingSystem.IsLinux())
             return "hacbrewpacklz-linux-x64";
         if (OperatingSystem.IsMacOS())
@@ -53,9 +55,15 @@ internal static class Updater
         }
     }
 
+    /// <summary>
+    /// On Android an app can't replace itself: the checked package is handed over, with its version, for Android to
+    /// install once the person agrees. It only accepts it signed by the same key as the app already there.
+    /// </summary>
+    public static Action<byte[], string>? InstallPackage { get; set; }
+
     private static (bool, string) Install()
     {
-        string path = Environment.ProcessPath ?? throw new ToolException("this copy can't tell where it's stored");
+        string path = InstallPackage is not null ? "" : Environment.ProcessPath ?? throw new ToolException("this copy can't tell where it's stored");
         using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(10) };
         http.DefaultRequestHeaders.UserAgent.ParseAdd(AppInfo.Name);
         byte[] Get(string url) => http.GetByteArrayAsync(url).GetAwaiter().GetResult();
@@ -96,6 +104,12 @@ internal static class Updater
         byte[] program = Get(source + name);
         if (Convert.ToHexString(SHA256.HashData(program)).ToLowerInvariant() != expected)
             throw new ToolException("what was downloaded isn't what the release says it should be, so it wasn't installed");
+
+        if (InstallPackage is { } install)
+        {
+            install(program, version);
+            return (true, $"Version {version} is ready to install.");
+        }
 
         string fresh = path + ".new", old = path + ".old";
         File.WriteAllBytes(fresh, program);

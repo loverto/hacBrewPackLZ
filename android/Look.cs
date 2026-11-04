@@ -1,0 +1,232 @@
+using Android.Content;
+using Android.Content.Res;
+using Android.Graphics;
+using Android.Graphics.Drawables;
+using Android.Util;
+using Android.Views;
+using Android.Widget;
+
+namespace HacBrewPackLz;
+
+internal enum Style
+{
+    Primary,
+    Secondary,
+    Ghost,
+}
+
+/// <summary>The same colours as the Windows GUI, light or dark as the phone is set.</summary>
+internal sealed record Palette(
+    Color Background, Color Surface, Color Hover, Color Border, Color StrongBorder,
+    Color Text, Color SubText, Color Faint, Color Accent, Color AccentPressed, Color OnAccent,
+    Color Good, Color Warn, Color Bad, Color WarnSurface);
+
+/// <summary>Sizes, colours and the few kinds of control the screens are made of.</summary>
+internal static class Look
+{
+    private static readonly Palette Light = new(
+        Hex(0xE6E8EB), Hex(0xFFFFFF), Hex(0xDADDE2), Hex(0xC9CDD3), Hex(0x868D96),
+        Hex(0x15171A), Hex(0x454A51), Hex(0x61676F), Hex(0x0A6878), Hex(0x07505C), Hex(0xFFFFFF),
+        Hex(0x1B6E34), Hex(0x865A00), Hex(0xB42222), Hex(0xFCE9C0));
+
+    private static readonly Palette Dark = new(
+        Hex(0x1C1D20), Hex(0x26282C), Hex(0x2E3035), Hex(0x35383D), Hex(0x50545B),
+        Hex(0xECEDEF), Hex(0xA4A8AF), Hex(0x70747B), Hex(0x3FB8C6), Hex(0x31A3B1), Hex(0x0A2226),
+        Hex(0x6DCB8C), Hex(0xE3B566), Hex(0xEF7F79), Hex(0x36301F));
+
+    public static Palette P { get; private set; } = Light;
+
+    private static float _density = 1;
+
+    private static Color Hex(int rgb) => new((byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb);
+
+    /// <summary>Called as each screen is made, so it follows the phone's light or dark setting.</summary>
+    public static void Refresh(Context context)
+    {
+        var configuration = context.Resources!.Configuration!;
+        P = (configuration.UiMode & UiMode.NightMask) == UiMode.NightYes ? Dark : Light;
+        _density = context.Resources.DisplayMetrics!.Density;
+    }
+
+    public static int Dp(float value) => (int)Math.Round(value * _density);
+
+    public static TextView Text(Context context, string text, float sp, Color color, bool bold = false)
+    {
+        var view = new TextView(context) { Text = text };
+        view.SetTextSize(ComplexUnitType.Sp, sp);
+        view.SetTextColor(color);
+        if (bold)
+            view.SetTypeface(Typeface.Create("sans-serif-medium", TypefaceStyle.Normal), TypefaceStyle.Normal);
+        return view;
+    }
+
+    public static Drawable Rounded(Color fill, float radiusDp, Color? stroke = null) => Rounded(fill, radiusDp, radiusDp, stroke);
+
+    /// <summary>A rounded box whose left and right corners can differ, so two buttons can sit together as one.</summary>
+    public static Drawable Rounded(Color fill, float leftDp, float rightDp, Color? stroke = null)
+    {
+        var shape = new GradientDrawable();
+        shape.SetColor(fill);
+        float l = Dp(leftDp), r = Dp(rightDp);
+        shape.SetCornerRadii([l, l, r, r, r, r, l, l]);
+        if (stroke is { } line)
+            shape.SetStroke(Math.Max(Dp(1), 1), line);
+        return shape;
+    }
+
+    /// <summary>A box with each corner rounded as given, such as a panel rounded only along its top.</summary>
+    public static Drawable Corners(Color fill, float topLeft, float topRight, float bottomRight, float bottomLeft)
+    {
+        var shape = new GradientDrawable();
+        shape.SetColor(fill);
+        float a = Dp(topLeft), b = Dp(topRight), c = Dp(bottomRight), d = Dp(bottomLeft);
+        shape.SetCornerRadii([a, a, b, b, c, c, d, d]);
+        return shape;
+    }
+
+    /// <summary>Whether there's room to put the list and what to do with it side by side, as with the phone on its side.</summary>
+    public static bool Wide(Context context)
+    {
+        var configuration = context.Resources!.Configuration!;
+        return configuration.ScreenWidthDp >= 600 || configuration.ScreenWidthDp > configuration.ScreenHeightDp && configuration.ScreenWidthDp >= 480;
+    }
+
+    /// <summary>A button with words, and an icon before them when that makes it quicker to find.</summary>
+    public static Button Button(Context context, string text, Style style, Action click, int icon = 0, float leftRadius = 8, float rightRadius = 8)
+    {
+        var p = P;
+        var button = new Button(context) { Text = text, Gravity = GravityFlags.Center };
+        button.SetAllCaps(false);
+        button.SetTextSize(ComplexUnitType.Sp, 15);
+        button.SetTypeface(Typeface.Create("sans-serif-medium", TypefaceStyle.Normal), TypefaceStyle.Normal);
+        button.SetMinWidth(0);
+        button.SetMinimumWidth(0);
+        button.SetMinHeight(Dp(48));
+        button.SetMinimumHeight(Dp(48));
+        button.SetPadding(Dp(14), 0, Dp(14), 0);
+        // A word broken over two lines reads as two words.
+        button.SetSingleLine(true);
+        button.Ellipsize = Android.Text.TextUtils.TruncateAt.End;
+        button.StateListAnimator = null;
+        var (fill, textColor, stroke) = style switch
+        {
+            Style.Primary => (p.Accent, p.OnAccent, (Color?)null),
+            Style.Secondary => (p.Surface, p.Text, p.StrongBorder),
+            _ => (Color.Transparent, p.Text, (Color?)null),
+        };
+        var ripple = new RippleDrawable(ColorStateList.ValueOf(style == Style.Primary ? p.AccentPressed : p.Hover),
+            Rounded(fill, leftRadius, rightRadius, stroke), Rounded(Color.White, leftRadius, rightRadius));
+        button.Background = ripple;
+        var colors = new ColorStateList([[-Android.Resource.Attribute.StateEnabled], []], [p.Faint.ToArgb(), textColor.ToArgb()]);
+        button.SetTextColor(colors);
+        Label(button, text, icon);
+        button.Click += (_, _) => click();
+        return button;
+    }
+
+    /// <summary>
+    /// A button's words, with an icon drawn in line before them, so the two stay together in the middle however wide the
+    /// button is. 0 is no icon.
+    /// </summary>
+    public static void Label(Button button, string text, int icon)
+    {
+        if (icon == 0)
+        {
+            button.Text = text;
+            return;
+        }
+        var drawable = button.Context!.GetDrawable(icon)!.Mutate()!;
+        int size = Dp(20);
+        drawable.SetBounds(0, 0, size, size);
+        // The words' own colour, as greying out the whole button covers being turned off.
+        drawable.SetTint(button.TextColors!.DefaultColor);
+        var label = new Android.Text.SpannableString(text.Length > 0 ? "  " + text : " ");
+        var align = OperatingSystem.IsAndroidVersionAtLeast(29) ? Android.Text.Style.SpanAlign.Center : Android.Text.Style.SpanAlign.Baseline;
+        label.SetSpan(new Android.Text.Style.ImageSpan(drawable, align), 0, 1, Android.Text.SpanTypes.ExclusiveExclusive);
+        button.TextFormatted = label;
+    }
+
+    /// <summary>A round button with only an icon, for what's always in the same place, like Options at the top.</summary>
+    public static ImageButton IconButton(Context context, int icon, string description, Action click)
+    {
+        var p = P;
+        var button = new ImageButton(context) { ContentDescription = description };
+        button.SetImageResource(icon);
+        button.ImageTintList = ColorStateList.ValueOf(p.Text);
+        button.SetScaleType(ImageView.ScaleType.Center);
+        var round = new GradientDrawable();
+        round.SetShape(ShapeType.Oval);
+        round.SetColor(Color.White);
+        button.Background = new RippleDrawable(ColorStateList.ValueOf(p.Hover), null, round);
+        button.TooltipText = description;
+        button.Click += (_, _) => click();
+        return button;
+    }
+
+    public static LinearLayout.LayoutParams Square(int dp) => new(Dp(dp), Dp(dp));
+
+    /// <summary>Greys a button out as a whole, as a filled one would otherwise look as ready as ever.</summary>
+    public static void Enable(View view, bool enabled)
+    {
+        view.Enabled = enabled;
+        view.Alpha = enabled ? 1f : 0.45f;
+    }
+
+    public static LinearLayout Row(Context context, GravityFlags gravity = GravityFlags.CenterVertical)
+    {
+        var row = new LinearLayout(context) { Orientation = Android.Widget.Orientation.Horizontal };
+        row.SetGravity(gravity);
+        return row;
+    }
+
+    public static LinearLayout Column(Context context) => new(context) { Orientation = Android.Widget.Orientation.Vertical };
+
+    public static LinearLayout.LayoutParams Wrap(int left = 0, int top = 0, int right = 0, int bottom = 0)
+    {
+        var layout = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WrapContent, ViewGroup.LayoutParams.WrapContent);
+        layout.SetMargins(left, top, right, bottom);
+        return layout;
+    }
+
+    public static LinearLayout.LayoutParams Fill(int left = 0, int top = 0, int right = 0, int bottom = 0)
+    {
+        var layout = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent);
+        layout.SetMargins(left, top, right, bottom);
+        return layout;
+    }
+
+    /// <summary>Blank room along a row, pushing what follows to the end. It has no height of its own, as a plain view would take all there is.</summary>
+    public static LinearLayout.LayoutParams Gap() => new(0, 0, 1);
+
+    /// <summary>Takes whatever room is left along a row or column.</summary>
+    public static LinearLayout.LayoutParams Stretch(bool across) =>
+        across ? new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WrapContent, 1) : new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, 0, 1);
+
+    /// <summary>
+    /// Since Android 15 apps draw under the status and navigation bars, so what's on the edges is moved in from them.
+    /// A panel along the bottom goes on under the navigation bar instead, with only what's on it moved up.
+    /// </summary>
+    public static void KeepClearOfBars(View root, View? bottom = null)
+    {
+        // Before Android 11 the window already stops short of the bars.
+        if (!OperatingSystem.IsAndroidVersionAtLeast(30))
+            return;
+        int left = root.PaddingLeft, top = root.PaddingTop, right = root.PaddingRight, under = root.PaddingBottom;
+        int panelBottom = bottom?.PaddingBottom ?? 0;
+        root.SetOnApplyWindowInsetsListener(new InsetListener((view, insets) =>
+        {
+            var bars = insets.GetInsets(WindowInsets.Type.SystemBars() | WindowInsets.Type.DisplayCutout());
+            var keyboard = insets.GetInsets(WindowInsets.Type.Ime());
+            int floor = Math.Max(bars.Bottom, keyboard.Bottom);
+            bool panelShown = bottom is { Visibility: ViewStates.Visible };
+            view.SetPadding(left + bars.Left, top + bars.Top, right + bars.Right, under + (panelShown ? 0 : floor));
+            bottom?.SetPadding(bottom.PaddingLeft, bottom.PaddingTop, bottom.PaddingRight, panelBottom + floor);
+            return WindowInsets.Consumed!;
+        }));
+    }
+
+    private sealed class InsetListener(Func<View, WindowInsets, WindowInsets> apply) : Java.Lang.Object, View.IOnApplyWindowInsetsListener
+    {
+        public WindowInsets OnApplyWindowInsets(View view, WindowInsets insets) => apply(view, insets);
+    }
+}

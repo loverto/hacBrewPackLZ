@@ -13,6 +13,9 @@ internal static class Sender
 {
     public const int TcpPort = 25870;
     public const int BeaconPort = 25871;
+
+    /// <summary>What the Switch lists it as. A phone's own name, which Android doesn't give .NET.</summary>
+    public static string MachineName { get; set; } = Environment.MachineName;
     private const string BeaconMagic = "HBPZ1";
     private const int RequestHeader = 4 + 4 + 8 + 8 + 4;
     private const int LargestRead = 16 << 20;
@@ -75,7 +78,7 @@ internal static class Sender
         if (listener is null)
             throw new ToolException("Couldn't start sharing over the network: the ports it uses are taken.");
 
-        Ui.Info($"Sharing {roots.Count} {(roots.Count == 1 ? "item" : "items")} with the Switch as {Environment.MachineName}:");
+        Ui.Info($"Sharing {roots.Count} {(roots.Count == 1 ? "item" : "items")} with the Switch as {MachineName}:");
         foreach (var root in roots)
             Ui.Info($"  {root.Value}");
         Ui.Info("");
@@ -85,7 +88,7 @@ internal static class Sender
             Ui.Info("Over a USB cable, Windows needs the WinUSB or libusbK driver for the Switch, which Zadig installs, the same one DBI uses.");
 
         var sent = watch ?? new SendWatch();
-        sent.Started(Environment.MachineName, port);
+        sent.Started(MachineName, port);
         var answers = new SendAnswers(inside => Resolve(roots, inside), keys ?? (() => Keyset.Load(Keyset.Find(null))));
         // The tests connect straight to the port, and leave the cable and the Switch on the network to whatever else is sending.
         bool quiet = Environment.GetEnvironmentVariable("HBP_SEND_UNANNOUNCED") == "1";
@@ -105,7 +108,7 @@ internal static class Sender
     /// <summary>Says it's there, every second, to every network it's on.</summary>
     private static void Announce(int port, CancellationToken token)
     {
-        byte[] message = Encoding.UTF8.GetBytes($"{BeaconMagic} {port} {Environment.MachineName}");
+        byte[] message = Encoding.UTF8.GetBytes($"{BeaconMagic} {port} {MachineName}");
         using var udp = new UdpClient { EnableBroadcast = true };
         while (!token.IsCancellationRequested)
         {
@@ -209,7 +212,7 @@ internal static class Sender
                     switch (command)
                     {
                         case Command.Hello:
-                            answer = Encoding.UTF8.GetBytes($"{AppInfo.Name} {AppInfo.Version}\n{Environment.MachineName}");
+                            answer = Encoding.UTF8.GetBytes($"{AppInfo.Name} {AppInfo.Version}\n{MachineName}");
                             break;
                         case Command.List:
                             (status, answer) = List(roots, inside);

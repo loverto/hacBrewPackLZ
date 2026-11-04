@@ -38,8 +38,12 @@ internal sealed class NspWriter : IDisposable
         _file.Position = _dataStart;
 
         // On Windows these also cover Ctrl-Break and closing the console window, so a stopped build leaves no partial file.
-        foreach (var signal in new[] { PosixSignal.SIGINT, PosixSignal.SIGQUIT, PosixSignal.SIGHUP, PosixSignal.SIGTERM })
-            _signals.Add(PosixSignalRegistration.Create(signal, _ => Abandon()));
+        // Android apps get no signals: they're stopped from the app, which cleans up the same way.
+        if (!OperatingSystem.IsAndroid())
+        {
+            foreach (var signal in new[] { PosixSignal.SIGINT, PosixSignal.SIGQUIT, PosixSignal.SIGHUP, PosixSignal.SIGTERM })
+                _signals.Add(PosixSignalRegistration.Create(signal, _ => Abandon()));
+        }
     }
 
     public static long HeaderSize(int contentCount)
