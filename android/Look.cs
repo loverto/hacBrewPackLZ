@@ -24,10 +24,11 @@ internal sealed record Palette(
 /// <summary>Sizes, colours and the few kinds of control the screens are made of.</summary>
 internal static class Look
 {
+    // No pure white: cards are a soft off-white on a deeper grey, so the screen isn't glaring. Text stays at 4.5:1 or more.
     private static readonly Palette Light = new(
-        Hex(0xE6E8EB), Hex(0xFFFFFF), Hex(0xDADDE2), Hex(0xC9CDD3), Hex(0x868D96),
-        Hex(0x15171A), Hex(0x454A51), Hex(0x61676F), Hex(0x0A6878), Hex(0x07505C), Hex(0xFFFFFF),
-        Hex(0x1B6E34), Hex(0x865A00), Hex(0xB42222), Hex(0xFCE9C0));
+        Hex(0xD8DBDF), Hex(0xECEEF1), Hex(0xDEE1E5), Hex(0xC3C7CD), Hex(0x7A818A),
+        Hex(0x15171A), Hex(0x41464D), Hex(0x5A6068), Hex(0x0A6878), Hex(0x07505C), Hex(0xFFFFFF),
+        Hex(0x1B6E34), Hex(0x7C5400), Hex(0xB42222), Hex(0xF0DFB8));
 
     private static readonly Palette Dark = new(
         Hex(0x1C1D20), Hex(0x26282C), Hex(0x2E3035), Hex(0x35383D), Hex(0x50545B),

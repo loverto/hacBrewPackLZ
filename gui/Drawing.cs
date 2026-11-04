@@ -65,10 +65,11 @@ internal sealed record Palette(
 internal static class Theme
 {
     // Text is at least 4.5:1 against whatever it's drawn on, and outlines of things to click at least 3:1.
+    // No pure white: cards are a soft off-white on a deeper grey, so a large window isn't glaring.
     private static readonly Palette Light = new(
-        Rgb.Hex(0xE6E8EB), Rgb.Hex(0xFFFFFF), Rgb.Hex(0xDADDE2), Rgb.Hex(0xCBCFD5), Rgb.Hex(0xC9CDD3), Rgb.Hex(0x868D96),
-        Rgb.Hex(0x15171A), Rgb.Hex(0x454A51), Rgb.Hex(0x61676F), Rgb.Hex(0x0A6878), Rgb.Hex(0x0B7285), Rgb.Hex(0x07505C), Rgb.Hex(0xFFFFFF),
-        Rgb.Hex(0x1B6E34), Rgb.Hex(0x865A00), Rgb.Hex(0xB42222), Rgb.Hex(0xFCE9C0));
+        Rgb.Hex(0xD8DBDF), Rgb.Hex(0xECEEF1), Rgb.Hex(0xDEE1E5), Rgb.Hex(0xCED2D7), Rgb.Hex(0xC3C7CD), Rgb.Hex(0x7A818A),
+        Rgb.Hex(0x15171A), Rgb.Hex(0x41464D), Rgb.Hex(0x5A6068), Rgb.Hex(0x0A6878), Rgb.Hex(0x0B7285), Rgb.Hex(0x07505C), Rgb.Hex(0xFFFFFF),
+        Rgb.Hex(0x1B6E34), Rgb.Hex(0x7C5400), Rgb.Hex(0xB42222), Rgb.Hex(0xF0DFB8));
 
     private static readonly Palette Dark = new(
         Rgb.Hex(0x1C1D20), Rgb.Hex(0x26282C), Rgb.Hex(0x2E3035), Rgb.Hex(0x36393E), Rgb.Hex(0x35383D), Rgb.Hex(0x50545B),
