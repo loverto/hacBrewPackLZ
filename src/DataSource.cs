@@ -4,6 +4,19 @@ namespace HacBrewPackLz;
 
 internal sealed class ToolException(string message) : Exception(message);
 
+/// <summary>What went wrong with one game, whatever it was, as against having been asked to stop.</summary>
+internal static class Failures
+{
+    public static bool IsStop(Exception e) =>
+        e is OperationCanceledException || e is AggregateException all && all.Flatten().InnerExceptions.All(i => i is OperationCanceledException);
+
+    /// <summary>The usual failures say what they are. Anything else is a fault in this program, and says so.</summary>
+    public static string Describe(Exception e) =>
+        e is ToolException or IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException or AggregateException
+            ? e.Message
+            : $"Something unexpected went wrong ({e.GetType().Name}): {e.Message}";
+}
+
 /// <summary>
 /// Read-only random access bytes. Everything that ends up in an NCA is described as a chain of these, so
 /// source files are only ever opened for reading and are never copied or edited on disk.

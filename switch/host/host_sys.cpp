@@ -87,7 +87,15 @@ void File::setSize(i64 size) {
         throw ToolError(format("Couldn't resize '%s'", _impl->path.c_str()));
 }
 
-bool File::reserve(i64) { return false; }
+/// As the SD card does it, so that what sets room aside gets tested: the file is that size until it's put right at the end.
+bool File::reserve(i64 size) {
+    try {
+        setSize(size);
+        return true;
+    } catch (const ToolError&) {
+        return false;
+    }
+}
 
 static void seekTo(FILE* file, i64 offset) {
 #ifdef _WIN32
@@ -187,7 +195,7 @@ void makeDirectories(const std::string& path) {
     fs::create_directories(toPath(path), error);
 }
 
-i64 outOfHandlesCount() { return 0; }
+Refusals refusals() { return {}; }
 
 void makeDirectory(const std::string& path) {
     std::error_code error;

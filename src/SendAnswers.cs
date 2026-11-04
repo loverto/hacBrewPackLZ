@@ -109,9 +109,10 @@ internal sealed class SendAnswers(Func<string, string?> resolve, Func<Keyset> ke
                     {
                         answer = work();
                     }
-                    catch (Exception e) when (e is ToolException or IOException or UnauthorizedAccessException or CryptographicException or InvalidDataException)
+                    catch (Exception)
                     {
-                        // The Switch then has a go itself, and says what's wrong if it's the same there.
+                        // The Switch then has a go itself, and says what's wrong if it's the same there. Whatever it was, it mustn't take this
+                        // thread down, which would take the whole program with it in the middle of sending.
                         answer = Failed;
                     }
                     _answers[key] = answer;

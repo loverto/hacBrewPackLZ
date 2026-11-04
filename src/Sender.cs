@@ -258,8 +258,9 @@ internal static class Sender
                             break;
                     }
                 }
-                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                catch (Exception e) when (e is not OperationCanceledException)
                 {
+                    // One request that can't be answered is a failure for the Switch to hear about, not the end of the program.
                     status = Status.Failed;
                     answer = [];
                 }

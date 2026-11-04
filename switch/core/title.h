@@ -280,7 +280,12 @@ private:
     i64 _position;
     i64 _ncaStart = 0;
     std::vector<FileRecord> _files;
-    bool _reserved = false;
+    /// Room is set aside a step at a time as the file reaches it, rather than all of it at once, and what's written gets flushed as it goes:
+    /// if the console goes down part way through, the card has as little as possible left half done.
+    void makeRoomFor(i64 end);
+    bool _setsAside = false;
+    i64 _setAside = 0;
+    i64 _unflushed = 0;
     bool _finished = false;
 };
 

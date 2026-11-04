@@ -102,24 +102,26 @@ struct File::Impl {
     ::Mutex position = {};
 };
 
-std::atomic<i64> g_outOfHandles{0};
+std::atomic<i64> g_refusals[2];
 
-/// Creating and opening files has been seen to come back as being out of handles, 2001-0106, at no particular time, even when hardly anything else
-/// was going on. It hasn't been worked out why, and asking again is worth a try before giving up on the file.
+/// Creating and opening files has been seen to be turned down by the kernel at no particular time, even when hardly anything else was going on,
+/// with 2001-0106. That's an invalid memory state, not being out of handles, which is 2001-0105, though it was long taken for that. Why it happens
+/// hasn't been worked out, so each time is counted for the log, and asking again is worth a try before giving up on the file.
 template <typename Attempt>
-Result askAgainIfOutOfHandles(Attempt attempt) {
-    constexpr Result OutOfHandles = MAKERESULT(1, 106);
+Result askAgainIfRefused(Attempt attempt) {
+    constexpr Result OutOfHandles = MAKERESULT(Module_Kernel, KernelError_OutOfHandles);
+    constexpr Result InvalidMemoryState = MAKERESULT(Module_Kernel, KernelError_InvalidMemoryState);
     constexpr int MostTries = 10;
     Result rc = attempt();
-    for (int i = 0; i < MostTries && rc == OutOfHandles; i++) {
-        g_outOfHandles++;
+    for (int i = 0; i < MostTries && (rc == OutOfHandles || rc == InvalidMemoryState); i++) {
+        g_refusals[rc == OutOfHandles ? 0 : 1]++;
         sleepMs(50);
         rc = attempt();
     }
     return rc;
 }
 
-i64 outOfHandlesCount() { return g_outOfHandles; }
+Refusals refusals() { return Refusals{g_refusals[0], g_refusals[1]}; }
 
 File::File(const std::string& path, Mode mode, i64 sizeHint) {
     if (remote::isRemote(path)) {
@@ -155,22 +157,22 @@ File::File(const std::string& path, Mode mode, i64 sizeHint) {
             throw ToolError(format("Couldn't create '%s' (%s)", path.c_str(), codeOf(rc).c_str()));
     } else if (mode == Mode::Create) {
         fsFsDeleteFile(fs, inner(path));
-        rc = askAgainIfOutOfHandles([&] { return fsFsCreateFile(fs, inner(path), 0, sizeHint >= LargestPlainFile ? FsCreateOption_BigFile : 0); });
+        rc = askAgainIfRefused([&] { return fsFsCreateFile(fs, inner(path), 0, sizeHint >= LargestPlainFile ? FsCreateOption_BigFile : 0); });
         if (R_FAILED(rc))
             throw ToolError(format("Couldn't create '%s' (%s)", path.c_str(), codeOf(rc).c_str()));
     } else if (mode == Mode::Sized) {
         u32 option = sizeHint >= LargestPlainFile ? FsCreateOption_BigFile : 0;
-        rc = askAgainIfOutOfHandles([&] { return fsFsCreateFile(fs, inner(path), sizeHint, option); });
+        rc = askAgainIfRefused([&] { return fsFsCreateFile(fs, inner(path), sizeHint, option); });
         if (R_FAILED(rc)) {
             fsFsDeleteFile(fs, inner(path));
-            rc = askAgainIfOutOfHandles([&] { return fsFsCreateFile(fs, inner(path), sizeHint, option); });
+            rc = askAgainIfRefused([&] { return fsFsCreateFile(fs, inner(path), sizeHint, option); });
         }
         if (R_FAILED(rc))
             throw ToolError(format("Couldn't create '%s' (%s)", path.c_str(), codeOf(rc).c_str()));
     }
     std::unique_ptr<Impl> impl(new Impl);
     impl->path = path;
-    rc = askAgainIfOutOfHandles([&] { return fsFsOpenFile(fs, inner(path), mode == Mode::Read ? FsOpenMode_Read : mode == Mode::Sized ? FsOpenMode_Write : FsOpenMode_Read | FsOpenMode_Write | FsOpenMode_Append, &impl->file); });
+    rc = askAgainIfRefused([&] { return fsFsOpenFile(fs, inner(path), mode == Mode::Read ? FsOpenMode_Read : mode == Mode::Sized ? FsOpenMode_Write : FsOpenMode_Read | FsOpenMode_Write | FsOpenMode_Append, &impl->file); });
     if (R_FAILED(rc))
         throw ToolError(format("Couldn't open '%s' (%s)", path.c_str(), codeOf(rc).c_str()));
     _impl = impl.release();
@@ -362,7 +364,7 @@ std::vector<DirEntry> list(const std::string& path, bool sizes) {
     }
     FsDir dir;
     // Having to say how large each file is takes the card extra work.
-    if (R_FAILED(askAgainIfOutOfHandles([&] { return fsFsOpenDirectory(sdCard(), inner(path), FsDirOpenMode_ReadDirs | FsDirOpenMode_ReadFiles | (sizes ? 0 : FsDirOpenMode_NoFileSize), &dir); })))
+    if (R_FAILED(askAgainIfRefused([&] { return fsFsOpenDirectory(sdCard(), inner(path), FsDirOpenMode_ReadDirs | FsDirOpenMode_ReadFiles | (sizes ? 0 : FsDirOpenMode_NoFileSize), &dir); })))
         return entries;
     constexpr int Batch = 32;
     std::unique_ptr<FsDirectoryEntry[]> batch(new FsDirectoryEntry[Batch]);
@@ -390,7 +392,7 @@ i64 fileSize(const std::string& path) {
         return stat(path.c_str(), &info) == 0 ? (i64)info.st_size : -1;
     }
     FsFile file;
-    if (R_FAILED(askAgainIfOutOfHandles([&] { return fsFsOpenFile(sdCard(), inner(path), FsOpenMode_Read, &file); })))
+    if (R_FAILED(askAgainIfRefused([&] { return fsFsOpenFile(sdCard(), inner(path), FsOpenMode_Read, &file); })))
         return -1;
     s64 size = -1;
     fsFileGetSize(&file, &size);

@@ -50,8 +50,14 @@ bool isDirectory(const std::string& path);
 std::vector<DirEntry> list(const std::string& path, bool sizes = true);
 /// Negative if it isn't there.
 i64 fileSize(const std::string& path);
-/// How many times the system has said it was out of handles, 2001-0106, and been asked again. For the log.
-i64 outOfHandlesCount();
+/// How many times the kernel has turned down opening or creating a file, and been asked again, for the log: as being out of handles
+/// (2001-0105), and for an invalid memory state (2001-0106).
+struct Refusals {
+    i64 outOfHandles = 0;
+    i64 memoryState = 0;
+    i64 total() const { return outOfHandles + memoryState; }
+};
+Refusals refusals();
 
 /// How many threads wait on files at once. With custom firmware, everything goes through its fs.mitm module, shared with the whole system, which has
 /// been seen to abort, and take the console with it, under more than this. It isn't worth finding out how much more it would take.

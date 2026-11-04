@@ -497,6 +497,7 @@ private:
     Replacer replacer();
     bool consoleReadsWhatsMade(const std::vector<std::string>& keys);
     void compress(const std::vector<std::string>& keys);
+    std::string batteryTooLow();
     std::string compressSummary(double seconds);
     void compressOne(const Row& row, ResultLine& result, bool& leftOut);
     void compressInstalled(const Row& row, const SizeEstimate& estimate, const ConvertOptions& options, ResultLine& result);
@@ -754,6 +755,7 @@ private:
     std::string _logPath;
     i64 _logPosition = 0;
     double _logClosedAt = 0;
+    i64 _refusalsLogged = 0;
     /// What's said before there's any knowing whether there's to be a log, which is in the settings.
     std::vector<std::string> _earlyLog;
     bool _logDecided = false;

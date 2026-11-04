@@ -78,10 +78,11 @@ internal static class Batch
                     extractor!.Run(job, set);
                 }
             }
-            catch (Exception e) when (e is ToolException or IOException or UnauthorizedAccessException or CryptographicException or AggregateException)
+            catch (Exception e) when (!Failures.IsStop(e))
             {
+                // Whatever it was, it's this game that couldn't be done, and the rest still get their turn.
                 failures++;
-                Ui.Error($"FAILED: {e.Message}");
+                Ui.Error($"FAILED: {Failures.Describe(e)}");
             }
         }
 

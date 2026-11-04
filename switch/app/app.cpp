@@ -117,8 +117,6 @@ void App::shutdown() {
     }
     if (!_closedDown && _log) {
         _closedDown = true;
-        if (sys::outOfHandlesCount() > 0)
-            logLine(format("Asked again %lld times after being told it was out of handles", (long long)sys::outOfHandlesCount()));
         logLine("Closing");
         logFolder(_platform.dataFolder());
     }
@@ -136,13 +134,20 @@ void App::logLine(const std::string& text) {
     }
     if (!_log)
         return;
+    // Said as soon as it's known rather than at the end, which a console that goes down never gets to.
+    sys::Refusals refused = sys::refusals();
+    if (refused.total() > _refusalsLogged) {
+        _refusalsLogged = refused.total();
+        line += format("[%7.1f] The system has turned down opening a file, and been asked again: %lld times as out of handles (2001-0105), %lld for an invalid memory state (2001-0106)\n", sys::now(), (long long)refused.outOfHandles, (long long)refused.memoryState);
+    }
     try {
         _log->write(_logPosition, line.data(), line.size());
         _logPosition += (i64)line.size();
         _log->flush();
         // If the console goes down, what's in a file that's still open can go with it, and the file too. Going through the lists is where that's been seen.
+        // Closing it costs the card a change to its folder each time, so it's at most once a second, even while the lines come thick and fast.
         double now = sys::now();
-        if (_jobKind == JobKind::Scanning || _jobKind == JobKind::Extracting || now - _logClosedAt >= 1) {
+        if (now - _logClosedAt >= 1) {
             _logClosedAt = now;
             _log.reset();
             sys::commit(_logPath);

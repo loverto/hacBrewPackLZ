@@ -753,7 +753,24 @@ NspOutput::NspOutput(std::string path, int contentCount, i64 sizeHint)
     : _path(std::move(path)), _partPath(_path + ".part"), _file(_partPath, sys::File::Mode::Create, sizeHint), _dataStart(headerSize(contentCount)), _expectedFiles(contentCount + 1), _position(_dataStart) {
     Bytes reserved((size_t)_dataStart);
     _file.write(0, reserved.data(), reserved.size());
-    _reserved = sizeHint > 0 && _file.reserve(sizeHint);
+    _setsAside = sizeHint > 0;
+}
+
+namespace {
+/// Steps that keep the file in few pieces, while each change to the card's allocation table stays small.
+constexpr i64 SetAsideStep = 1LL << 30;
+constexpr i64 FlushEvery = 256LL << 20;
+}  // namespace
+
+void NspOutput::makeRoomFor(i64 end) {
+    if (!_setsAside || end <= _setAside)
+        return;
+    i64 wanted = std::max(end, _setAside + SetAsideStep);
+    // Near the end of what's free, it can still fit if it doesn't ask for more than it needs.
+    if (_file.reserve(wanted) || (wanted > end && _file.reserve(wanted = end)))
+        _setAside = wanted;
+    else
+        _setsAside = false;
 }
 
 NspOutput::~NspOutput() {
@@ -769,8 +786,14 @@ NcaStream& NspOutput::beginNca(const char*, i64, const char*) {
 }
 
 void NspOutput::write(const void* data, size_t size) {
+    makeRoomFor(_position + (i64)size);
     _file.write(_position, data, size);
     _position += (i64)size;
+    _unflushed += (i64)size;
+    if (_unflushed >= FlushEvery) {
+        _file.flush();
+        _unflushed = 0;
+    }
 }
 
 void NspOutput::overwrite(i64 offset, const void* data, size_t size) { _file.write(_ncaStart + offset, data, size); }
@@ -807,7 +830,7 @@ void NspOutput::finish(const ContentMeta&, const NcaInfo&) {
     }
     memcpy(h + 0x10 + _files.size() * PfsEntrySize, strings.data(), strings.size());
     _file.write(0, header.data(), header.size());
-    if (_reserved)
+    if (_setAside > 0)
         _file.setSize(_position);
     _file.flush();
     _file.close();

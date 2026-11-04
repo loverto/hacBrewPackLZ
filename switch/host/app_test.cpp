@@ -1830,6 +1830,23 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         App::Snapshot snapshot = app.snapshot();
         report("the file is listed", snapshot.rows.size() == 1, format("%d", (int)snapshot.rows.size()));
 
+        // A battery that's run low stops it before the next game, rather than letting the console run flat in the middle of writing.
+        auto namesIn = [](const std::string& folder) {
+            std::set<std::string> names;
+            for (auto& entry : sys::list(folder))
+                names.insert(entry.name);
+            return names;
+        };
+        std::set<std::string> outputBefore = namesIn(root + "/output");
+        platform.battery = 12;
+        person.press(ButtonX);
+        person.press(ButtonA);
+        person.waitUntilIdle();
+        report("a low battery stops it before the next game", app.snapshot().resultsTitle == "Stopped" && app.snapshot().resultsDetail.find("battery") != std::string::npos, app.snapshot().resultsTitle + " " + app.snapshot().resultsDetail);
+        report("and nothing was written", namesIn(root + "/output") == outputBefore);
+        person.press(ButtonA);
+        platform.battery = 80;
+
         person.press(ButtonX);
         person.shot("real_files_confirm");
         person.press(ButtonA);

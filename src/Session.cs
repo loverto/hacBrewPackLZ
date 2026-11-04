@@ -760,11 +760,12 @@ internal sealed class Session : IUiSink, IDisposable
             {
                 Update(row.Key, work(jobs, row));
             }
-            catch (Exception e) when (e is ToolException or IOException or UnauthorizedAccessException or CryptographicException)
+            catch (Exception e) when (!Failures.IsStop(e))
             {
+                // Whatever it was, it's this game that couldn't be done, and the rest still get their turn.
                 failures++;
-                Ui.Error($"FAILED: {e.Message}");
-                string message = e.Message;
+                string message = Failures.Describe(e);
+                Ui.Error($"FAILED: {message}");
                 Update(row.Key, r => r with { State = RowState.Failed, Failure = message });
             }
         }

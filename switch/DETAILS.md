@@ -127,7 +127,8 @@ There's no reading the card's own tables from here the way Everything does on Wi
 ## What's been learned on a console
 
 - With Atmosphere, everything the app reads and writes goes through its fs.mitm module, which has been seen to abort, taking the console with it, when several requests overlap. So the app sends one at a time. It only costs a little, as the file service runs on one core anyway.
-- Creating and opening some files has come back as "out of handles" (2001-0106), at no particular time, and the app asks again. When it's always the same file, a disk check of the SD card is worth doing.
+- Creating and opening some files has been turned down with 2001-0106, at no particular time, and the app asks again. That code is an invalid memory state, not being out of handles (2001-0105), though it was long taken for that, and why it happens hasn't been worked out. The log says so as soon as it happens, with how many times. When it's always the same file, a disk check of the SD card is worth doing.
+- If the console goes down part way through writing, the SD card can be left with its allocation table half done, which only a disk check on a PC puts right. So a file being written gets its room set aside a gigabyte at a time rather than all at once, what's written is flushed every 256 MB, both to the card and to the console's own storage, and a job stops before the next game once the battery is under 15% and the console isn't plugged in.
 - Each file or folder created or deleted on an SD card takes several milliseconds, so a game with thousands of small files takes minutes to extract or delete, whatever the processor does.
 - A crash or a hard reset can lose files that were open at the time, which may be why settings and logs went missing.
 

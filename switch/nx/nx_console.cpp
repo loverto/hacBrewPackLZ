@@ -182,8 +182,12 @@ public:
     }
 
     ~NxWriter() override {
-        if (_created)
+        if (_created) {
+            // Atmosphere's ncm flushes a placeholder before deleting it, but nothing says every version of it does, and closing one with
+            // writes not yet flushed brings the whole console down.
+            flushWrites();
             ncmContentStorageDeletePlaceHolder(_storage, &_placeholder);
+        }
     }
 
     std::string token() const override { return toHex(_placeholder.uuid.uuid, sizeof(_placeholder.uuid.uuid)); }
@@ -201,8 +205,12 @@ public:
             in += n;
             offset += (i64)n;
             size -= n;
+            _unflushed += (i64)n;
         }
         _end = std::max(_end, end);
+        // Otherwise all of it could be waiting in ncm's open file until the end, and lost with it if the console goes down before then.
+        if (_unflushed >= FlushEvery)
+            flushWrites();
     }
 
     void setSize(i64 size) override {
@@ -234,6 +242,7 @@ public:
 private:
     /// It grows in large steps, so that it stays in as few pieces as possible.
     static constexpr i64 GrowBy = 1LL << 30;
+    static constexpr i64 FlushEvery = 256LL << 20;
 
     void grow(i64 end) {
         if (_exact)
@@ -256,6 +265,7 @@ private:
     void flushWrites() {
         if (hosversionAtLeast(3, 0, 0))
             ncmContentStorageFlushPlaceHolder(_storage);
+        _unflushed = 0;
     }
 
     void registerAs(const NcmContentId& content) {
@@ -276,6 +286,7 @@ private:
     bool _exact;
     i64 _size;
     i64 _end = 0;
+    i64 _unflushed = 0;
     bool _created = false;
     NcmContentId _held;
     bool _isHeld = false;

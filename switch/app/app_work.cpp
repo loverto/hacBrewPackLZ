@@ -25,6 +25,7 @@ constexpr const char* StepFirmware = "Read it back";
 constexpr const char* StepSwap = "Swap it in";
 
 const char* const NotEnoughMemory = "There isn't enough memory for this one";
+const char* const Unexpected = "Something unexpected went wrong: ";
 
 }  // namespace
 
@@ -664,16 +665,33 @@ bool App::consoleReadsWhatsMade(const std::vector<std::string>& keys) {
     return true;
 }
 
+/// A long job on battery can run the console flat, which cuts the card off in the middle of writing. Before each game it stops while there's
+/// still plenty left, saying why. Empty if it can go on.
+std::string App::batteryTooLow() {
+    constexpr int StopBelow = 15;
+    int battery = _platform.batteryPercent();
+    if (battery < 0 || battery >= StopBelow || _platform.isCharging())
+        return "";
+    return format("The battery got down to %d%%, so it stopped before the next game. Plug the console in to carry on.", battery);
+}
+
 void App::compress(const std::vector<std::string>& keys) {
     double started = sys::now();
     if (!consoleReadsWhatsMade(keys))
         return;
 
     bool stopped = false;
+    std::string lowBattery;
     std::vector<std::string> installed;
     bool savedFile = false;
     for (auto& key : keys) {
         if (_stopAfterGame) {
+            stopped = true;
+            break;
+        }
+        lowBattery = batteryTooLow();
+        if (!lowBattery.empty()) {
+            logLine(lowBattery);
             stopped = true;
             break;
         }
@@ -709,6 +727,11 @@ void App::compress(const std::vector<std::string>& keys) {
         } catch (const std::bad_alloc&) {
             state = RowState::Failed;
             result.message = _memoryLimited ? "There isn't enough memory for this one here. Hold R while starting a game to open this app with all the memory there is" : NotEnoughMemory;
+            logLine(copy.name + ": " + result.message);
+        } catch (const std::exception& e) {
+            // Whatever it was, it's this game that couldn't be done, and the rest still get their turn, and their results.
+            state = RowState::Failed;
+            result.message = std::string(Unexpected) + e.what();
             logLine(copy.name + ": " + result.message);
         }
 
@@ -769,6 +792,8 @@ void App::compress(const std::vector<std::string>& keys) {
     closeOpenJob();
 
     std::string detail = compressSummary(sys::now() - started);
+    if (!lowBattery.empty())
+        detail = lowBattery + " " + detail;
     if (_settings.deleteInstalled && !installed.empty())
         deleteInstalledFiles(installed, detail);
     saveList();
@@ -870,9 +895,13 @@ void App::compressOne(const Row& row, ResultLine& result, bool& leftOut) {
         compressFiles(row, estimate, options, result);
 }
 
-/// A little over what a game is expected to come to, which decides what kind of file it gets, and how much room is set aside for it.
-static i64 sizeHintFor(const SizeEstimate& estimate) {
+/// A little over what one title's file is expected to come to, which decides what kind of file it gets: on a FAT32 card, one of 4 GB or more
+/// has to be split. The estimate is for the whole row, a game with its update and DLC, so each file gets its own share of it, and never less
+/// than what goes into it, as a DLC can compress less than the game does.
+static i64 sizeHintFor(const SizeEstimate& estimate, i64 titleBytes) {
     i64 expected = estimate.outputBytes + estimate.marginBytes;
+    if (estimate.inputBytes > 0 && titleBytes > 0)
+        expected = std::max(titleBytes, (i64)((double)titleBytes * (double)expected / (double)estimate.inputBytes));
     return expected + expected / 16;
 }
 
@@ -883,7 +912,7 @@ void App::compressInstalled(const Row& row, const SizeEstimate& estimate, const 
         auto loaded = loadGame(row.application);
         for (auto& job : loaded->set->jobs) {
             std::string path = joinPath(folder, outputFileName(job, *loaded->set, options));
-            NspOutput nsp(path, (int)job.contents.size(), sizeHintFor(estimate));
+            NspOutput nsp(path, (int)job.contents.size(), sizeHintFor(estimate, job.inputBytes));
             TitleConverter(options, _keyset).run(job, nsp);
             result.after += nsp.outputBytes();
             logLine("Saved " + path);
@@ -935,7 +964,7 @@ void App::buildExtracted(const Row& row, const SizeEstimate& estimate, const Con
     std::string folder = nspFolder();
     needRoomIn(folder, estimate.outputBytes + estimate.marginBytes);
     std::string path = joinPath(folder, game.outputFileName(options));
-    NspOutput nsp(path, game.contentCount(), sizeHintFor(estimate));
+    NspOutput nsp(path, game.contentCount(), sizeHintFor(estimate, game.inputBytes));
     TitleConverter(options, _keyset).build(game, nsp);
     result.after = nsp.outputBytes();
     logLine("Saved " + path);
@@ -969,7 +998,7 @@ void App::compressFiles(const Row& row, const SizeEstimate& estimate, const Conv
         std::string path = name;
         for (int copy = 1; sys::exists(path); copy++)
             path = name.substr(0, name.size() - 4) + (copy == 1 ? std::string(" (repacked).nsp") : format(" (repacked %d).nsp", copy));
-        NspOutput nsp(path, (int)job->contents.size(), sizeHintFor(estimate));
+        NspOutput nsp(path, (int)job->contents.size(), sizeHintFor(estimate, job->inputBytes));
         TitleConverter(options, _keyset).run(*job, nsp);
         result.after += nsp.outputBytes();
         logLine("Saved " + path);
@@ -1052,8 +1081,15 @@ void App::workThrough(const std::vector<std::string>& keys, const char* whenItFa
     double started = sys::now();
     bool stopped = false;
     int failed = 0;
+    std::string lowBattery;
     for (auto& key : keys) {
         if (_stopAfterGame) {
+            stopped = true;
+            break;
+        }
+        lowBattery = batteryTooLow();
+        if (!lowBattery.empty()) {
+            logLine(lowBattery);
             stopped = true;
             break;
         }
@@ -1084,6 +1120,8 @@ void App::workThrough(const std::vector<std::string>& keys, const char* whenItFa
             fail(e.what());
         } catch (const std::bad_alloc&) {
             fail(NotEnoughMemory);
+        } catch (const std::exception& e) {
+            fail(std::string(Unexpected) + e.what());
         }
         if (stopped)
             break;
@@ -1091,7 +1129,8 @@ void App::workThrough(const std::vector<std::string>& keys, const char* whenItFa
         _results.push_back(result);
         endGameLocked();
     }
-    finishJob(stopped ? "Stopped" : failed > 0 ? "Finished, with problems" : "Finished", summary(failed, sys::now() - started));
+    std::string detail = summary(failed, sys::now() - started);
+    finishJob(stopped ? "Stopped" : failed > 0 ? "Finished, with problems" : "Finished", lowBattery.empty() ? detail : lowBattery + " " + detail);
 }
 
 /// What a game's work is done on: the titles of an installed game, or of the files of a game file's row with its DLC.
