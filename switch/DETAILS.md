@@ -4,15 +4,16 @@ Everything the [Switch page](README.md) leaves out.
 
 ## Using it
 
-There are three lists and the settings, and L and R go between them, all the way round:
+There are two lists, and L and R go between them:
 
 - **Installed games**: what's on the console.
-- **Game files**: every NSP, NSZ, XCI and XCZ, and every game extracted to a folder, on the SD card, USB drives, and PCs running `hacbrewpacklz send`, or in one folder if you choose one. On the SD card, the folders of the system and of custom firmware, and `config`, where homebrew keeps its settings, are left out. A PC on the USB cable is only listed once `send` there has answered. A PC's games come up by themselves as soon as it's heard from, and go when it stops sharing. The PC also works out what's in its files and how small they'd get, which is a good deal faster than reading them across the network. **Where to look**, in the + menu, chooses which of those it looks in. Each game is one entry, with its update and DLC; other copies of it are noted on it, under + → This game → About this game. Of copies just as new, the one used is on the SD card, then a USB drive, then a PC on the USB cable, then one over the network. A PC on both the cable and the network is only looked in on the cable. A copy this has already compressed, as new as the original, takes its place, and says "Compressed, not installed yet" until it's installed.
-- **Settings**, along with About and Quit.
+- **Game files**: every NSP, NSZ, XCI and XCZ, and every game extracted to a folder, on the SD card, USB drives, and PCs running `hacbrewpacklz send`, or in one folder if you choose one. On the SD card, the folders of the system and of custom firmware, `config`, where homebrew keeps its settings, `SaltySD`, and hidden folders are left out, and in `switch`, only each app's folder and the folders straight inside it are looked in, not the app's own things deeper down. The log says how many folders were left out. A folder you choose to look in is looked through all the way down. A PC on the USB cable is only listed once `send` there has answered. A PC's games come up by themselves as soon as it's heard from, and go when it stops sharing. The PC also works out what's in its files and how small they'd get, which is a good deal faster than reading them across the network. **Where to look**, in the + menu, chooses which of those it looks in. Each game is one entry, with its update and DLC; other copies of it are noted on it, under + → This game → About this game. Of copies just as new, the one used is on the SD card, then a USB drive, then a PC on the USB cable, then one over the network. A PC on both the cable and the network is only looked in on the cable. A copy this has already compressed, as new as the original, takes its place, and says "Compressed, not installed yet" until it's installed.
 
-The first time it's opened, a welcome screen says what it does and asks about the settings most people will want a say in. When compressing: whether to replace installed games or save an NSP of them, whether to install game files or save an NSP of them, where NSP files go, and whether to check what's written. Then the minimum saving, and automatic updates. It only comes up the once, and it can be brought back from the settings.
+**Settings** is at the end of the + menu, with About at the bottom of it, and B goes back to the list.
 
-The first time you see a game it gets analyzed by itself, in the background, which takes about a second and only reads. The answers are remembered, so this only happens once, unless you ask for it again in the + menu. Then the best savings come first, and you can see for each game what it takes up now, what it would take up after, and what that saves. What's just been done goes to the end of the list, and what's next is at the top.
+The first time it's opened, a welcome screen says what it does and asks about the settings most people will want a say in. When compressing: whether to replace installed games or save an NSP of them, whether to install game files or save an NSP of them, where NSP files go, and whether to check what's written. Then the minimum saving, and automatic updates. It only comes up the once, and it can be brought back from Settings.
+
+The first time you see a game it gets analyzed by itself, in the background, which takes about a second and only reads. The answers are remembered, so this only happens once, unless you ask for it again in the + menu. A game that couldn't be read for want of a key or a ticket is the exception: it's tried again each time the app opens, as the keys may have been dumped again since. Keys a `prod.keys` leaves out, such as the key area keys of newer firmware, are worked out from its master keys, the way Lockpick does. Analyzing stops for X while you answer, and goes on by itself afterwards. Then the best savings come first, and you can see for each game what it takes up now, what it would take up after, and what that saves. What's just been done goes to the end of the list, and what's next is at the top.
 
 The lists come up straight away from what was there last time, and get brought up to date behind that. Only the first time, or for a game that's new or has changed, does anything have to be read for its name and icon. Whichever list is on the screen comes first, so another list that's still coming up stops and picks up again when it's that list's turn. Analyzing doesn't stop for any of that: it goes on beside a list coming up, and once the list on the screen has been analyzed, it goes on with the others that have come up. Whatever gets saved goes on the lists by itself.
 
@@ -24,7 +25,7 @@ The lists come up straight away from what was there last time, and get brought u
 
 
 | + | The menu, in the middle of the screen |
-| B | Asks whether to quit, and A then does. Anywhere other than the lists and the settings, it goes back or up a folder |
+| B | Asks whether to quit, and A then does. Anywhere other than the lists, it goes back or up a folder |
 | L, R | Switch lists |
 | ZL, ZR | A page up or down |
 
@@ -108,11 +109,11 @@ Stopping, a failure of any kind, or the power going all leave the game as it was
 
 A game that's been compressed never asks for a newer version of itself: that's cleared in what gets made, and when it's installed from here, the console is told that the version now on it is the one that counts, which is what a required version reset in other tools does.
 
-The + menu is split into pages, for this game, the ticked games and the list, and B goes back. It can uninstall the game that's selected, or on the other lists, delete its file or folder, or do that to everything that's ticked. It always asks first, naming what's about to go, with keeping it as the choice already selected. The settings tab starts with what most people change, and **More settings** at the bottom brings up the rest. Uninstalling leaves the game's save data alone. A game that's open can't be uninstalled.
+The + menu is split into pages, for this game, the ticked games and the list, and B goes back. It can uninstall the game that's selected, or on the other lists, delete its file or folder, or do that to everything that's ticked. It always asks first, naming what's about to go, with keeping it as the choice already selected. Settings starts with what most people change, and **More settings** at the bottom brings up the rest. Uninstalling leaves the game's save data alone. A game that's open can't be uninstalled.
 
-The welcome screen comes up the first time, and whenever the app's own folder has gone, even though the settings themselves are kept in a second place. It can also be brought up from the settings.
+The welcome screen comes up the first time, and whenever the app's own folder has gone, even though the settings themselves are kept in a second place. It can also be brought up from Settings.
 
-**Keep a log**, under More settings, is off to begin with. When it's on, what it does is written to `sdmc:/switch/hacBrewPackLZ/log.txt`, of this time only, and `opening.txt` beside it says how far opening got, with the system's error codes, and without keys. That's what to look at, or send, if something doesn't work.
+**Keep a log**, under More settings, is on to begin with. When it's on, what it does is written to `sdmc:/switch/hacBrewPackLZ/log.txt`, of this time only, and `opening.txt` beside it says how far opening got, with the system's error codes, and without keys. That's what to look at, or send, if something doesn't work.
 
 Settings and what's been worked out are saved in that folder and again in `sdmc:/config/hacBrewPackLZ`, one after the other, so that there's always a whole copy of them. If they can't be saved anywhere, it says so on the screen, with the reason. The log says which files were there when it opened and when it closed, and which copy it went by.
 

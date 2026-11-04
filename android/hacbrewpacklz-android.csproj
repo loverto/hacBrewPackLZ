@@ -8,9 +8,9 @@
     <AssemblyName>hacbrewpacklz-android</AssemblyName>
     <ApplicationId>io.gitlab.ismaellozanoperezserrano.hacbrewpacklz</ApplicationId>
     <ApplicationTitle>hacBrewPackLZ</ApplicationTitle>
-    <Version>1.4.3</Version>
+    <Version>1.5.0</Version>
     <ApplicationDisplayVersion>$(Version)</ApplicationDisplayVersion>
-    <!-- Android only installs a larger number over a smaller one: 1.4.3 is 10403. -->
+    <!-- Android only installs a larger number over a smaller one: 1.5.0 is 10500. -->
     <ApplicationVersion>$([MSBuild]::Add($([MSBuild]::Add($([MSBuild]::Multiply($([System.Version]::Parse($(Version)).Major), 10000)), $([MSBuild]::Multiply($([System.Version]::Parse($(Version)).Minor), 100)))), $([System.Version]::Parse($(Version)).Build)))</ApplicationVersion>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>

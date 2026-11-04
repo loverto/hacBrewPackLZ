@@ -23,16 +23,16 @@ Copy `hacBrewPackLZ.nro` to `sdmc:/switch/` and open it from the homebrew menu. 
 
 | Button | What it does |
 |---|---|
-| L, R | Switch between Installed games, Game files and Settings |
+| L, R | Switch between Installed games and Game files |
 | A | Tick or untick a game |
 | X | Compress what's ticked |
 | Y | Tick everything, nothing, or only what's worth it |
-| + | Menu: sorting, this game, the ticked games, the list |
+| + | Menu: sorting, this game, the ticked games, the list, and Settings |
 | B | Back, or quit |
 
 ## Installing from a PC
 
-Run **Send to Switch** in the PC version. Its games come up on **Game files** on the Switch, over Wi-Fi when both are on the same network, or over a USB cable. Tick them and press X, which installs them, compressed as they go in. **Install games to**, in the settings, says whether they go on the SD card or the console.
+Run **Send to Switch** in the PC version or the Android app. Its games come up on **Game files** on the Switch, over Wi-Fi when both are on the same network, or over a USB cable from Windows. Tick them and press X, which installs them, compressed as they go in. **Install games to**, in the settings, says whether they go on the SD card or the console.
 
 ## Good to know
 
@@ -43,7 +43,7 @@ Run **Send to Switch** in the PC version. Its games come up on **Game files** on
 
 ## If something goes wrong
 
-The original game stays until the new copy has been checked, even if the power goes. Turn on **Keep a log** under More settings, try again, and send `sdmc:/switch/hacBrewPackLZ/log.txt`. If the app won't open at all, send `opening.txt` from the same folder.
+The original game stays until the new copy has been checked, even if the power goes. Try again, and send `sdmc:/switch/hacBrewPackLZ/log.txt`. **Keep a log**, under + → Settings → More settings, is on to begin with. If the app won't open at all, send `opening.txt` from the same folder.
 
 ## More
 
