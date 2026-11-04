@@ -318,8 +318,25 @@ internal static class OptionCatalog
     /// The groups a list of titles uses, leaving out what only building from folders needs, with checking for updates
     /// beside the setting that does it by itself.
     /// </summary>
+    /// <summary>
+    /// What's only for building NSPs by hand, as with hacBrewPack, which the command line still takes. Someone compressing their games has no
+    /// use for any of it, and some of it makes NSPs that won't install or start, so the home screen, the GUI and Android neither show it nor
+    /// go by it, even if an earlier version saved it.
+    /// </summary>
+    public static readonly HashSet<string> CommandLineOnly =
+    [
+        "--keepncadir", "--ncadir", "--keygeneration", "--keyareakey", "--sdkversion", "--plaintext", "--nosignncasig2",
+        "--titleversion", "--requiredsystemversion",
+    ];
+
+    private static OptionGroup WithoutCommandLineOnly(OptionGroup group) =>
+        group with { Options = group.Options.Where(o => !CommandLineOnly.Contains(o.Flag)).ToArray() };
+
     public static readonly OptionGroup[] GeneralGroups =
-        [Compression, Worthwhile, Output, Keys, Versions, Updates with { Title = "This app", Options = [.. Updates.Options, CheckForUpdates, ShowWelcome] }];
+    [
+        Compression, Worthwhile, WithoutCommandLineOnly(Output), WithoutCommandLineOnly(Keys) with { Title = "Keys" },
+        Updates with { Title = "This app", Options = [.. Updates.Options, CheckForUpdates, ShowWelcome] },
+    ];
 
     public static IEnumerable<OptionSpec> AllOptions => Groups.SelectMany(g => g.Options);
 
@@ -444,7 +461,8 @@ internal sealed class Settings
                 int eq = line.IndexOf('=');
                 string flag = eq > 0 ? line[..eq] : line;
                 string value = eq > 0 ? line[(eq + 1)..] : "1";
-                if (flag == WelcomedKey || OptionCatalog.AllOptions.Any(o => o.Flag == flag))
+                // What only the command line goes by is dropped, should an earlier version have saved it.
+                if (flag == WelcomedKey || (OptionCatalog.AllOptions.Any(o => o.Flag == flag) && !OptionCatalog.CommandLineOnly.Contains(flag)))
                     settings._values[flag] = value;
             }
         }
@@ -502,7 +520,7 @@ internal sealed class Settings
         var args = new List<string>();
         foreach (var option in OptionCatalog.AllOptions)
         {
-            if ((option.Use & use) == 0)
+            if ((option.Use & use) == 0 || OptionCatalog.CommandLineOnly.Contains(option.Flag))
                 continue;
             if (!_values.TryGetValue(option.Flag, out string? value))
             {

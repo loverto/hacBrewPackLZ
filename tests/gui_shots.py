@@ -96,6 +96,18 @@ def wait_for_name(layout, name, seconds=5):
     return layout.text(name) is not None
 
 
+def sections(layout):
+    """The options' sections down the side, by their names in the layout, in order."""
+    names = []
+    while layout.text(f'section_{len(names)}') is not None:
+        names.append(f'section_{len(names)}')
+    return names
+
+
+def section_titled(layout, title):
+    return next((name for name in sections(layout) if layout.text(name) == title), None)
+
+
 def edit_at(window, x, y):
     """The text box of the main window at that point, which is a window of its own."""
     point = wt.POINT(x, y)
@@ -313,8 +325,8 @@ def walk_welcome(tool, keys):
 
     # It can be had again, from the end of the options.
     click(window, *layout.options())
-    if wait_for_name(layout, 'section_5'):
-        click(window, *layout.middle('section_5'))
+    if wait_for_name(layout, 'section_0') and section_titled(layout, 'This app'):
+        click(window, *layout.middle(section_titled(layout, 'This app')))
         click(window, *layout.middle('show-welcome'))
         report('the options show the welcome again', wait_for_name(layout, 'start'))
         click(window, *layout.middle('start'))
@@ -344,9 +356,15 @@ def walk_empty(tool, keys):
     click(window, *layout.options())
     report('options open, in the main window', wait_for_name(layout, 'done') and wait_for_name(layout, 'back'))
     if layout.text('done') is not None:
-        for page in range(6):
-            click(window, *layout.middle(f'section_{page}'))
+        # What's only for building NSPs by hand stays on the command line.
+        report('the options are only what the GUI goes by', [layout.text(n) for n in sections(layout)] == ['Compression', 'Which titles are worth it', 'Output', 'Keys', 'This app'],
+               str([layout.text(n) for n in sections(layout)]))
+        for page, name in enumerate(sections(layout)):
+            click(window, *layout.middle(name))
             shot(window, f'options_{page}')
+            for flag in ('keepncadir', 'ncadir', 'keygeneration', 'keyareakey', 'sdkversion', 'plaintext', 'nosignncasig2', 'titleversion', 'requiredsystemversion'):
+                if layout.text(flag) is not None:
+                    report(f'--{flag} is only on the command line', False)
         click(window, *layout.middle('section_0'))
         click(window, *layout.middle('blocksize'))
         popup = find(POPUP_CLASS, '', 2)

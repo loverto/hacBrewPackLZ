@@ -24,8 +24,7 @@ public sealed class OptionsActivity : Activity
     private static readonly HashSet<string> Left = ["--keyset"];
 
     /// <summary>What most people never need to touch, kept behind Advanced so the everyday settings come first.</summary>
-    private static readonly HashSet<string> Advanced = ["--blocksize", "--threads", "--tempdir", "--keepncadir", "--ncadir"];
-    private static readonly OptionGroup[] AdvancedGroups = [OptionCatalog.Keys, OptionCatalog.Versions];
+    private static readonly HashSet<string> Advanced = ["--blocksize", "--threads", "--tempdir"];
 
     /// <summary>Only mean anything while compressing, so they go while compression is off, as on the Switch.</summary>
     private static readonly HashSet<string> CompressionOnly = ["--level", "--blocksize", "--minsaving"];
@@ -207,7 +206,7 @@ public sealed class OptionsActivity : Activity
             return;
         }
 
-        foreach (var group in OptionCatalog.GeneralGroups.Where(g => !AdvancedGroups.Any(a => a.Title == g.Title)))
+        foreach (var group in OptionCatalog.GeneralGroups)
             AddGroup(_rows, group.Title, group.Options.Where(o => Shown(o) && !Advanced.Contains(o.Flag)).ToList());
 
         // Advanced, folded away until it's asked for.
@@ -217,7 +216,7 @@ public sealed class OptionsActivity : Activity
         toggle.Background = new Android.Graphics.Drawables.RippleDrawable(ColorStateList.ValueOf(p.Hover), null, Look.Rounded(Android.Graphics.Color.White, 8));
         var label = Look.Column(this);
         label.AddView(Look.Text(this, "Advanced", 14, p.Accent, bold: true), Look.Wrap());
-        label.AddView(Look.Text(this, "Threads, block size, extra folders, keys, signing and versions", 13, p.SubText), Look.Wrap(0, Look.Dp(2)));
+        label.AddView(Look.Text(this, "Block size, threads and the temporary folder", 13, p.SubText), Look.Wrap(0, Look.Dp(2)));
         toggle.AddView(label, Look.Stretch(true));
         var chevron = new ImageView(this) { ImageTintList = ColorStateList.ValueOf(p.Accent) };
         chevron.SetImageResource(_showAdvanced ? Resource.Drawable.ic_chevron_down : Resource.Drawable.ic_chevron_right);
@@ -232,10 +231,7 @@ public sealed class OptionsActivity : Activity
             return;
 
         foreach (var group in OptionCatalog.GeneralGroups)
-        {
-            bool whole = AdvancedGroups.Any(a => a.Title == group.Title);
-            AddGroup(_rows, group.Title, group.Options.Where(o => Shown(o) && (whole || Advanced.Contains(o.Flag))).ToList());
-        }
+            AddGroup(_rows, group.Title, group.Options.Where(o => Shown(o) && Advanced.Contains(o.Flag)).ToList());
     }
 
     /// <summary>A heading, if it has one, and a card of the options under it, made as the welcome's rows or as the options' own.</summary>
