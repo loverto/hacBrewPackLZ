@@ -329,7 +329,7 @@ def main():
         for width, height in [(900, 600), (560, 340)]:
             console.resize(width, height)
             rows = check_layout(console, 'options', ['hacBrewPackLZ'])
-            report(f'the whole description shows at {width}x{height}', any(r.endswith('like hacBrewPack.') for r in rows), ' / '.join(r for r in rows if r))
+            report(f'the whole description shows at {width}x{height}', ' '.join(r.strip() for r in rows if r.strip()).find('only comes out smaller if it had an update.') >= 0, ' / '.join(r for r in rows if r))
             console.shot(f'options_{width}x{height}')
         console.press('esc')
         console.resize(900, 500)

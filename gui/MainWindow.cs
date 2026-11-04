@@ -475,7 +475,8 @@ internal sealed class MainWindow : AppWindow
         int lineHeight = S(22);
         int room = area.H - (first.Length > 0 ? lineHeight + S(2) : 0);
         int secondHeight = second.Length == 0 ? 0 : Math.Min(Math.Min(TextHeight(second, Fonts.Small, area.W), S(36)), Math.Max(room, 0));
-        bool oneLine = secondHeight < S(32);
+        // Measured against a line of the font itself: two lines of it come out under any fixed guess, and were then cut to one.
+        bool oneLine = secondHeight <= TextHeight("Ag", Fonts.Small, area.W);
         int used = (first.Length > 0 ? lineHeight : 0) + (first.Length > 0 && secondHeight > 0 ? S(2) : 0) + secondHeight;
         int y = area.Y + Math.Max((area.H - used) / 2, 0);
         if (first.Length > 0)

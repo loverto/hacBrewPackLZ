@@ -1008,7 +1008,7 @@ void App::judgeAllLocked() {
 void App::sortRowsLocked() {
     // Whatever has the focus stays under the eye, unless it was at the top, which is where the best one now is.
     std::string focused[TabCount];
-    int seen[TabCount] = {0, 0, 0};
+    int seen[TabCount] = {};
     for (auto& row : _rows) {
         if (leftOffListLocked(row))
             continue;

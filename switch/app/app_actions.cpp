@@ -187,7 +187,7 @@ void App::setTab(int tab) {
     _scrollShown = _scroll[tab];
     _dirty = true;
     // A list that hasn't come up yet goes first, as it's what's being looked at. What it took the place of picks up again by itself afterwards.
-    if (tab != TabSettings && !_scanned[tab] && _jobKind == JobKind::Scanning && _scanningTab != tab)
+    if (!_scanned[tab] && _jobKind == JobKind::Scanning && _scanningTab != tab)
         _scanStop = true;
 }
 
@@ -835,6 +835,7 @@ void App::openMenu(int page) {
             if (facts.ticked > 0)
                 addPage(format("Ticked games (%d)", facts.ticked), MenuTicked);
             addPage("The list", MenuList);
+            add("Settings ...", [this] { openSettings(); });
             break;
     }
     menu->page = page;
@@ -1142,6 +1143,7 @@ void App::buildOptions() {
     }, [this](int) { startUpdateCheck(true); }, true);
     add(section, "Welcome screen", "Shows what came up the first time this was opened, with the most important settings all in one place.", [] { return std::string(); }, [this](int) {
         _welcomeFocus = 0;
+        _welcomeFromSettings = true;
         _screen = Screen::Welcome;
         _dirty = true;
     }, true);
@@ -1168,7 +1170,7 @@ void App::buildOptions() {
     }, true});
 }
 
-/// What most people will want a say in, all in one place, the first time this opens. All of it can be changed later on the settings tab.
+/// What most people will want a say in, all in one place, the first time this opens. All of it can be changed later in Settings, from the + menu.
 void App::buildWelcome() {
     _welcome.clear();
     const char* section = "When compressing";
@@ -1178,12 +1180,24 @@ void App::buildWelcome() {
     _welcome.push_back(checkWrittenOption(section));
     _welcome.push_back(minimumSavingOption("Which games are worth it"));
     _welcome.push_back(autoUpdateOption("This app"));
-    _welcome.push_back(OptionItem{"", "Start", "All of this can be changed later, on the settings tab.", [] { return std::string(); }, [this](int) { finishWelcome(); }, true});
+    _welcome.push_back(OptionItem{"", "Start", "All of this can be changed later in Settings, from the + menu.", [] { return std::string(); }, [this](int) { finishWelcome(); }, true});
 }
 
 void App::finishWelcome() {
     _settings.welcomed = true;
     saveSettings();
+    _screen = _welcomeFromSettings ? Screen::Settings : Screen::Main;
+    _welcomeFromSettings = false;
+    _dirty = true;
+}
+
+void App::openSettings() {
+    _menu.reset();
+    _screen = Screen::Settings;
+    _dirty = true;
+}
+
+void App::closeSettings() {
     _screen = Screen::Main;
     _dirty = true;
 }

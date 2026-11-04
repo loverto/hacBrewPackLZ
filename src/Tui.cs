@@ -185,8 +185,44 @@ internal sealed class Tui
     private static int KeepInView(int first, int selected, int visible, int count) =>
         Math.Clamp(Math.Clamp(first, selected - visible + 1, selected), 0, Math.Max(count - visible, 0));
 
-    private static string Unusable(int count) =>
-        $"{count} {(count == 1 ? "file" : "files")} found in folders can't be used, and {(count == 1 ? "is" : "are")} hidden. Options can show them";
+    /// <summary>What the list leaves out, or shows that it would otherwise leave out, as the GUI says under its list. U shows it, or hides it again.</summary>
+    private static List<string> HiddenNotes(SessionSnapshot s)
+    {
+        var notes = new List<string>();
+        if (s.IsBusy)
+            return notes;
+        bool anyHidden = AnyHidden(s);
+        void Note(int hidden, int shown, string one, string many)
+        {
+            int count = hidden > 0 ? hidden : shown;
+            if (count == 0)
+                return;
+            string what = string.Format(count == 1 ? one : many, count, hidden > 0 ? "hidden" : "shown");
+            string key = hidden > 0 ? $" U shows {(count == 1 ? "it" : "them")}." : anyHidden ? "" : $" U hides {(count == 1 ? "it" : "them")} again.";
+            notes.Add(what + key);
+        }
+        Note(s.HiddenCompressed, s.ShownCompressed, "{0} already compressed game is {1}.", "{0} already compressed games are {1}.");
+        Note(s.HiddenUnusable, s.ShownUnusable, "{0} file found in folders can't be used, and is {1}.", "{0} files found in folders can't be used, and are {1}.");
+        Note(s.HiddenSmall, s.ShownSmall, "{0} game under 1 MB is {1}.", "{0} games under 1 MB are {1}.");
+        return notes;
+    }
+
+    private static bool AnyHidden(SessionSnapshot s) => s.HiddenCompressed > 0 || s.HiddenUnusable > 0 || s.HiddenSmall > 0;
+
+    private static bool AnyShown(SessionSnapshot s) => s.ShownCompressed > 0 || s.ShownUnusable > 0 || s.ShownSmall > 0;
+
+    private static string HiddenLabel(SessionSnapshot s) => AnyHidden(s) ? "Show what's hidden" : "Hide those again";
+
+    /// <summary>Everything hidden comes into view, or with nothing hidden, whatever was shown goes again.</summary>
+    private void ToggleHidden(SessionSnapshot s)
+    {
+        bool show = AnyHidden(s);
+        foreach (var (flag, hidden, shown) in new[] { ("--showcompressed", s.HiddenCompressed, s.ShownCompressed), ("--showunusable", s.HiddenUnusable, s.ShownUnusable), ("--hidesmall", s.HiddenSmall, s.ShownSmall) })
+        {
+            if (show ? hidden > 0 : shown > 0)
+                _session.ShowHidden(flag, show);
+        }
+    }
 
     private static bool IsLongJob(SessionActivity activity) =>
         activity is SessionActivity.Compressing or SessionActivity.Extracting or SessionActivity.Verifying;
@@ -317,6 +353,9 @@ internal sealed class Tui
                 return [("Enter", "Choose"), ("Esc", "Close")];
         }
 
+        // With every game hidden, bringing them back is what comes next.
+        if (s.Rows.Length == 0 && AnyHidden(s))
+            return [("U", HiddenLabel(s)), ("P", "Add a path"), ("O", "Options"), ("M", "More"), ("Q", "Quit")];
         if (s.Rows.Length == 0)
             return [("P", "Add a path"), ("O", "Options"), ("M", "More"), ("Q", "Quit")];
         var hints = new List<(string key, string label)>();
@@ -343,6 +382,8 @@ internal sealed class Tui
             items.Add(("F", "Show in folder"));
         if (s.Rows.Length > 0)
             items.AddRange([("T", s.Rows.All(r => r.Selected) ? "Untick all" : "Tick all"), ("D", "Take this one off the list")]);
+        if (AnyHidden(s) || AnyShown(s))
+            items.Add(("U", HiddenLabel(s)));
         items.AddRange([("P", "Add a path"), ("V", "Check an NSP")]);
         if (s.Rows.Length > 0 || s.Issues.Length > 0)
             items.Add(("X", "Clear the list"));
@@ -418,25 +459,22 @@ internal sealed class Tui
         message.Add(("Drop game files or folders on this window", Sgr.Strong));
         message.Add(("", ""));
         message.Add(("NSP, NSZ, XCI and XCZ. Your originals are never changed.", Sgr.Dim));
-        if (s.HiddenCompressed > 0 || s.HiddenSmall > 0 || s.HiddenUnusable > 0)
+        var hidden = HiddenNotes(s);
+        if (hidden.Count > 0)
         {
             message.Add(("", ""));
-            if (s.HiddenCompressed > 0)
-                message.Add(($"{s.HiddenCompressed} already compressed {(s.HiddenCompressed == 1 ? "game is" : "games are")} hidden. Options can show them.", ""));
-            if (s.HiddenUnusable > 0)
-                message.Add((Unusable(s.HiddenUnusable) + ".", ""));
-            if (s.HiddenSmall > 0)
-                message.Add(($"{s.HiddenSmall} {(s.HiddenSmall == 1 ? "game" : "games")} under 1 MB {(s.HiddenSmall == 1 ? "is" : "are")} hidden. Options can show them.", ""));
+            message.AddRange(hidden.Select(note => (note, "")));
         }
 
-        int top = rows.Count + Math.Max((bottom - rows.Count - message.Count) / 2, 0);
+        // Each line wraps, centred, rather than being cut short in a narrow window.
+        var lines = message.SelectMany(m => m.text.Length == 0 ? [("", "")] : Terminal.Wrap(m.text, width - Margin * 2).Select(row => (row, m.style))).ToList();
+        int top = rows.Count + Math.Max((bottom - rows.Count - lines.Count) / 2, 0);
         Pad(rows, top);
-        foreach (var (text, style) in message)
+        foreach (var (text, style) in lines)
         {
             if (rows.Count >= bottom)
                 break;
-            string fitted = Terminal.Fit(text, width - Margin * 2);
-            rows.Add(new Line(width).To((width - Terminal.DisplayWidth(fitted)) / 2).Add(fitted, style).ToString());
+            rows.Add(new Line(width).To((width - Terminal.DisplayWidth(text)) / 2).Add(text, style).ToString());
         }
     }
 
@@ -471,9 +509,18 @@ internal sealed class Tui
         _selected = Math.Clamp(_selected, 0, Math.Max(s.Rows.Length - 1, 0));
         rows.Add(Row("", "", "Game", Sgr.Dim, "", "Now", "After", Sgr.Dim, "Saved", Sgr.Dim));
 
-        // Room for the rows, then the total, then whatever needs saying about files that can't be used.
-        int reserve = (s.Rows.Length > 1 ? 2 : 0) + Math.Min(s.Issues.Length * 2, 6) + (s.Issues.Length > 0 ? 1 : 0);
-        int visible = Math.Max(bottom - rows.Count - reserve, Math.Min(s.Rows.Length, 1));
+        // What there is to know about the title the pointer's on, as the GUI has behind each row's info button, what's hidden, and
+        // whatever needs saying about files that can't be used, each wrapped. Room is kept below the rows and the total for all of
+        // it, and for the longest notes any title has, so the list doesn't jump about while moving through it. Only a window too
+        // short for that and a few rows cuts it short.
+        int noteWidth = width - Margin * 2 - 2;
+        List<string> Wrapped(IEnumerable<string> texts) => texts.SelectMany(t => Terminal.Wrap(t, noteWidth, 2)).ToList();
+        var hiddenRows = Wrapped(HiddenNotes(s));
+        var issueRows = Wrapped(s.Issues.Select(i => i.Message));
+        int titleNotes = s.IsBusy ? 0 : s.Rows.Select(r => Wrapped(r.Notes).Count).DefaultIfEmpty(0).Max();
+        int noteRows = titleNotes + hiddenRows.Count;
+        int reserve = (s.Rows.Length > 1 ? 2 : 0) + (noteRows > 0 ? noteRows + 1 : 0) + (issueRows.Count > 0 ? issueRows.Count + 1 : 0);
+        int visible = Math.Max(bottom - rows.Count - reserve, Math.Min(s.Rows.Length, 3));
         int first = _titlesFirst = KeepInView(_titlesFirst, _selected, visible, s.Rows.Length);
         for (int i = first; i < Math.Min(first + visible, s.Rows.Length) && rows.Count < bottom; i++)
         {
@@ -494,39 +541,23 @@ internal sealed class Tui
                 ProgressReporter.Format(before), ProgressReporter.Format(after), "", Percent(before, after), Sgr.Good));
         }
 
-        // What there is to know about the title the pointer's on, as the GUI has behind each row's info button, and how many are hidden.
-        var notes = new List<string>();
-        if (s.Rows.Length > 0 && !s.IsBusy)
-            notes.AddRange(s.Rows[_selected].Notes);
-        if (s.HiddenCompressed > 0)
-            notes.Add($"{s.HiddenCompressed} already compressed {(s.HiddenCompressed == 1 ? "game is" : "games are")} hidden. Options can show them");
-        if (s.HiddenUnusable > 0)
-            notes.Add(Unusable(s.HiddenUnusable));
-        if (s.HiddenSmall > 0)
-            notes.Add($"{s.HiddenSmall} {(s.HiddenSmall == 1 ? "game" : "games")} under 1 MB hidden");
-        if (notes.Count > 0 && rows.Count < bottom - 1)
-        {
-            rows.Add("");
-            foreach (string note in notes)
-            {
-                foreach (string text in Terminal.Wrap(note, width - Margin * 2 - 2, 2))
-                {
-                    if (rows.Count < bottom)
-                        rows.Add(new Line(width).To(Margin).Add(text, Sgr.Dim).ToString());
-                }
-            }
-        }
+        var notes = s.Rows.Length > 0 && !s.IsBusy ? Wrapped(s.Rows[_selected].Notes) : [];
+        notes.AddRange(hiddenRows);
+        AddBlock(notes, Sgr.Dim);
+        AddBlock(issueRows, Sgr.Warn);
 
-        if (s.Issues.Length > 0 && rows.Count < bottom - 1)
+        // A blank row and then the lines, the last one that fits saying with an ellipsis that there's more.
+        void AddBlock(List<string> lines, string style)
         {
+            if (lines.Count == 0 || rows.Count >= bottom - 1)
+                return;
             rows.Add("");
-            foreach (var issue in s.Issues)
+            for (int i = 0; i < lines.Count && rows.Count < bottom; i++)
             {
-                foreach (string text in Terminal.Wrap(issue.Message, width - Margin * 2 - 2, 2))
-                {
-                    if (rows.Count < bottom)
-                        rows.Add(new Line(width).To(Margin).Add(text, Sgr.Warn).ToString());
-                }
+                string text = lines[i];
+                if (rows.Count == bottom - 1 && i < lines.Count - 1)
+                    text = Terminal.Fit(text.TrimEnd() + Terminal.Ellipsis, noteWidth);
+                rows.Add(new Line(width).To(Margin).Add(text, style).ToString());
             }
         }
     }
@@ -921,7 +952,7 @@ internal sealed class Tui
         Paragraph("2. Press A to see how much each game would save. Only the ones worth it stay ticked, and Space ticks or unticks the one the pointer is on.");
         Paragraph("3. Press C to compress the ticked games. The new files go beside the originals, ending in [LZ4].nsp.");
         lines.Add(("", UiLevel.Info));
-        Paragraph("O opens the options, where updates are checked for too. Everything else is under More, M: sending games to a Switch, extracting, checking an NSP and this help. The letter beside each one also works by itself.");
+        Paragraph("O opens the options, where updates are checked for too. Everything else is under More, M: sending games to a Switch, extracting, showing games the list hides, checking an NSP and this help. The letter beside each one also works by itself.");
         lines.Add(("", UiLevel.Info));
         lines.Add(("Before you install a compressed game", UiLevel.Heading));
         Paragraph("The console needs firmware 12.0.0 or newer, and sigpatches. Uninstall the game's old update first, and don't install official updates over a compressed game: give the game and its update together instead, and they become one.");
@@ -1241,6 +1272,9 @@ internal sealed class Tui
             case ConsoleKey.P:
                 _prompt = Prompt.Path;
                 _input = "";
+                break;
+            case ConsoleKey.U when AnyHidden(snapshot) || AnyShown(snapshot):
+                ToggleHidden(snapshot);
                 break;
             case ConsoleKey.S when snapshot.Rows.Length > 0:
                 _session.SendToSwitch();

@@ -106,6 +106,9 @@ void App::draw(Canvas& c) {
         case Screen::Welcome:
             drawWelcome(c);
             break;
+        case Screen::Settings:
+            drawSettings(c);
+            break;
     }
     if (!_toast.empty())
         drawToast(c);
@@ -135,7 +138,7 @@ bool App::drawOverMenuBehind(Canvas& c) {
         for (int y = 0; y < c.height(); y++)
             memcpy(c.row(y), _menuBehind.data() + (size_t)y * c.width(), (size_t)c.width() * sizeof(u32));
     };
-    if (_screen == Screen::Main && _tab != TabSettings) {
+    if (_screen == Screen::Main) {
         sys::Lock lock(_mutex);
         std::string status = format("%d %d %d %d %d %d ", (int)_jobKind.load(), _analystRunning ? 1 : 0, _analysisIndex, _jobIndex, _jobCount, _scanningTab.load()) + _analysisTitle;
         if (status != _menuBehindStatus) {
@@ -278,7 +281,7 @@ void App::drawTopBar(Canvas& c) {
 
     constexpr float TabSize = 19;
     constexpr float TabGap = 30;
-    const char* names[TabCount] = {"Installed games", "Game files", "Settings"};
+    const char* names[TabCount] = {"Installed games", "Game files"};
     float xs[TabCount], widths[TabCount];
     float x = Margin + 42;
     for (int i = 0; i < TabCount; i++) {
@@ -432,14 +435,6 @@ void App::drawEmpty(Canvas& c, const std::string& title, const std::string& deta
 
 void App::drawMain(Canvas& c) {
     const Theme& t = _dark ? DarkTheme : LightTheme;
-    if (_tab == TabSettings) {
-        {
-            sys::Lock lock(_mutex);
-            drawTopBar(c);
-        }
-        drawOptions(c);
-        return;
-    }
     sys::Lock lock(_mutex);
     auto rows = visibleRowsLocked(_tab);
     drawTopBar(c);
@@ -527,7 +522,7 @@ void App::drawFooter(Canvas& c, const std::vector<Row*>& rows) {
     bool analyzing = _analystRunning && _analyzingTab == _tab && !looking;
     // What's going on for another list, as there's otherwise no telling anything is.
     static const char* const ListNames[] = {"installed games", "game files"};
-    bool scanningOther = kind == JobKind::Scanning && _scanningTab != _tab && _scanningTab >= 0 && _scanningTab < TabSettings;
+    bool scanningOther = kind == JobKind::Scanning && _scanningTab != _tab && _scanningTab >= 0 && _scanningTab < TabCount;
     std::string elsewhere;
     if (scanningOther)
         elsewhere = std::string("Also looking through ") + ListNames[_scanningTab.load()];
@@ -700,7 +695,25 @@ void App::drawOptions(Canvas& c) {
     c.fill(Rect{0, FooterY, ScreenW, 1}, t.line);
     c.textWrapped(_font, Margin, 666, _options[(size_t)_optionFocus].help, 15, 860, 21, t.dim, 2);
     bool acts = _options[(size_t)_optionFocus].action;
-    drawHints(c, {{acts ? "A" : "<>", acts ? "Choose" : "Change", [this] { _options[(size_t)_optionFocus].change(1); }}, {"B", "Quit", [this] { pressQuit(); }}});
+    drawHints(c, {{acts ? "A" : "<>", acts ? "Choose" : "Change", [this] { _options[(size_t)_optionFocus].change(1); }}, {"B", "Back", [this] { closeSettings(); }}});
+}
+
+/// Its own screen, titled as the folder browser is, with the storage still in sight at the top.
+void App::drawSettings(Canvas& c) {
+    const Theme& t = _dark ? DarkTheme : LightTheme;
+    c.text(_font, Margin, 47, "Settings", 24, t.text, true);
+    {
+        sys::Lock lock(_mutex);
+        if (_freeUsb >= 0) {
+            drawStorage(c, 770, 140, "SD card", _freeSd, _totalSd);
+            drawStorage(c, 930, 140, "Console", _freeNand, _totalNand);
+            drawStorage(c, 1090, 140, "USB", _freeUsb, _totalUsb);
+        } else {
+            drawStorage(c, 830, 190, "SD card", _freeSd, _totalSd);
+            drawStorage(c, 1050, 190, "Console", _freeNand, _totalNand);
+        }
+    }
+    drawOptions(c);
 }
 
 void App::drawChangeArrows(Canvas& c, float left, float right, float mid, Color ink) {

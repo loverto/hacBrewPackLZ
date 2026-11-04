@@ -148,7 +148,8 @@ public:
     Snapshot snapshot();
 
 private:
-    enum class Screen { Main, Job, Results, NoKeys, Browse, Welcome };
+    /// Settings is a screen of its own, opened from the + menu, so it's only ever come to on purpose.
+    enum class Screen { Main, Job, Results, NoKeys, Browse, Welcome, Settings };
     enum class RowState { Ready, Working, Done, Failed };
     enum class JobKind { None, Starting, Scanning, Compressing, Extracting, Checking, Removing };
     enum class TickAction { All, None, WorthIt };
@@ -157,8 +158,7 @@ private:
     static constexpr int TabInstalled = 0;
     /// Game files and the folders of extracted games, wherever they're looked for: they're all games that aren't installed.
     static constexpr int TabFiles = 1;
-    static constexpr int TabSettings = 2;
-    static constexpr int TabCount = 3;
+    static constexpr int TabCount = 2;
 
     struct Row {
         std::string key;
@@ -581,6 +581,8 @@ private:
     void buildOptions();
     void buildWelcome();
     void finishWelcome();
+    void openSettings();
+    void closeSettings();
     const char* verb() const { return _settings.compress ? "Compress" : "Repack"; }
     const char* verbing() const { return _settings.compress ? "Compressing" : "Repacking"; }
     const char* verbed() const { return _settings.compress ? "compressed" : "repacked"; }
@@ -592,6 +594,7 @@ private:
     void updateMain(u32 pressed, const InputState& input, double dt);
     void updateOptionItem(OptionItem& item, u32 pressed, const InputState& input, double dt);
     void updateOptions(u32 pressed, const InputState& input, double dt);
+    void updateSettings(u32 pressed, const InputState& input, double dt);
     void updateWelcome(u32 pressed, const InputState& input, double dt);
     void updateResults(u32 pressed, const InputState& input, double dt);
     void updateBrowse(u32 pressed, const InputState& input, double dt);
@@ -618,6 +621,7 @@ private:
     void drawHints(Canvas& c, const std::vector<Hint>& hints);
     void drawButtonGlyph(Canvas& c, float cx, float cy, const char* name, float radius, Color fill, Color ink);
     void drawOptions(Canvas& c);
+    void drawSettings(Canvas& c);
     void drawWelcome(Canvas& c);
     void drawChangeArrows(Canvas& c, float left, float right, float mid, Color ink);
     void drawJob(Canvas& c);
@@ -660,7 +664,7 @@ private:
     bool _listChanged = false;
     sys::Mutex _listSaving;
     sys::Mutex _indexSaving;
-    bool _sortedByGain[TabCount] = {false, false, false};
+    bool _sortedByGain[TabCount] = {false, false};
     std::shared_ptr<TitleSet> _openSet;
     std::string _openSetFiles;
     std::string _openExtractedPath;
@@ -685,15 +689,15 @@ private:
     int _analysisIndex = 0;
     int _analysisCount = 0;
     std::string _analysisTitle;
-    bool _autoAnalyze[TabCount] = {true, true, false};
+    bool _autoAnalyze[TabCount] = {true, true};
     /// A list coming up gives way to the one on the screen, without taking analyzing with it.
     std::atomic<bool> _scanStop{false};
     /// B was pressed while the list on the screen was being looked through: what's been found stays, and it isn't looked through again until it's refreshed.
     std::atomic<bool> _scanStoppedByHand{false};
     /// For the screen to say so, as it can only be said from there.
     std::atomic<bool> _sayStoppedLooking{false};
-    std::atomic<bool> _scanned[TabCount] = {{false}, {false}, {true}};
-    bool _scanWanted[TabCount] = {false, false, false};
+    std::atomic<bool> _scanned[TabCount] = {{false}, {false}};
+    bool _scanWanted[TabCount] = {false, false};
     std::atomic<int> _scanningTab{-1};
     std::atomic<bool> _rescanInstalled{false};
     /// What's waiting for analyzing to stop, or for a list to come up.
@@ -778,10 +782,10 @@ private:
     // What's on the screen
     Screen _screen = Screen::Main;
     int _tab = TabInstalled;
-    int _focus[TabCount] = {0, 0, 0};
-    int _focusSeen[TabCount] = {0, 0, 0};
-    double _scroll[TabCount] = {0, 0, 0};
-    int _tickStep[TabCount] = {0, 0, 0};
+    int _focus[TabCount] = {0, 0};
+    int _focusSeen[TabCount] = {0, 0};
+    double _scroll[TabCount] = {0, 0};
+    int _tickStep[TabCount] = {0, 0};
     /// What was ticked before doing something to just the selected game, to go back to afterwards.
     std::vector<std::pair<std::string, std::pair<bool, bool>>> _savedTicks;
     double _focusShown = 0;
@@ -797,6 +801,8 @@ private:
     double _glideStep = 1;
     std::vector<OptionItem> _options;
     int _optionFocus = 0;
+    /// The welcome was had again from the settings, so finishing it goes back there.
+    bool _welcomeFromSettings = false;
     int _lastOptionFocus = 0;
     double _optionScroll = 0;
     double _optionScrollShown = 0;

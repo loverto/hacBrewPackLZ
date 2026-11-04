@@ -74,7 +74,7 @@ internal static class OptionCatalog
     public static readonly OptionGroup Compression = new("Compression",
     [
         new("--nocompress", "Compress game data", OptionKind.Toggle, Rebuilds,
-            "Stores the RomFS LZ4 compressed. Turned off, it is stored uncompressed, like hacBrewPack.")
+            "Off, games are repacked just as they are, with an update on the list made part of its game and no ticket needed. That's quicker, and a game only comes out smaller if it had an update.")
         {
             Inverted = true, CommandHelp = "Store the RomFS uncompressed, like hacBrewPack",
         },

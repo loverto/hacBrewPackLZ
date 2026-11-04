@@ -82,6 +82,9 @@ void App::update(const InputState& input, double dt) {
             case Screen::Welcome:
                 updateWelcome(pressed, input, dt);
                 break;
+            case Screen::Settings:
+                updateSettings(pressed, input, dt);
+                break;
         }
     }
 
@@ -96,7 +99,8 @@ void App::update(const InputState& input, double dt) {
 void App::showWhatsWaiting() {
     if (_dialog || _menu)
         return;
-    if (_screen == Screen::Main) {
+    // The settings say so too, as a setting that couldn't be saved and checking for updates are both done there.
+    if (_screen == Screen::Main || _screen == Screen::Settings) {
         std::string problem;
         {
             sys::Lock lock(_logMutex);
@@ -246,10 +250,6 @@ void App::updateMain(u32 pressed, const InputState& input, double dt) {
         else
             pressQuit();
     }
-    if (_tab == TabSettings) {
-        updateOptions(pressed, input, dt);
-        return;
-    }
 
     int count;
     {
@@ -332,6 +332,14 @@ void App::updateOptions(u32 pressed, const InputState& input, double dt) {
         _dirty = true;
     }
     updateOptionItem(_options[(size_t)_optionFocus], pressed, input, dt);
+}
+
+void App::updateSettings(u32 pressed, const InputState& input, double dt) {
+    if (pressed & ButtonB) {
+        closeSettings();
+        return;
+    }
+    updateOptions(pressed, input, dt);
 }
 
 void App::updateWelcome(u32 pressed, const InputState& input, double dt) {
@@ -469,7 +477,7 @@ void App::handleTouch(const InputState& input) {
         if (_touchDragged && _screen == Screen::Browse && _browser && !_dialog) {
             _browser->scroll = std::max(0.0, _browser->scroll - (input.touchY - _touchLastY));
             _dirty = true;
-        } else if (_touchDragged && _screen == Screen::Main && _tab == TabSettings && !_dialog) {
+        } else if (_touchDragged && _screen == Screen::Settings && !_dialog) {
             _optionScroll = std::max(0.0, _optionScroll - (input.touchY - _touchLastY));
             _dirty = true;
         } else if (_touchDragged && _screen == Screen::Main && !_dialog && !_menu) {
@@ -560,9 +568,9 @@ bool App::needsDrawing() {
 // For the tests
 
 App::Snapshot App::snapshot() {
-    static const char* const screens[] = {"Main", "Job", "Results", "NoKeys", "Browse", "Welcome"};
+    static const char* const screens[] = {"Main", "Job", "Results", "NoKeys", "Browse", "Welcome", "Options"};
     Snapshot s;
-    s.screen = _screen == Screen::Main && _tab == TabSettings ? "Options" : screens[(int)_screen];
+    s.screen = screens[(int)_screen];
     s.tab = _tab;
     s.analyzing = _analystRunning;
     s.scanning = _jobKind == JobKind::Scanning || _jobKind == JobKind::Starting;

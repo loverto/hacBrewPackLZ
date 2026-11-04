@@ -117,16 +117,43 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
 
     private Rect ListArea => new(Bounds.X, Bounds.Y + S(HeaderHeight), Bounds.W, Bounds.H - S(HeaderHeight) - S(FooterHeight));
 
-    private int ItemHeight(int index) => index >= _rows.Length + _issues.Length ? S(NoteHeight) : S(RowHeight);
+    /// <summary>How tall each problem and note below the titles is: as tall as its text wrapped to the width there is, so none of it is cut short.</summary>
+    private int[] _tailHeights = [];
+
+    private int ItemHeight(int index)
+    {
+        if (index < _rows.Length)
+            return S(RowHeight);
+        int tail = index - _rows.Length;
+        return tail < _tailHeights.Length ? _tailHeights[tail] : tail < _issues.Length ? S(RowHeight) : S(NoteHeight);
+    }
 
     private int ItemTop(int index)
     {
-        int rowHeight = S(RowHeight);
-        int top = Math.Min(index, _rows.Length + _issues.Length) * rowHeight;
-        return top + Math.Max(index - _rows.Length - _issues.Length, 0) * S(NoteHeight);
+        int top = Math.Min(index, _rows.Length) * S(RowHeight);
+        for (int i = _rows.Length; i < index; i++)
+            top += ItemHeight(i);
+        return top;
     }
 
-    private void Measure() => _scroll.Measure(ItemTop(ItemCount), Math.Max(ListArea.H, 1));
+    private Rect IssueText(Rect r) => new(r.X + S(44), r.Y + S(6), r.W - S(44) - S(ColumnActions), r.H - S(12));
+
+    private Rect NoteText(Rect r) => new(r.X + S(44), r.Y, r.W - S(60), r.H);
+
+    private void Measure()
+    {
+        _tailHeights = new int[_issues.Length + _notes.Length];
+        if (Window is not null && Bounds.W > 0)
+        {
+            var probe = new Rect(Bounds.X, 0, Bounds.W, 0);
+            for (int i = 0; i < _issues.Length; i++)
+                _tailHeights[i] = Math.Max(S(RowHeight), Window.TextHeight(_issues[i].Message, Fonts.Small, IssueText(probe).W) + S(12));
+            // A note with a link stays on one line, as it's short: only the others can need more.
+            for (int i = 0; i < _notes.Length; i++)
+                _tailHeights[_issues.Length + i] = _links.ContainsKey(i) ? S(NoteHeight) : Math.Max(S(NoteHeight), Window.TextHeight(_notes[i], Fonts.Small, NoteText(probe).W) + S(16));
+        }
+        _scroll.Measure(ItemTop(ItemCount), Math.Max(ListArea.H, 1));
+    }
 
     public override void Paint(Gfx g)
     {
@@ -281,8 +308,7 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
         if (hovered && !_busy)
             g.Fill(r, p.Hover);
         g.Icon(Glyph.Warning, new Rect(r.X + S(14), r.Y, S(20), r.H), 15, p.Warn);
-        var text = new Rect(r.X + S(44), r.Y + S(6), r.W - S(44) - S(ColumnActions), r.H - S(12));
-        g.Text(issue.Message, text, Fonts.Small, p.Warn, TextFlags.Wrapped);
+        g.Text(issue.Message, IssueText(r), Fonts.Small, p.Warn, TextFlags.Wrapped);
         if (hovered && !_busy)
             PaintRowButton(g, RemoveButton(r), Glyph.Close, _hoverPart == Part.Remove);
         g.Fill(new Rect(r.X + S(16), r.Bottom - 1, r.W - S(32), 1), p.Border);
@@ -292,11 +318,16 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
     {
         var p = Theme.P;
         bool link = _links.ContainsKey(index - _rows.Length - _issues.Length);
-        g.Icon(Glyph.Info, new Rect(r.X + S(14), r.Y, S(20), r.H), 13, p.Faint);
-        var text = new Rect(r.X + S(44), r.Y, r.W - S(60), r.H);
-        g.Text(_notes[index - _rows.Length - _issues.Length], text, Fonts.Small, p.Faint);
+        string note = _notes[index - _rows.Length - _issues.Length];
         if (!link)
+        {
+            // Wrapped over as many lines as Measure made room for.
+            g.Icon(Glyph.Info, new Rect(r.X + S(14), r.Y, S(20), S(NoteHeight)), 13, p.Faint);
+            g.Text(note, NoteText(r) with { Y = r.Y + S(8), H = r.H - S(16) }, Fonts.Small, p.Faint, TextFlags.Wrapped);
             return;
+        }
+        g.Icon(Glyph.Info, new Rect(r.X + S(14), r.Y, S(20), r.H), 13, p.Faint);
+        g.Text(note, NoteText(r), Fonts.Small, p.Faint);
         // Only the link can be clicked, and it keeps its size under the mouse: it's underlined instead.
         var at = LinkArea(index, r);
         bool hovered = _hoverIndex == index && _hoverPart == Part.Hidden && !_busy;

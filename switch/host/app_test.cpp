@@ -465,8 +465,6 @@ const App::RowView* rowNamed(const App::Snapshot& snapshot, const std::string& p
     return nullptr;
 }
 
-constexpr int SettingsTab = 2;
-
 /// The settings most of these go by, whatever a new copy of the app would start with.
 void startOver(const std::string& root) {
     sys::removeFile(root + "/config/settings.txt");
@@ -486,12 +484,20 @@ void wipeData(const std::string& root) {
     startOver(root);
 }
 
-/// L and R, the short way round.
+/// L and R, coming back from the settings first if they're open.
 void goToTab(Person& person, App& app, int tab) {
-    int from = app.snapshot().tab;
-    int forward = (tab - from + 3) % 3;
-    for (int i = 0; i < std::min(forward, 3 - forward); i++)
-        person.press(forward <= 1 ? ButtonR : ButtonL);
+    if (app.snapshot().screen == "Options")
+        person.press(ButtonB);
+    if (app.snapshot().tab != tab)
+        person.press(tab > app.snapshot().tab ? ButtonR : ButtonL);
+}
+
+bool chooseInMenu(Person& person, App& app, const std::string& part);
+
+/// The settings, from the + menu on the lists, as they're had on the console. Anywhere else, such as the welcome, it stays where it is.
+void openSettings(Person& person, App& app) {
+    if (app.snapshot().screen == "Main")
+        chooseInMenu(person, app, "Settings ...");
 }
 
 /// A PC that takes the connection and is never heard from again, as one that stops answering would be. Each connection is kept until
@@ -537,11 +543,11 @@ private:
     std::vector<SOCKET> _taken;
 };
 
-/// Up and down to an option on the settings tab, wherever it is in the list.
+/// Up and down to an option in the settings, wherever it is in the list.
 std::string optionValue(App& app, const std::string& label);
 
 void goToOption(Person& person, App& app, const std::string& label) {
-    goToTab(person, app, SettingsTab);
+    openSettings(person, app);
     App::Snapshot snapshot = app.snapshot();
     for (int i = 0; i < (int)snapshot.options.size(); i++) {
         if (snapshot.options[(size_t)i].rfind(label + ":", 0) != 0)
@@ -592,7 +598,8 @@ bool goToMenuRow(Person& person, App& app, const std::string& part) {
     // On one of the pages.
     std::vector<std::string> first = app.snapshot().menu;
     for (int i = 0; i < (int)first.size(); i++) {
-        if (first[(size_t)i].size() < 4 || first[(size_t)i].compare(first[(size_t)i].size() - 4, 4, " ...") != 0)
+        // Settings opens a screen of its own rather than another page of the menu.
+        if (first[(size_t)i].size() < 4 || first[(size_t)i].compare(first[(size_t)i].size() - 4, 4, " ...") != 0 || first[(size_t)i] == "Settings ...")
             continue;
         goTo(i);
         person.press(ButtonA);
@@ -653,7 +660,7 @@ int runDemo(const std::string& keys, const std::string& folder, const std::strin
             person.press(ButtonUp);
 
         person.press(ButtonA);
-        goToTab(person, app, SettingsTab);
+        openSettings(person, app);
         person.shot(theme + "_options");
         person.press(ButtonRight);
         person.press(ButtonRight);
@@ -1510,7 +1517,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         app.start();
         Person person(app, shots);
         person.waitUntilIdle();
-        goToTab(person, app, SettingsTab);
+        openSettings(person, app);
         person.shot("real_options_short");
         size_t few = app.snapshot().options.size();
         report("there's no log to begin with", !sys::exists(root + "/data/log.txt"));
@@ -2627,7 +2634,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             person.press(ButtonPlus);
             person.press(ButtonRight);
             person.press(ButtonB);
-            goToTab(person, app, SettingsTab);
+            openSettings(person, app);
             for (auto& option : app.snapshot().options)
                 wanted[option] = option;
             wanted.erase("Check for updates now: ");
@@ -2637,7 +2644,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             App app(platform);
             app.start();
             Person person(app, shots);
-            goToTab(person, app, SettingsTab);
+            openSettings(person, app);
             App::Snapshot snapshot = app.snapshot();
             int same = 0;
             std::string different;
@@ -2707,8 +2714,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             app.start();
             Person person(app, shots);
             person.waitUntilIdle();
-            goToOption(person, app, "Minimum saving");
-            person.press(ButtonRight);
+            // The settings can't be kept from the start, and that's said as soon as the list is up, before anything is pressed.
             person.settle();
             report("not being able to save gets said", app.snapshot().dialog == "That couldn't be saved", app.snapshot().dialog);
             printf("  %s\n", app.snapshot().dialogText.c_str());
@@ -2892,16 +2898,21 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
                 report("refreshing finds what's new", app.snapshot().rows.size() == 1, format("%d", (int)app.snapshot().rows.size()));
             }
 
-            // All the way round.
+            // L and R only go between the lists: the settings are only come to on purpose, from the + menu.
             goToTab(person, app, 0);
             person.press(ButtonL);
-            report("L from the first list goes round to the settings", app.snapshot().tab == SettingsTab && app.snapshot().screen == "Options", app.snapshot().screen);
-            person.shot("real_settings_tab");
+            report("L from the first list goes round to the other list, not the settings", app.snapshot().tab == 1 && app.snapshot().screen == "Main", app.snapshot().screen);
             person.press(ButtonR);
             report("and R back round", app.snapshot().tab == 0, format("%d", app.snapshot().tab));
+            report("the + menu has the settings", chooseInMenu(person, app, "Settings ...") && app.snapshot().screen == "Options", app.snapshot().screen);
+            person.shot("real_settings_screen");
             person.press(ButtonL);
+            person.press(ButtonR);
+            report("L and R do nothing in the settings", app.snapshot().screen == "Options" && app.snapshot().tab == 0, app.snapshot().screen);
             person.press(ButtonB);
-            report("B on the settings asks too", !app.wantsToQuit() && app.snapshot().dialog == "Quit hacBrewPackLZ?", app.snapshot().dialog);
+            report("B on the settings goes back to the list", app.snapshot().screen == "Main" && app.snapshot().dialog.empty() && app.snapshot().tab == 0, app.snapshot().screen + " " + app.snapshot().dialog);
+            person.press(ButtonB);
+            report("and B there asks to quit", !app.wantsToQuit() && app.snapshot().dialog == "Quit hacBrewPackLZ?", app.snapshot().dialog);
             person.shot("real_quit_settings");
             person.press(ButtonA);
             report("and A goes", app.wantsToQuit());
@@ -3030,8 +3041,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             app.start();
             Person person(app, shots);
             person.waitUntilIdle();
-            person.press(ButtonR);
-            person.press(ButtonR);
+            goToTab(person, app, 1);
             person.waitUntilIdle();
             report("a game under 1 MB stays out of the list", app.snapshot().rows.empty(), format("%d", (int)app.snapshot().rows.size()));
             goToOption(person, app, "Hide games under 1 MB");

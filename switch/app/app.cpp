@@ -386,7 +386,7 @@ void App::startAnalyzing() {
             keys = keysToAnalyzeLocked(_tab);
         if (!keys.empty())
             tab = _tab;
-        for (int other = 0; other < TabSettings && keys.empty(); other++) {
+        for (int other = 0; other < TabCount && keys.empty(); other++) {
             if (other != _tab && _scanned[other] && _autoAnalyze[other] && _scanningTab != other) {
                 keys = keysToAnalyzeLocked(other);
                 tab = other;
@@ -430,8 +430,8 @@ void App::startWhatsDue() {
         return;
     }
     // The list on the screen first, and then any other that didn't get to finish.
-    int toScan = !_scanned[_tab] && _tab != TabSettings ? _tab : -1;
-    for (int other = 0; other < TabSettings && toScan < 0; other++) {
+    int toScan = !_scanned[_tab] ? _tab : -1;
+    for (int other = 0; other < TabCount && toScan < 0; other++) {
         if (_scanWanted[other] && !_scanned[other])
             toScan = other;
     }
