@@ -203,13 +203,29 @@ def main():
     work = tempfile.mkdtemp(prefix='hbplz_screen_', dir=os.path.dirname(source) if '--beside' in sys.argv else None)
     nsp = os.path.join(work, 'A Test Game [0123456789ABCDEF].nsp')
     shutil.copyfile(source, nsp)
+    # Settings of its own, starting from nothing as on a first run, so the welcome comes up and whoever runs this keeps theirs.
+    # The program inherits it through the console host.
+    settings = os.path.join(work, 'settings.txt')
+    with open(settings, 'w', encoding='utf-8') as f:
+        f.write('--noautoupdate=1\n')
+    os.environ['HACBREWPACKLZ_SETTINGS'] = settings
 
     # A slow disk can take seconds over the first start of a program that's fallen out of the cache.
     subprocess.run([TOOL, '-h'], capture_output=True, stdin=subprocess.DEVNULL)
     console = Console(TOOL, keys, [])
     try:
         console.resize(1000, 560)
-        report('home screen opens', console.wait_for('Drop game files or folders'), ' / '.join(console.rows()))
+        report('the first run opens on the welcome', console.wait_for('Welcome to hacBrewPackLZ'), ' / '.join(console.rows()))
+        check_layout(console, 'welcome', ['Welcome to hacBrewPackLZ', 'sigpatches', 'NSP folder', 'Minimum saving', 'To begin with'])
+        console.shot('welcome')
+        console.press('down')
+        console.press('enter')
+        time.sleep(0.4)
+        report('a choice on the welcome is kept', 'welcomed=1' in open(settings, encoding='utf-8').read() and '--verify=1' in open(settings, encoding='utf-8').read(), open(settings, encoding='utf-8').read())
+        console.press('enter')
+        time.sleep(0.4)
+        console.type('s')
+        report('start leaves the welcome for the home screen', console.wait_for('Drop game files or folders'), ' / '.join(console.rows()))
         time.sleep(2)
         report('stays open by itself', console.alive())
         check_layout(console, 'empty home screen', ['hacBrewPackLZ', 'Drop game files or folders', 'Options', 'More'])

@@ -19,6 +19,9 @@ internal sealed class Tui
         Job,
         Options,
         Help,
+
+        /// <summary>The first time it opens: what it's for and the few options most people want a say in, as on the Switch.</summary>
+        Welcome,
     }
 
     private enum Prompt
@@ -34,7 +37,14 @@ internal sealed class Tui
     }
 
     private readonly Session _session = new();
-    private readonly List<OptionSpec> _options;
+    private readonly List<OptionSpec> _allOptions;
+    private readonly List<OptionSpec> _welcomeOptions;
+
+    /// <summary>The end of the welcome, as the last thing on it.</summary>
+    private static readonly OptionSpec StartSpec = new("start", "Start", OptionKind.Action, 0, OptionCatalog.WelcomeLater) { Verb = "Start" };
+
+    /// <summary>What the options screen goes through: all of them, or the welcome's few.</summary>
+    private List<OptionSpec> _options => _view == View.Welcome ? _welcomeOptions : _allOptions;
     private View _view;
     private Prompt _prompt;
     private string _input = "";
@@ -60,8 +70,16 @@ internal sealed class Tui
 
     private Tui()
     {
-        _options = OptionCatalog.GeneralGroups.SelectMany(g => g.Options).ToList();
+        _allOptions = OptionCatalog.GeneralGroups.SelectMany(g => g.Options).ToList();
+        _welcomeOptions = [.. OptionCatalog.Welcome.Options, StartSpec];
         _session.Changed += () => _dirty = true;
+        // It only comes the once, however it's left: everything on it is under Options too.
+        if (!_session.Settings.Welcomed)
+        {
+            _view = View.Welcome;
+            _session.Settings.Welcomed = true;
+            _session.Settings.Save();
+        }
     }
 
     public static int Run(IReadOnlyList<string> inputs)
@@ -125,7 +143,7 @@ internal sealed class Tui
             : _view switch
             {
                 View.Job => DrawJob(snapshot, usable, height),
-                View.Options => DrawOptions(usable, height),
+                View.Options or View.Welcome => DrawOptions(usable, height),
                 View.Help => DrawHelp(usable, height),
                 _ => DrawTitles(snapshot, usable, height),
             };
@@ -718,12 +736,31 @@ internal sealed class Tui
     private List<string> DrawOptions(int width, int height)
     {
         var rows = new List<string>();
-        Header(rows, width, "Options", Sgr.Dim);
+        bool welcome = _view == View.Welcome;
+        Header(rows, width, welcome ? "Welcome" : "Options", Sgr.Dim);
+        // What it's for comes first, as long as that leaves room for the options.
+        if (welcome && height >= 24)
+        {
+            void Paragraph(string text, string style)
+            {
+                foreach (string row in Terminal.Wrap(text, width - Margin * 2))
+                    rows.Add(new Line(width).To(Margin).Add(row, style).ToString());
+            }
+
+            rows.Add("");
+            rows.Add(new Line(width).To(Margin).Add(OptionCatalog.Welcome.Title, Sgr.Title).ToString());
+            rows.Add("");
+            Paragraph(OptionCatalog.WelcomeIntro, "");
+            rows.Add("");
+            Paragraph(OptionCatalog.WelcomeWarning, Sgr.Warn);
+            rows.Add("");
+        }
 
         var body = new List<(string row, int option)>();
         const int ValueColumn = 30;
         int valueStart = Math.Min(Margin + ValueColumn, width / 2);
-        foreach (var group in OptionCatalog.GeneralGroups)
+        OptionGroup[] groups = welcome ? [OptionCatalog.Welcome with { Title = "To begin with", Options = [.. _welcomeOptions] }] : OptionCatalog.GeneralGroups;
+        foreach (var group in groups)
         {
             if (body.Count > 0)
                 body.Add(("", -1));
@@ -787,9 +824,18 @@ internal sealed class Tui
                 _ => ("Enter", "Edit"),
             },
         };
-        if (!IsDefault(option))
+        if (!IsDefault(option) && option.Kind != OptionKind.Action)
             hints.Add(("Del", "Default"));
-        hints.Add(("Esc", "Back"));
+        if (_view == View.Welcome)
+        {
+            if (option != StartSpec)
+                hints.Add(("S", "Start"));
+            hints.Add(("Q", "Quit"));
+        }
+        else
+        {
+            hints.Add(("Esc", "Back"));
+        }
         return hints.ToArray();
     }
 
@@ -800,8 +846,8 @@ internal sealed class Tui
         {
             OptionKind.Toggle => option.ToggleOn(value) != option.Inverted ? "On" : "Off",
             OptionKind.Slider or OptionKind.Choice => value.Length > 0 ? value : option.Default,
-            // How checking went, the only action there is.
-            OptionKind.Action => _session.Snapshot().UpdateNote ?? "",
+            // How checking went. Starting has nothing to say.
+            OptionKind.Action => option == StartSpec ? "" : _session.Snapshot().UpdateNote ?? "",
             _ => value.Length > 0 ? value : option.Placeholder,
         };
     }
@@ -1009,7 +1055,7 @@ internal sealed class Tui
             case View.Job:
                 HandleJobKey(key);
                 break;
-            case View.Options:
+            case View.Options or View.Welcome:
                 HandleOptionsKey(key);
                 break;
             case View.Help:
@@ -1282,7 +1328,11 @@ internal sealed class Tui
                 ChangeOption(option, "");
                 break;
             case ConsoleKey.Enter or ConsoleKey.Spacebar:
-                if (option.Kind == OptionKind.Action)
+                if (option == StartSpec)
+                {
+                    LeaveOptions();
+                }
+                else if (option.Kind == OptionKind.Action)
                 {
                     _session.CheckForUpdates();
                 }
@@ -1301,12 +1351,26 @@ internal sealed class Tui
                 }
                 break;
             case ConsoleKey.Escape or ConsoleKey.Backspace or ConsoleKey.O:
-                _view = View.Titles;
+                LeaveOptions();
+                break;
+            case ConsoleKey.S when _view == View.Welcome:
+                LeaveOptions();
                 break;
             case ConsoleKey.Q:
                 _quit = true;
                 break;
         }
+    }
+
+    /// <summary>Back to the list, from the options or the welcome, whose lists aren't the same length.</summary>
+    private void LeaveOptions()
+    {
+        if (_view == View.Welcome)
+        {
+            _optionSelected = 0;
+            _optionsFirst = 0;
+        }
+        _view = View.Titles;
     }
 
     private void HandleHelpKey(ConsoleKeyInfo key)

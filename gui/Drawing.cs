@@ -54,6 +54,7 @@ internal static class Glyph
     public const char Document = '';
     public const char Send = '';
     public const char Log = '';
+    public const char Back = '';
 }
 
 internal sealed record Palette(

@@ -301,6 +301,24 @@ internal static class OptionCatalog
         [Compression, Worthwhile, Output, Keys, Versions, Updates with { Options = [.. Updates.Options, CheckForUpdates] }];
 
     public static IEnumerable<OptionSpec> AllOptions => Groups.SelectMany(g => g.Options);
+
+    private static OptionSpec Find(string flag) => AllOptions.First(o => o.Flag == flag);
+
+    /// <summary>
+    /// What most people will want a say in, all in one place, the first time it opens, as on the Switch. Everything else, and all
+    /// of this again, is under Options.
+    /// </summary>
+    public static readonly OptionGroup Welcome = new("Welcome to hacBrewPackLZ",
+        [Find("--nspdir"), Find("--verify"), Find("--minsaving"), Find("--noautoupdate")]);
+
+    public const string WelcomeIntro =
+        "It stores games compressed, in the form the firmware itself reads, so they take up less room and play just the same. " +
+        "Add games, tick the ones you want and compress them. Your own files are never changed.";
+
+    public const string WelcomeWarning =
+        "Games stored this way need firmware 12.0.0 or newer and sigpatches to start, and official updates won't install over them.";
+
+    public const string WelcomeLater = "All of this can be changed later, under Options.";
 }
 
 /// <summary>A wrapped help text, laid out for whatever width the window has right now.</summary>
@@ -402,7 +420,7 @@ internal sealed class Settings
                 int eq = line.IndexOf('=');
                 string flag = eq > 0 ? line[..eq] : line;
                 string value = eq > 0 ? line[(eq + 1)..] : "1";
-                if (OptionCatalog.AllOptions.Any(o => o.Flag == flag))
+                if (flag == WelcomedKey || OptionCatalog.AllOptions.Any(o => o.Flag == flag))
                     settings._values[flag] = value;
             }
         }
@@ -428,6 +446,21 @@ internal sealed class Settings
 
     /// <summary>The value as entered, with a toggle's being "1" when its flag is on. Empty means the default.</summary>
     public string Get(string flag) => _values.GetValueOrDefault(flag, "");
+
+    /// <summary>The welcome has been and gone. Kept beside the options, though it isn't one and never goes to a job.</summary>
+    public bool Welcomed
+    {
+        get => _values.ContainsKey(WelcomedKey);
+        set
+        {
+            if (value)
+                _values[WelcomedKey] = "1";
+            else
+                _values.Remove(WelcomedKey);
+        }
+    }
+
+    private const string WelcomedKey = "welcomed";
 
     public void Set(string flag, string value)
     {

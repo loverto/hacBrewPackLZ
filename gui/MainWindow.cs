@@ -30,8 +30,13 @@ internal sealed class MainWindow : AppWindow
     private bool _barShown;
     /// <summary>Where the words about how it's going go, inside the panel.</summary>
     private Rect _statusArea;
-    private FormWindow? _optionsWindow;
     private Timer? _animation;
+    /// <summary>
+    /// The screen in place of the list, as on the Switch: the welcome the first time it opens, the options, checking an NSP,
+    /// searching a location or what this is. Null for the list.
+    /// </summary>
+    private Page? _page;
+    private readonly Button _back;
 
     public MainWindow(Session session)
     {
@@ -55,6 +60,9 @@ internal sealed class MainWindow : AppWindow
         _showOutput = Add(new Button("Show in folder", ButtonStyle.Ghost, ShowLastOutput, Glyph.FolderOpen));
         _progress = Add(new ProgressLine());
         _log = Add(new LogView { Visible = false });
+        _back = Add(new Button("", ButtonStyle.Ghost, ClosePage, Glyph.Back) { Visible = false });
+        if (!session.Settings.Welcomed)
+            _page = new WelcomePage(this, session);
 
         session.Changed += () =>
         {
@@ -65,7 +73,12 @@ internal sealed class MainWindow : AppWindow
         {
             _list.DropHover = hover;
             Invalidate();
-        }, files => _session.AddInputs(files));
+        }, files =>
+        {
+            // Games dropped on any page are for the list, and on the welcome they're as good as Start.
+            ClosePage();
+            _session.AddInputs(files);
+        });
 
         Refresh();
         Relayout();
@@ -80,6 +93,33 @@ internal sealed class MainWindow : AppWindow
             Refresh();
         else
             Invalidate();
+        _page?.OnWorker();
+    }
+
+    /// <summary>A screen in place of the list until it's left. Only one at a time: another one takes its place.</summary>
+    public void OpenPage(Page page)
+    {
+        if (_page is not null)
+        {
+            _page.Leaving();
+            _page.RemoveWidgets();
+        }
+        _page = page;
+        Relayout();
+        Invalidate();
+    }
+
+    /// <summary>Back to the list, keeping whatever the page had been given.</summary>
+    public void ClosePage()
+    {
+        if (_page is null)
+            return;
+        var page = _page;
+        _page = null;
+        page.Leaving();
+        page.RemoveWidgets();
+        Relayout();
+        Invalidate();
     }
 
     /// <summary>Keeps what moves moving while there's no telling how far along a job is, such as reading files, so it doesn't look stuck.</summary>
@@ -161,6 +201,15 @@ internal sealed class MainWindow : AppWindow
 
     protected override bool OnKey(int key)
     {
+        if (_page is not null)
+        {
+            if (key == Win32.VK_ESCAPE && _page.CanGoBack)
+            {
+                ClosePage();
+                return true;
+            }
+            return _page.OnKey(key);
+        }
         if (key == Win32.VK_ESCAPE && _state.IsBusy)
         {
             _session.Stop();
@@ -198,8 +247,6 @@ internal sealed class MainWindow : AppWindow
         if (layoutChanged)
             Relayout();
         Invalidate();
-        // It shows how checking for updates is going.
-        _optionsWindow?.Invalidate();
 
         if (_closeWhenIdle && !state.IsBusy)
             Win32.DestroyWindow(Handle);
@@ -234,6 +281,15 @@ internal sealed class MainWindow : AppWindow
     {
         if (_list is null)
             return;
+        bool paged = _page is not null;
+        _back.Visible = paged && _page!.CanGoBack;
+        foreach (var widget in new Widget[] { _list, _add, _options, _more, _chooseKeys, _analyze, _compress, _stop, _details, _showOutput, _progress, _log, _addFiles, _addFolder, _search })
+            widget.Visible = !paged;
+        if (paged)
+        {
+            LayoutPage(width, height);
+            return;
+        }
 
         int pad = S(20);
         int top = S(62);
@@ -328,6 +384,25 @@ internal sealed class MainWindow : AppWindow
             ("stop", _stop), ("details", _details), ("show_output", _showOutput), ("add_files", _addFiles), ("add_folder", _addFolder), ("search", _search));
     }
 
+    /// <summary>A page's card where the list goes, and the bar along the bottom with its buttons, the way the list has them.</summary>
+    private void LayoutPage(int width, int height)
+    {
+        int pad = S(20);
+        int top = S(62);
+        int barHeight = S(84);
+        _barShown = true;
+        _bar = new Rect(pad, height - pad - barHeight, width - pad * 2, barHeight);
+        _statusArea = default;
+        _back.Bounds = new Rect(pad, S(16), S(36), S(34));
+        var card = new Rect(pad, top, width - pad * 2, Math.Max(_bar.Y - S(12) - top, S(40)));
+        _page!.Layout(card, _bar);
+        TestLayout.Write(this, [("back", _back), .. _page.Named]);
+    }
+
+    private Rect PageCard => new(S(20), S(62), ClientWidth - S(40), Math.Max(_bar.Y - S(12) - S(62), S(40)));
+
+    protected override void OnWheel(int delta) => _page?.OnWheel(delta);
+
     /// <summary>The bar's buttons from its right end, returning where the leftmost one starts.</summary>
     private int PlaceBarButtons(bool compact)
     {
@@ -352,9 +427,23 @@ internal sealed class MainWindow : AppWindow
     {
         var p = Theme.P;
         int pad = S(20);
-        int titleWidth = TextWidth(AppInfo.Name, Fonts.Title);
-        g.Text(AppInfo.Name, new Rect(pad + S(4), S(16), titleWidth + S(4), S(34)), Fonts.Title, p.Text);
-        g.Text(AppInfo.Version, new Rect(pad + S(4) + titleWidth + S(10), S(21), S(60), S(30)), Fonts.Small, p.Faint);
+        if (_page is { CanGoBack: true } page)
+        {
+            // The way back, and where this is.
+            g.Text(page.Title, new Rect(_back.Bounds.Right + S(10), S(16), ClientWidth - _back.Bounds.Right - S(10) - pad, S(34)), Fonts.Title, p.Text, TextFlags.Line);
+        }
+        else
+        {
+            int titleWidth = TextWidth(AppInfo.Name, Fonts.Title);
+            g.Text(AppInfo.Name, new Rect(pad + S(4), S(16), titleWidth + S(4), S(34)), Fonts.Title, p.Text);
+            g.Text(AppInfo.Version, new Rect(pad + S(4) + titleWidth + S(10), S(21), S(60), S(30)), Fonts.Small, p.Faint);
+        }
+        if (_page is not null)
+        {
+            g.FillRound(_bar, S(10), p.Surface);
+            _page.Paint(g, PageCard, _bar);
+            return;
+        }
 
         if (_state.KeyProblem is not null)
         {
@@ -533,7 +622,7 @@ internal sealed class MainWindow : AppWindow
             _session.AddInputs(folders);
     }
 
-    private void OpenSearch() => new SearchWindow(this, files => _session.AddInputs(files)).ShowModalOver(this);
+    private void OpenSearch() => OpenPage(new SearchPage(this, files => _session.AddInputs(files)));
 
     private void ChooseKeys()
     {
@@ -548,9 +637,8 @@ internal sealed class MainWindow : AppWindow
     private void OpenOptions()
     {
         var store = new SettingsStore(_session);
-        _optionsWindow = new FormWindow(this, "Options", OptionCatalog.GeneralGroups, store, [new FormAction("Done", ButtonStyle.Primary, () => null)],
-            _ => _session.CheckForUpdates(), _ => _state.UpdateNote);
-        _optionsWindow.ShowModalOver(this);
+        OpenPage(new FormPage(this, "Options", OptionCatalog.GeneralGroups, store, [new FormAction("Done", ButtonStyle.Primary, () => null)],
+            _ => _session.CheckForUpdates(), _ => _state.UpdateNote));
     }
 
     private void OpenMore()
@@ -599,14 +687,12 @@ internal sealed class MainWindow : AppWindow
                 return null;
             }),
         };
-        new FormWindow(this, "Check an NSP", [group], store, actions).ShowModalOver(this);
+        OpenPage(new FormPage(this, "Check an NSP", [group], store, actions));
     }
 
     private static string? EmptyToNull(string value) => value.Length > 0 ? value : null;
 
-    private void ShowAbout() => Win32.MessageBoxW(Handle,
-        $"{AppInfo.Name} {AppInfo.Version}\n\nBuilds NSP files, and converts NSP, NSZ, XCI and XCZ files to them, with the game data LZ4 compressed through the NCA compression layer. Your original files are never changed.\n\nFree software under the GNU General Public License, version 2.",
-        $"About {AppInfo.Name}", Win32.MB_OK | Win32.MB_ICONINFORMATION);
+    private void ShowAbout() => OpenPage(new AboutPage(this));
 
     private void ShowLastOutput()
     {

@@ -25,6 +25,8 @@ user32.FindWindowW.argtypes = [wt.LPCWSTR, wt.LPCWSTR]
 user32.FindWindowW.restype = wt.HWND
 user32.FindWindowExW.argtypes = [wt.HWND, wt.HWND, wt.LPCWSTR, wt.LPCWSTR]
 user32.FindWindowExW.restype = wt.HWND
+user32.ChildWindowFromPointEx.argtypes = [wt.HWND, wt.POINT, wt.UINT]
+user32.ChildWindowFromPointEx.restype = wt.HWND
 user32.PostMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
 user32.SendMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
 user32.SendMessageW.restype = ctypes.c_ssize_t
@@ -84,6 +86,20 @@ def click(hwnd, x, y, settle=0.25):
 def hover(hwnd, x, y):
     user32.SendMessageW(hwnd, WM_MOUSEMOVE, 0, lparam(x, y))
     time.sleep(0.15)
+
+
+def wait_for_name(layout, name, seconds=5):
+    """Whether the main window shows the button or box of that name, in time."""
+    deadline = time.time() + seconds
+    while layout.text(name) is None and time.time() < deadline:
+        time.sleep(0.1)
+    return layout.text(name) is not None
+
+
+def edit_at(window, x, y):
+    """The text box of the main window at that point, which is a window of its own."""
+    point = wt.POINT(x, y)
+    return user32.ChildWindowFromPointEx(window, point, 1)
 
 
 def client_size(hwnd):
@@ -222,9 +238,10 @@ class Layout:
         return self.middle('search')
 
 
-def write_settings(*lines):
+def write_settings(*lines, welcomed=True):
+    """Every run but the welcome's own is one where the welcome has been and gone."""
     with open(settings, 'w', encoding='utf-8') as f:
-        f.write('\n'.join(lines) + '\n')
+        f.write('\n'.join([*lines, *(['welcomed=1'] if welcomed else [])]) + '\n')
 
 
 def open_gui(tool, cwd, inputs, **env):
@@ -261,6 +278,42 @@ def finish(process, window):
     return code == 0
 
 
+def walk_welcome(tool, keys):
+    """The first run opens on the welcome, in the main window where the list goes, until Start. It only comes the once."""
+    write_settings('--noautoupdate=1', welcomed=False)
+    process, window = open_gui(tool, keys, [])
+    if not window:
+        return
+    layout = Layout(window)
+    deadline = time.time() + 5
+    while layout.text('start') is None and time.time() < deadline:
+        time.sleep(0.1)
+    report('the first run opens on the welcome', layout.text('start') == 'Start', str(layout.text('start')))
+    report('with nothing of the list showing yet', layout.text('add_files') is None and layout.text('options') is None)
+    shot(window, 'welcome')
+    with open(settings, encoding='utf-8') as f:
+        report('it waits for Start before counting as seen', 'welcomed' not in f.read())
+    if layout.text('start') is not None:
+        click(window, *layout.middle('start'))
+        deadline = time.time() + 5
+        while layout.text('add_files') is None and time.time() < deadline:
+            time.sleep(0.1)
+        report('start goes on to the list', layout.text('add_files') is not None and layout.text('start') is None)
+        shot(window, 'welcome_started')
+    with open(settings, encoding='utf-8') as f:
+        report('having been welcomed is kept', 'welcomed=1' in f.read())
+    finish(process, window)
+
+    process, window = open_gui(tool, keys, [])
+    layout = Layout(window)
+    deadline = time.time() + 5
+    while layout.text('add_files') is None and time.time() < deadline:
+        time.sleep(0.1)
+    report('the welcome only comes the once', layout.text('start') is None and layout.text('add_files') is not None)
+    finish(process, window)
+    write_settings()
+
+
 def walk_empty(tool, keys):
     process, window = open_gui(tool, keys, [])
     report('the main window opens', bool(window))
@@ -280,31 +333,41 @@ def walk_empty(tool, keys):
         time.sleep(0.2)
 
     click(window, *layout.options())
-    options = find(WINDOW_CLASS, 'Options', 3)
-    report('options open', bool(options))
-    if options:
+    report('options open, in the main window', wait_for_name(layout, 'done') and wait_for_name(layout, 'back'))
+    if layout.text('done') is not None:
         for page in range(6):
-            click(options, 90, 58 + page * 38 + 17)
-            shot(options, f'options_{page}')
-        click(options, 90, 58 + 17)
-        click(options, 600, 248)
+            click(window, *layout.middle(f'section_{page}'))
+            shot(window, f'options_{page}')
+        click(window, *layout.middle('section_0'))
+        click(window, *layout.middle('blocksize'))
         popup = find(POPUP_CLASS, '', 2)
         report('a choice opens its list', bool(popup))
         if popup:
             shot(popup, 'dropdown')
             user32.PostMessageW(popup, WM_KEYDOWN, VK_ESCAPE, 0)
             time.sleep(0.2)
-        report('options close', close(options))
+        click(window, *layout.middle('done'))
+        report('options close', wait_for_name(layout, 'add_files') and layout.text('done') is None)
 
     click(window, *layout.more())
     popup = find(POPUP_CLASS, '', 3)
     if popup:
         click(popup, 60, 20)
-    verify = find(WINDOW_CLASS, 'Check an NSP', 3)
-    report('check an NSP opens', bool(verify))
-    if verify:
-        shot(verify, 'verify')
-        close(verify)
+    report('check an NSP opens', wait_for_name(layout, 'check'))
+    if layout.text('check') is not None:
+        shot(window, 'verify')
+        user32.PostMessageW(window, WM_KEYDOWN, VK_ESCAPE, 0)
+        report('esc goes back to the list', wait_for_name(layout, 'add_files'))
+
+    click(window, *layout.more())
+    popup = find(POPUP_CLASS, '', 3)
+    if popup:
+        click(popup, 60, 4 + 32 + 16)
+    report('about opens', wait_for_name(layout, 'done'))
+    if layout.text('done') is not None:
+        shot(window, 'about')
+        click(window, *layout.middle('back'))
+        report('back goes back to the list', wait_for_name(layout, 'add_files'))
 
     report('closes when asked', finish(process, window))
 
@@ -314,29 +377,25 @@ def walk_search(tool, keys, location):
     if not window:
         return
     time.sleep(0.8)
-    click(window, *Layout(window).search())
-    search = find(WINDOW_CLASS, 'Search a location', 3)
-    report('search opens', bool(search))
-    if not search:
+    layout = Layout(window)
+    click(window, *layout.search())
+    report('search opens, in the main window', wait_for_name(layout, 'add_chosen'))
+    if layout.text('add_chosen') is None:
         finish(process, window)
         return
-    edit = user32.FindWindowExW(search, None, 'EDIT', None)
-    SendText(edit, WM_SETTEXT, 0, location)
-    width, _ = client_size(search)
-    click(search, width - 50, 33)
+    SendText(edit_at(window, *layout.middle('location')), WM_SETTEXT, 0, location)
+    click(window, *layout.middle('search_go'))
     time.sleep(2)
-    shot(search, 'search_results')
+    shot(window, 'search_results')
 
-    second = user32.FindWindowExW(search, edit, 'EDIT', None)
-    SendText(second, WM_SETTEXT, 0, 'knight')
+    SendText(edit_at(window, *layout.middle('filter')), WM_SETTEXT, 0, 'knight')
     time.sleep(0.5)
-    shot(search, 'search_filtered')
+    shot(window, 'search_filtered')
 
-    # Choose the first result, then add what's chosen.
-    width, height = client_size(search)
-    click(search, width - 70, height - 32)
+    # Add what's chosen, which goes back to the list with it.
+    click(window, *layout.middle('add_chosen'))
     time.sleep(4)
-    report('search adds what was chosen', not user32.IsWindow(search))
+    report('search adds what was chosen', layout.text('add_chosen') is None and layout.text('add') is not None)
     shot(window, 'after_search')
     finish(process, window)
 
@@ -638,10 +697,9 @@ def walk_themes(tool, keys, nsp):
         scale = 1.5 if name == 'dpi150' else 1.0
         layout = Layout(window, scale)
         click(window, *layout.options())
-        options = find(WINDOW_CLASS, 'Options', 3)
-        if options:
-            shot(options, f'{name}_options')
-            close(options)
+        if wait_for_name(layout, 'done', 3):
+            shot(window, f'{name}_options')
+            click(window, *layout.middle('done'))
         finish(process, window)
 
 
@@ -665,6 +723,7 @@ def main():
     nsp = os.path.join(work, 'A Test Game [0123456789ABCDEF].nsp')
     shutil.copyfile(source, nsp)
     try:
+        walk_welcome(tool, keys)
         walk_empty(tool, keys)
         walk_search(tool, keys, os.path.dirname(os.path.dirname(large)))
         walk_dialog(tool, keys, nsp)
