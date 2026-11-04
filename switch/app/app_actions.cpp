@@ -1030,6 +1030,15 @@ App::OptionItem App::minimumSavingOption(const char* section) {
                       false, true};
 }
 
+App::OptionItem App::checkWrittenOption(const char* section) {
+    return OptionItem{section, "Check what's written", "Reads every byte back from the card and compares it before the original goes, which catches a failing card. It takes a good deal longer, and most people leave it off.",
+                      onOff(_settings.checkResult),
+                      [this](int) {
+                          _settings.checkResult = !_settings.checkResult;
+                          saveSettings();
+                      }};
+}
+
 App::OptionItem App::autoUpdateOption(const char* section) {
     return OptionItem{section, "Automatic updates", "Each time it opens, it looks for a newer version and installs it, if the console is online. Whatever it gets has to carry the right signature.", onOff(_settings.autoUpdate),
                       [this](int) {
@@ -1091,11 +1100,6 @@ void App::buildOptions() {
         compressionChanged();
     });
     _options.back().repeats = true;
-    add(section, "Block size", "Larger blocks compress better. 64 KB is what retail games use. Each size has to be analyzed on its own.", [this] { return format("%d KB", _settings.blockSize / 1024); }, [this](int direction) {
-        _settings.blockSize = nextChoice(BlockSizeChoices, _settings.blockSize, direction);
-        compressionChanged();
-    });
-    _options.back().repeats = true;
 
     section = "What to do with them";
     _options.push_back(installedGamesOption(section));
@@ -1104,8 +1108,7 @@ void App::buildOptions() {
         [this] { return _settings.installToConsole ? std::string("Console") : std::string("SD card"); }, toggle(_settings.installToConsole));
     add(section, "Once a file is installed", "Deleting frees the room the file took up, and only happens once the game has been installed and checked. Nothing else ever touches a file.",
         [this] { return _settings.deleteInstalled ? std::string("Delete it") : std::string("Keep it"); }, toggle(_settings.deleteInstalled));
-    add(section, "Check what's written", "Compares what's written with what it should be, and reads some of the game back through the new copy before the original goes. Off is quicker, as whatever fits in memory then doesn't have to be read back at all, but a failing card wouldn't get caught.",
-        onOff(_settings.checkResult), toggle(_settings.checkResult));
+    _options.push_back(checkWrittenOption(section));
     add(section, "Run the processor faster", "Takes less time and uses more battery while it works, the way the console does while loading a game.", onOff(_settings.boost), toggle(_settings.boost));
 
     section = "Folders";
@@ -1145,14 +1148,14 @@ void App::buildOptions() {
     add(section, "About", "The version, where the keys came from, and where the log is.", [] { return std::string(); }, [this](int) { showAbout(); }, true);
 
     // What most people will never need to change is out of the way until it's asked for.
-    static const char* const Rarely[] = {"Keep a log", "Hide games under 1 MB", "Compression", "Compression level", "Block size", "Once a file is installed", "Check what's written", "Run the processor faster", "Automatic updates", "Check for updates now", "Welcome screen", "About"};
+    static const char* const Rarely[] = {"Keep a log", "Hide games under 1 MB", "Compression", "Compression level", "Once a file is installed", "Check what's written", "Run the processor faster", "Automatic updates", "Check for updates now", "Welcome screen", "About"};
     if (!_settings.moreSettings) {
         _options.erase(std::remove_if(_options.begin(), _options.end(), [](const OptionItem& item) {
             return std::any_of(std::begin(Rarely), std::end(Rarely), [&](const char* label) { return item.label == label; });
         }), _options.end());
     }
     // With compression off, nothing gets compressed or saves anything to go by, so these have nothing to say.
-    static const char* const OnlyWhenCompressing[] = {"Minimum saving", "Compression level", "Block size"};
+    static const char* const OnlyWhenCompressing[] = {"Minimum saving", "Compression level"};
     if (!_settings.compress) {
         _options.erase(std::remove_if(_options.begin(), _options.end(), [](const OptionItem& item) {
             return std::any_of(std::begin(OnlyWhenCompressing), std::end(OnlyWhenCompressing), [&](const char* label) { return item.label == label; });
@@ -1172,12 +1175,7 @@ void App::buildWelcome() {
     _welcome.push_back(installedGamesOption(section));
     _welcome.push_back(gameFilesOption(section, "Installing puts the game on the console, ready to play, compressed as it goes in. Saving leaves an NSP in the NSP folder."));
     _welcome.push_back(nspFolderOption(section));
-    _welcome.push_back(OptionItem{section, "Check what's written", "Not checking is what most people want. Checking reads every byte back from the card and compares it before the original goes, which catches a failing card and takes a good deal longer.",
-                                  [this] { return _settings.checkResult ? std::string("Yes, safer") : std::string("No, faster"); },
-                                  [this](int) {
-                                      _settings.checkResult = !_settings.checkResult;
-                                      saveSettings();
-                                  }});
+    _welcome.push_back(checkWrittenOption(section));
     _welcome.push_back(minimumSavingOption("Which games are worth it"));
     _welcome.push_back(autoUpdateOption("This app"));
     _welcome.push_back(OptionItem{"", "Start", "All of this can be changed later, on the settings tab.", [] { return std::string(); }, [this](int) { finishWelcome(); }, true});

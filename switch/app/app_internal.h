@@ -10,7 +10,6 @@ namespace hbp {
 namespace app {
 
 const int MinSavingChoices[] = {0, 5, 10, 15, 20, 25, 30, 40, 50};
-const int BlockSizeChoices[] = {0x1000, 0x2000, 0x4000, 0x8000, 0x10000};
 
 /// Space on top of the data itself that's kept free while working.
 constexpr i64 RoomToSpare = 64LL << 20;

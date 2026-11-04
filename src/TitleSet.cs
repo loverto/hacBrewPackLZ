@@ -227,12 +227,15 @@ internal sealed class TitleSet : IDisposable
 
     /// <summary>Applies --hidesmall, and says how many it left out. An update or a DLC can be small and still be what's wanted, and so can a game
     /// that has DLC.</summary>
-    public int LeaveOutSmall(Options options)
+    public int LeaveOutSmall(Options options) => options.HideSmall ? Jobs.RemoveAll(SmallGame().Invoke) : 0;
+
+    /// <summary>How many games --hidesmall would leave out, while it isn't, so they can be hidden again.</summary>
+    public int CountSmall() => Jobs.Count(SmallGame());
+
+    private Func<TitleJob, bool> SmallGame()
     {
-        if (!options.HideSmall)
-            return 0;
         var withDlc = Jobs.Where(j => !j.IsBaseGame).Select(j => j.ApplicationId).ToHashSet();
-        return Jobs.RemoveAll(job => job.IsBaseGame && job.Update is null && job.InputBytes < SmallGameBytes && !withDlc.Contains(job.ApplicationId));
+        return job => job.IsBaseGame && job.Update is null && job.InputBytes < SmallGameBytes && !withDlc.Contains(job.ApplicationId);
     }
 
     /// <summary>Turns files and folders into a list of files, searching folders and subfolders for game files. Given somewhere to put them, game

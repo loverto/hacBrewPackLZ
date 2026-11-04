@@ -342,7 +342,8 @@ public sealed class MainActivity : Activity
         bool listed = games > 0;
         Show(_stop, busy);
         Show(_compress, !busy && listed);
-        Show(_compressMenu, !busy && listed);
+        // Its menu has sending, while the big button isn't doing that already, and extracting.
+        Show(_compressMenu, !busy && listed && (!_sendNext || s.Rows.Any(r => r.Selected && !r.IsFolder && !r.IsDone(BatchMode.Extract))));
         // Only while a ticked game can use it, rather than greyed out.
         Show(_analyze, !busy && s.Rows.Any(r => r.Selected && r.NeedsEstimate && !r.IsCompressed));
         Look.Enable(_compress, canCompress || _sendNext);
@@ -523,10 +524,7 @@ public sealed class MainActivity : Activity
                 Sheet.Show(this, body, ("Remove from the list", Style.Secondary, () => _session.Remove(issue)), ("Close", Style.Primary, null));
                 break;
             case TitleAdapter.Item.Note { Link.Length: > 0 } note:
-                bool show = note.Link == "Show them";
-                _session.Settings.Set(note.Flag, show ? "1" : "0");
-                _session.Settings.Save();
-                _session.OptionChanged(note.Flag);
+                _session.ShowHidden(note.Flag, note.Link == "Show them");
                 break;
         }
     }
@@ -681,17 +679,15 @@ public sealed class MainActivity : Activity
 
     private void OpenCompressMenu()
     {
-        bool repack = _session.Settings.Get("--nocompress") == "1";
         var menu = new PopupMenu(this, _compressMenu, GravityFlags.End);
-        menu.Menu!.Add(0, 1, 0, repack ? "Repack" : "Compress");
-        menu.Menu.Add(0, 2, 0, "Send to Switch");
+        if (!_sendNext)
+            menu.Menu!.Add(0, 2, 0, "Send to Switch");
         if (_state.Rows.Any(r => r.Selected && !r.IsFolder && !r.IsDone(BatchMode.Extract)))
-            menu.Menu.Add(0, 3, 0, "Extract to folders");
+            menu.Menu!.Add(0, 3, 0, "Extract to folders");
         menu.MenuItemClick += (_, e) =>
         {
             switch (e.Item!.ItemId)
             {
-                case 1: PressCompress(); break;
                 case 2: _session.SendToSwitch(); break;
                 case 3: _session.Extract(); break;
             }
@@ -722,7 +718,7 @@ public sealed class MainActivity : Activity
 
     private void ShowAbout() => new AlertDialog.Builder(this)
         .SetTitle($"{AppInfo.Name} {AppInfo.Version}")!
-        .SetMessage("Builds NSP files, and converts NSP, NSZ, XCI and XCZ files to them, with the game data LZ4 compressed through the NCA compression layer. Your original files are never changed.\n\nFree software under the GNU General Public License, version 2.")!
+        .SetMessage($"{OptionCatalog.WelcomeIntro}\n\nFree software under the GNU General Public License, version 2.")!
         .SetPositiveButton("Close", (_, _) => { })!
         .Show();
 
@@ -806,7 +802,7 @@ public sealed class MainActivity : Activity
             {
                 var (paths, failed) = Storage.PathsFrom(this, data);
                 if (paths.Count > 0)
-                    _session.Verify(paths[0], null, null);
+                    _session.Verify(paths[0]);
                 else if (failed.Count > 0)
                     Say("Couldn't find where that file is stored. Choose it from the phone's storage or memory card.");
                 break;

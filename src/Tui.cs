@@ -52,7 +52,6 @@ internal sealed class Tui
     private int _menuSelected;
     private int _menuFirst;
     private int _menuColumnRows = 1;
-    private readonly List<string?> _checking = [];
     private string? _message;
     private int _selected;
     private int _optionSelected;
@@ -309,7 +308,7 @@ internal sealed class Tui
             case Prompt.Path:
                 return [("Enter", "Add"), ("Esc", "Cancel")];
             case Prompt.Check:
-                return [("Enter", _checking.Count < 2 ? "Next" : "Check"), ("Esc", "Cancel")];
+                return [("Enter", "Check"), ("Esc", "Cancel")];
             case Prompt.ConfirmQuit:
                 return [("Y", "Quit"), ("N", "Stay")];
             case Prompt.NoUpdate:
@@ -319,7 +318,7 @@ internal sealed class Tui
         }
 
         if (s.Rows.Length == 0)
-            return [("P", "Type a path"), ("O", "Options"), ("M", "More"), ("Q", "Quit")];
+            return [("P", "Add a path"), ("O", "Options"), ("M", "More"), ("Q", "Quit")];
         var hints = new List<(string key, string label)>();
         if (s.Rows.Any(r => r.LeftToCompress(Compressing)))
             hints.Add(("C", CompressLabel()));
@@ -394,13 +393,8 @@ internal sealed class Tui
 
     private string CompressLabel() => _session.Settings.Get("--nocompress") == "1" ? "Repack" : "Compress";
 
-    /// <summary>What's being asked for, ahead of what's typed. Checking an NSP asks for it, then for folders to compare it with.</summary>
-    private string PromptQuestion() => _prompt != Prompt.Check ? "" : _checking.Count switch
-    {
-        0 => "NSP to check ",
-        1 => "RomFS folder to compare with, if any ",
-        _ => "ExeFS folder to compare with, if any ",
-    };
+    /// <summary>What's being asked for, ahead of what's typed.</summary>
+    private string PromptQuestion() => _prompt != Prompt.Check ? "" : "NSP to check ";
 
     private void StartCompressing()
     {
@@ -432,7 +426,7 @@ internal sealed class Tui
             if (s.HiddenUnusable > 0)
                 message.Add((Unusable(s.HiddenUnusable) + ".", ""));
             if (s.HiddenSmall > 0)
-                message.Add(($"{s.HiddenSmall} {(s.HiddenSmall == 1 ? "game" : "games")} under 1 MB hidden, as Options says.", ""));
+                message.Add(($"{s.HiddenSmall} {(s.HiddenSmall == 1 ? "game" : "games")} under 1 MB {(s.HiddenSmall == 1 ? "is" : "are")} hidden. Options can show them.", ""));
         }
 
         int top = rows.Count + Math.Max((bottom - rows.Count - message.Count) / 2, 0);
@@ -1120,7 +1114,6 @@ internal sealed class Tui
             case ConsoleKey.Escape:
                 _prompt = Prompt.None;
                 _input = "";
-                _checking.Clear();
                 break;
             case ConsoleKey.Backspace:
                 if (_input.Length > 0)
@@ -1133,27 +1126,16 @@ internal sealed class Tui
         }
     }
 
-    /// <summary>Takes the NSP, then each folder to compare it with, which can be left empty, and checks it once it has all three.</summary>
+    /// <summary>Checks the NSP that was typed. Comparing it with folders is for the command line, which builds from folders.</summary>
     private void ContinueCheck()
     {
         string path = _input.Trim().Trim('"');
         _input = "";
-        bool found = _checking.Count == 0 ? File.Exists(path) : path.Length == 0 || Directory.Exists(path);
-        if (!found)
-        {
-            _prompt = Prompt.None;
-            _checking.Clear();
-            _message = path.Length > 0 ? $"Couldn't find: {path}" : null;
-            return;
-        }
-
-        _checking.Add(path.Length > 0 ? path : null);
-        if (_checking.Count < 3)
-            return;
         _prompt = Prompt.None;
-        if (_session.Verify(_checking[0]!, _checking[1], _checking[2]))
+        if (!File.Exists(path))
+            _message = path.Length > 0 ? $"Couldn't find: {path}" : null;
+        else if (_session.Verify(path))
             _view = View.Job;
-        _checking.Clear();
     }
 
     /// <summary>What was written for the title the pointer's on, or else by the last job, as the GUI's folder buttons show.</summary>
@@ -1270,7 +1252,6 @@ internal sealed class Tui
             case ConsoleKey.V:
                 _prompt = Prompt.Check;
                 _input = "";
-                _checking.Clear();
                 break;
             case ConsoleKey.X:
                 _session.RemoveAll();

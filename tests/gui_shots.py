@@ -226,13 +226,7 @@ class Layout:
         return self.middle('add')
 
     def compress(self):
-        # Away from the arrow at its right end, which is a part of its own.
-        x, y, w, h = self.where('compress')
-        return x + (w - self.s(30)) // 2, y + h // 2
-
-    def compress_menu(self):
-        x, y, w, h = self.where('compress')
-        return x + w - self.s(15), y + h // 2
+        return self.middle('compress')
 
     def analyze(self):
         return self.middle('analyze')
@@ -362,11 +356,12 @@ def walk_empty(tool, keys):
         for page, name in enumerate(sections(layout)):
             click(window, *layout.middle(name))
             shot(window, f'options_{page}')
-            for flag in ('keepncadir', 'ncadir', 'keygeneration', 'keyareakey', 'sdkversion', 'plaintext', 'nosignncasig2', 'titleversion', 'requiredsystemversion'):
+            for flag in ('keepncadir', 'ncadir', 'keygeneration', 'keyareakey', 'sdkversion', 'plaintext', 'nosignncasig2', 'titleversion', 'requiredsystemversion',
+                         'blocksize', 'tempdir'):
                 if layout.text(flag) is not None:
                     report(f'--{flag} is only on the command line', False)
-        click(window, *layout.middle('section_0'))
-        click(window, *layout.middle('blocksize'))
+        click(window, *layout.middle(section_titled(layout, 'Which titles are worth it')))
+        click(window, *layout.middle('minsaving'))
         popup = find(POPUP_CLASS, '', 2)
         report('a choice opens its list', bool(popup))
         if popup:
@@ -380,11 +375,17 @@ def walk_empty(tool, keys):
     popup = find(POPUP_CLASS, '', 3)
     if popup:
         click(popup, 60, 20)
-    report('check an NSP opens', wait_for_name(layout, 'check'))
-    if layout.text('check') is not None:
-        shot(window, 'verify')
-        user32.PostMessageW(window, WM_KEYDOWN, VK_ESCAPE, 0)
-        report('esc goes back to the list', wait_for_name(layout, 'add_files'))
+    # All there is to ask is which NSP, so it goes straight to the picker.
+    dialog = find('#32770', 'Choose an NSP to check', 5)
+    report('check an NSP opens a picker', bool(dialog))
+    if dialog:
+        shot(dialog, 'verify')
+        time.sleep(1)
+        user32.PostMessageW(dialog, WM_COMMAND, IDCANCEL, 0)
+        deadline = time.time() + 10
+        while user32.IsWindow(dialog) and time.time() < deadline:
+            time.sleep(0.05)
+        report('cancelling it goes back to the list', not user32.IsWindow(dialog) and wait_for_name(layout, 'add_files'))
 
     click(window, *layout.more())
     popup = find(POPUP_CLASS, '', 3)
@@ -446,11 +447,11 @@ def walk_titles(tool, keys, nsp, extra):
     time.sleep(60)
     shot(window, 'analyzed')
 
-    click(window, *layout.compress_menu())
+    click(window, *layout.more())
     popup = find(POPUP_CLASS, '', 3)
-    report('the arrow on Compress opens what else can be done', bool(popup))
+    report('More opens with extracting first', bool(popup))
     if popup:
-        shot(popup, 'compress_menu')
+        shot(popup, 'more_with_games')
         user32.PostMessageW(popup, WM_KEYDOWN, VK_ESCAPE, 0)
         time.sleep(0.2)
 

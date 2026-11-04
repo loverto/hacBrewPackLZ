@@ -48,8 +48,10 @@ internal sealed class TitleAdapter(MainActivity screen) : BaseAdapter
             if (unusable > 0 && !state.IsBusy)
                 items.Add(new Item.Note($"{unusable} {(unusable == 1 ? "file" : "files")} found in folders can't be used, and {(unusable == 1 ? "is" : "are")} {(state.HiddenUnusable > 0 ? "hidden" : "shown")}.",
                     state.HiddenUnusable > 0 ? "Show them" : "Hide them", "--showunusable"));
-            if (state.HiddenSmall > 0)
-                items.Add(new Item.Note($"{state.HiddenSmall} {(state.HiddenSmall == 1 ? "game" : "games")} under 1 MB {(state.HiddenSmall == 1 ? "is" : "are")} hidden, as Options says.", ""));
+            int small = state.HiddenSmall > 0 ? state.HiddenSmall : state.ShownSmall;
+            if (small > 0 && !state.IsBusy)
+                items.Add(new Item.Note($"{small} {(small == 1 ? "game" : "games")} under 1 MB {(small == 1 ? "is" : "are")} {(state.HiddenSmall > 0 ? "hidden" : "shown")}.",
+                    state.HiddenSmall > 0 ? "Show them" : "Hide them", "--hidesmall"));
         }
         Items = items;
 

@@ -2178,11 +2178,12 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             }
             return false;
         };
-        report("with compression on, its own settings are there", shown("Minimum saving") && shown("Compression level") && shown("Block size"));
+        report("with compression on, its own settings are there", shown("Minimum saving") && shown("Compression level"));
+        report("there's no block size to choose", !shown("Block size"));
         person.press(ButtonRight);
         person.shot("real_options_no_compression");
         App::Snapshot off = app.snapshot();
-        report("with it off, they're gone, and the focus stays on it", !shown("Minimum saving") && !shown("Compression level") && !shown("Block size") &&
+        report("with it off, they're gone, and the focus stays on it", !shown("Minimum saving") && !shown("Compression level") &&
             off.optionFocus >= 0 && off.optionFocus < (int)off.options.size() && off.options[(size_t)off.optionFocus].rfind("Compression:", 0) == 0,
             off.optionFocus >= 0 && off.optionFocus < (int)off.options.size() ? off.options[(size_t)off.optionFocus] : "nothing");
         goToTab(person, app, 0);
@@ -2602,8 +2603,6 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             goToOption(person, app, "Hide games under 1 MB");
             person.press(ButtonRight);
             goToOption(person, app, "Compression level");
-            person.press(ButtonLeft);
-            goToOption(person, app, "Block size");
             person.press(ButtonLeft);
             goToOption(person, app, "Installed games");
             person.press(ButtonRight);

@@ -547,9 +547,7 @@ internal sealed class SearchPage : Page
 /// <summary>What this is, which used to be a message box.</summary>
 internal sealed class AboutPage : Page
 {
-    private const string Description =
-        "Builds NSP files, and converts NSP, NSZ, XCI and XCZ files to them, with the game data LZ4 compressed through the NCA compression layer. " +
-        "Your original files are never changed.";
+    private const string Description = OptionCatalog.WelcomeIntro;
 
     private const string License = "Free software under the GNU General Public License, version 2.";
 

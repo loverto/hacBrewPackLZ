@@ -215,6 +215,7 @@ private:
         bool fromPcCable = true;
         bool compress = true;
         int level = 9;
+        /// What retail games use. Smaller only compresses worse, so it isn't a setting, and one an earlier version saved isn't gone by.
         int blockSize = 0x10000;
         bool replaceInstalled = true;
         bool installFiles = true;
@@ -574,6 +575,7 @@ private:
     OptionItem gameFilesOption(const char* section, const char* help);
     OptionItem nspFolderOption(const char* section);
     OptionItem minimumSavingOption(const char* section);
+    OptionItem checkWrittenOption(const char* section);
     OptionItem autoUpdateOption(const char* section);
     void compressionChanged();
     void buildOptions();

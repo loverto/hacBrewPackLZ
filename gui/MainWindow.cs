@@ -57,7 +57,7 @@ internal sealed class MainWindow : AppWindow
         _chooseKeys = Add(new Button("Choose keys", ButtonStyle.Secondary, ChooseKeys));
         _details = Add(new Button("Details", ButtonStyle.Ghost, ToggleDetails, Glyph.Log));
         _analyze = Add(new Button("Analyze", ButtonStyle.Secondary, () => _session.Analyze()));
-        _compress = Add(new Button("Compress", ButtonStyle.Primary, PressCompress) { Menu = OpenCompressMenu });
+        _compress = Add(new Button("Compress", ButtonStyle.Primary, PressCompress));
         _send = Add(new Button("Send to Switch", ButtonStyle.Secondary, SendToSwitch, Glyph.Send));
         _stop = Add(new Button("Stop", ButtonStyle.Secondary, () => _session.Stop()));
         _showOutput = Add(new Button("Show in folder", ButtonStyle.Ghost, ShowLastOutput, Glyph.FolderOpen));
@@ -139,20 +139,7 @@ internal sealed class MainWindow : AppWindow
 
     protected override void OnThemeChanged() => _log.ApplyTheme();
 
-    /// <summary>What else can be done with what's on the list, from the arrow at the end of the Compress button.</summary>
-    private void OpenCompressMenu(Rect below)
-    {
-        bool repack = _session.Settings.Get("--nocompress") == "1";
-        var items = new List<(string, char, Action)>
-        {
-            (repack ? "Repack" : "Compress", Glyph.Download, Compress),
-            ("Send to Switch", Glyph.Send, SendToSwitch),
-        };
-        if (_state.Rows.Any(r => r.Selected && !r.IsFolder && !r.IsDone(BatchMode.Extract)))
-            items.Add(("Extract to folders", Glyph.Folder, () => _session.Extract()));
-        int width = S(200);
-        _ = new PopupList(this, below with { X = below.Right - width, W = width }, items.ToArray());
-    }
+    private static bool CanExtract(SessionSnapshot state) => state.Rows.Any(r => r.Selected && !r.IsFolder && !r.IsDone(BatchMode.Extract));
 
     /// <summary>What the big button does: compress while anything ticked is left to do, and then send it to the Switch.</summary>
     private bool Compressing => _session.Settings.Get("--nocompress") != "1";
@@ -621,12 +608,7 @@ internal sealed class MainWindow : AppWindow
     }
 
     /// <summary>What the list's notes say is hidden, compressed games or files that can't be used, shown or hidden again.</summary>
-    private void ShowHidden(string flag, bool show)
-    {
-        _session.Settings.Set(flag, show ? "1" : "0");
-        _session.Settings.Save();
-        _session.OptionChanged(flag);
-    }
+    private void ShowHidden(string flag, bool show) => _session.ShowHidden(flag, show);
 
     private void AddFiles()
     {
@@ -670,7 +652,11 @@ internal sealed class MainWindow : AppWindow
 
     private void OpenMore()
     {
-        var items = new List<(string, char, Action)> { ("Check an NSP…", Glyph.Check, OpenVerify) };
+        // Compressing and sending each have a button of their own, so extracting, while it can be done, is what comes first here, as on the home screen.
+        var items = new List<(string, char, Action)>();
+        if (!_state.IsBusy && CanExtract(_state))
+            items.Add(("Extract to folders", Glyph.Folder, () => _session.Extract()));
+        items.Add(("Check an NSP…", Glyph.Check, OpenVerify));
         if (_state.Rows.Length + _state.Issues.Length > 0)
             items.Add(("Clear the list", Glyph.Close, () => _session.RemoveAll()));
         items.Add(("About", Glyph.Info, ShowAbout));
@@ -694,30 +680,13 @@ internal sealed class MainWindow : AppWindow
     /// <summary>Shares every game on the list. The status line along the bottom says how it's going.</summary>
     private void SendToSwitch() => _session.SendToSwitch();
 
+    /// <summary>Reads an NSP back and checks every hash, block and table. All there is to ask is which one, as on Android.</summary>
     private void OpenVerify()
     {
-        var store = new LocalStore();
-        var group = new OptionGroup("Check an NSP",
-        [
-            new OptionSpec("nsp", "NSP file", OptionKind.File, OptionUse.Build, "Reads it back and checks every hash, block and table.") { Placeholder = "Choose a file" },
-            new OptionSpec("romfs", "Compare with a RomFS folder", OptionKind.Folder, OptionUse.Build, "Optional. Compares the game data with these files, byte for byte.") { Placeholder = "None" },
-            new OptionSpec("exefs", "Compare with an ExeFS folder", OptionKind.Folder, OptionUse.Build, "Optional.") { Placeholder = "None" },
-        ]);
-        var actions = new[]
-        {
-            new FormAction("Check", ButtonStyle.Primary, () =>
-            {
-                string nsp = store.Get("nsp");
-                if (nsp.Length == 0)
-                    return "Choose an NSP file first.";
-                _session.Verify(nsp, EmptyToNull(store.Get("romfs")), EmptyToNull(store.Get("exefs")));
-                return null;
-            }),
-        };
-        OpenPage(new FormPage(this, "Check an NSP", [group], store, actions));
+        var files = FileDialogs.OpenFiles(Handle, "Choose an NSP to check", "NSP files", "*.nsp", multiple: false);
+        if (files.Count > 0)
+            _session.Verify(files[0]);
     }
-
-    private static string? EmptyToNull(string value) => value.Length > 0 ? value : null;
 
     private void ShowAbout() => OpenPage(new AboutPage(this));
 

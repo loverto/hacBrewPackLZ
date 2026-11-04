@@ -97,6 +97,7 @@ internal sealed record SessionSnapshot(
     SendSnapshot? Send,
     int HiddenCompressed,
     int HiddenSmall,
+    int ShownSmall,
     int ShownCompressed,
     int HiddenUnusable,
     int ShownUnusable)
@@ -129,6 +130,7 @@ internal sealed class Session : IUiSink, IDisposable
     /// <summary>What each row is made of: a game with its update, and its DLC. A game folder has none.</summary>
     private readonly Dictionary<string, List<TitleJob>> _jobs = [];
     private int _hiddenSmall;
+    private int _shownSmall;
     private List<TitleRow> _rows = [];
     private List<InputIssue> _issues = [];
     private TitleSet? _set;
@@ -205,7 +207,7 @@ internal sealed class Session : IUiSink, IDisposable
             int unusable = issues.Where(i => i.FoundInFolder).Sum(i => i.Paths.Length);
             return new SessionSnapshot(_activity, shown.ToArray(), issues.Where(i => showUnusable || !i.FoundInFolder).ToArray(), _notes.Concat(_titleNotes).ToArray(), _log.ToArray(),
                 _progress, _keyProblem, _currentTitle, _currentIndex, _currentCount, _summary, _summaryLevel, _lastOutput, _updateNote, _sendWatch?.Snapshot(),
-                hidden, _hiddenSmall, shownCompressed, showUnusable ? 0 : unusable, showUnusable ? unusable : 0);
+                hidden, _hiddenSmall, _shownSmall, shownCompressed, showUnusable ? 0 : unusable, showUnusable ? unusable : 0);
         }
     }
 
@@ -349,6 +351,15 @@ internal sealed class Session : IUiSink, IDisposable
     /// Call when an option changed. Finished titles can then be run again with the new option, and if it decides the
     /// size, the old estimates don't stay on show.
     /// </summary>
+    /// <summary>What the list says is hidden, already compressed games, games under 1 MB or files that can't be used, shown, or hidden again.</summary>
+    public void ShowHidden(string flag, bool show)
+    {
+        // Hiding small games is on to begin with, so it's its flag that's turned off to show them.
+        Settings.Set(flag, flag == "--hidesmall" ? (show ? "0" : "") : show ? "1" : "");
+        Settings.Save();
+        OptionChanged(flag);
+    }
+
     public void OptionChanged(string flag)
     {
         if (flag == "--noautoupdate")
@@ -554,9 +565,10 @@ internal sealed class Session : IUiSink, IDisposable
         return folder.BuildOptions(Settings.ToOptions(OptionUse.Build));
     }
 
-    public bool Verify(string path, string? romfsDir, string? exefsDir) => Begin(SessionActivity.Verifying, () =>
+    /// <summary>Checks a finished NSP. Comparing it with the folders it was built from is for the command line, which builds from folders.</summary>
+    public bool Verify(string path) => Begin(SessionActivity.Verifying, () =>
     {
-        bool passed = Verifier.Check(path, RequireKeyset(), romfsDir, exefsDir) == 0;
+        bool passed = Verifier.Check(path, RequireKeyset(), null, null) == 0;
         string? first;
         lock (_gate)
             first = _log.FirstOrDefault(l => l.Level == UiLevel.Error)?.Text;
@@ -990,7 +1002,9 @@ internal sealed class Session : IUiSink, IDisposable
             token.ThrowIfCancellationRequested();
             reading("Opening game files", done, count);
         }, token);
-        int hiddenSmall = TryReadOptions() is { } current ? set.LeaveOutSmall(current) : 0;
+        var current = TryReadOptions();
+        int hiddenSmall = current is null ? 0 : set.LeaveOutSmall(current);
+        int shownSmall = current is { HideSmall: false } ? set.CountSmall() : 0;
 
         // Game folders are only read again when they're new, as their size means going through every file in them.
         var opened = new Dictionary<string, GameFolder>();
@@ -1026,6 +1040,7 @@ internal sealed class Session : IUiSink, IDisposable
             _set?.Dispose();
             _set = set;
             _hiddenSmall = hiddenSmall;
+            _shownSmall = shownSmall;
             _jobs.Clear();
             _rows = [];
             // A game, its update and its DLC are one row, as they are on the Switch.

@@ -315,26 +315,24 @@ internal static class OptionCatalog
     };
 
     /// <summary>
-    /// The groups a list of titles uses, leaving out what only building from folders needs, with checking for updates
-    /// beside the setting that does it by itself.
-    /// </summary>
-    /// <summary>
-    /// What's only for building NSPs by hand, as with hacBrewPack, which the command line still takes. Someone compressing their games has no
-    /// use for any of it, and some of it makes NSPs that won't install or start, so the home screen, the GUI and Android neither show it nor
-    /// go by it, even if an earlier version saved it.
+    /// What the command line still takes but someone compressing their games has no use for: building NSPs by hand, as with hacBrewPack, some
+    /// of which makes NSPs that won't install or start; a block size other than the 64K retail games use, which only compresses worse; and
+    /// a temporary folder only a solid NSZ ever needs, which the NSP folder already does for. The home screen, the GUI and Android neither
+    /// show it nor go by it, even if an earlier version saved it.
     /// </summary>
     public static readonly HashSet<string> CommandLineOnly =
     [
         "--keepncadir", "--ncadir", "--keygeneration", "--keyareakey", "--sdkversion", "--plaintext", "--nosignncasig2",
-        "--titleversion", "--requiredsystemversion",
+        "--titleversion", "--requiredsystemversion", "--blocksize", "--tempdir",
     ];
 
     private static OptionGroup WithoutCommandLineOnly(OptionGroup group) =>
         group with { Options = group.Options.Where(o => !CommandLineOnly.Contains(o.Flag)).ToArray() };
 
+    /// <summary>The groups a list of titles uses, with checking for updates and the welcome beside the setting that updates by itself.</summary>
     public static readonly OptionGroup[] GeneralGroups =
     [
-        Compression, Worthwhile, WithoutCommandLineOnly(Output), WithoutCommandLineOnly(Keys) with { Title = "Keys" },
+        WithoutCommandLineOnly(Compression), Worthwhile, WithoutCommandLineOnly(Output), WithoutCommandLineOnly(Keys) with { Title = "Keys" },
         Updates with { Title = "This app", Options = [.. Updates.Options, CheckForUpdates, ShowWelcome] },
     ];
 

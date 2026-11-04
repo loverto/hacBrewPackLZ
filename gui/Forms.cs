@@ -36,20 +36,6 @@ internal sealed class SettingsStore(Session session) : IFormStore
     }
 }
 
-/// <summary>Values that only matter while the window is open.</summary>
-internal sealed class LocalStore : IFormStore
-{
-    private readonly Dictionary<string, string> _values = [];
-
-    public string Get(string flag) => _values.GetValueOrDefault(flag, "");
-
-    public string? Set(OptionSpec option, string value)
-    {
-        _values[option.Flag] = value;
-        return null;
-    }
-}
-
 /// <param name="Run">Does the work and closes the window, or returns what's still missing and leaves it open.</param>
 internal sealed record FormAction(string Text, ButtonStyle Style, Func<string?> Run);
 

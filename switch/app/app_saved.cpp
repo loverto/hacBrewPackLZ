@@ -275,8 +275,6 @@ void App::loadSettings() {
             _settings.minSaving = MinSavingChoices[choiceIndex(MinSavingChoices, (int)value)];
         else if (name == "level")
             _settings.level = std::max(1, std::min(12, (int)value));
-        else if (name == "blocksize")
-            _settings.blockSize = BlockSizeChoices[choiceIndex(BlockSizeChoices, (int)value)];
         else if (name == "sort")
             _settings.sort = std::max(0, std::min(2, (int)value));
     });
@@ -286,7 +284,7 @@ void App::saveSettings() {
     std::string text;
     for (auto& flag : SavedFlags)
         text += format("%s=%d\n", flag.first, _settings.*flag.second ? 1 : 0);
-    text += format("minimumsaving=%d\nlevel=%d\nblocksize=%d\nsort=%d\n", _settings.minSaving, _settings.level, _settings.blockSize, _settings.sort);
+    text += format("minimumsaving=%d\nlevel=%d\nsort=%d\n", _settings.minSaving, _settings.level, _settings.sort);
     for (auto& folder : SavedFolders)
         text += std::string(folder.first) + "=" + _settings.*folder.second + "\n";
     saveTwice("settings.txt", "the settings", text);

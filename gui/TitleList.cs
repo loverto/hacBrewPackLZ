@@ -78,8 +78,10 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
         if (unusable > 0 && !state.IsBusy)
             Linked($"{unusable} {(unusable == 1 ? "file" : "files")} found in folders can't be used, and {(unusable == 1 ? "is" : "are")} {(state.HiddenUnusable > 0 ? "hidden" : "shown")}. ",
                 state.HiddenUnusable > 0 ? "Show them" : "Hide them", "--showunusable", state.HiddenUnusable > 0);
-        if (state.HiddenSmall > 0)
-            hidden.Add($"{state.HiddenSmall} {(state.HiddenSmall == 1 ? "game" : "games")} under 1 MB {(state.HiddenSmall == 1 ? "is" : "are")} hidden, as Options says");
+        int small = state.HiddenSmall > 0 ? state.HiddenSmall : state.ShownSmall;
+        if (small > 0 && !state.IsBusy)
+            Linked($"{small} {(small == 1 ? "game" : "games")} under 1 MB {(small == 1 ? "is" : "are")} {(state.HiddenSmall > 0 ? "hidden" : "shown")}. ",
+                state.HiddenSmall > 0 ? "Show them" : "Hide them", "--hidesmall", state.HiddenSmall > 0);
         // Said even when nothing else is listed, as a list with every game hidden would otherwise look as if nothing had been found.
         if (hidden.Count > 0)
             _notes = [.. _notes, .. hidden];
