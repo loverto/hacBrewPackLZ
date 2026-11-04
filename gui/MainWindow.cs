@@ -8,7 +8,7 @@ internal sealed class MainWindow : AppWindow
     private readonly Button _addFiles;
     private readonly Button _addFolder;
     private readonly Button _search;
-    private readonly Button _clear;
+    private readonly Button _add;
     private readonly Button _options;
     private readonly Button _more;
     private readonly Button _chooseKeys;
@@ -23,6 +23,13 @@ internal sealed class MainWindow : AppWindow
     private SessionSnapshot _state;
     private bool _showDetails;
     private bool _closeWhenIdle;
+    /// <summary>Everything ticked is compressed already, so the big button sends it to the Switch instead.</summary>
+    private bool _sendNext;
+    /// <summary>The bar along the bottom with how it's going and what to do next. An empty list doesn't have it.</summary>
+    private Rect _bar;
+    private bool _barShown;
+    /// <summary>Where the words about how it's going go, inside the panel.</summary>
+    private Rect _statusArea;
     private FormWindow? _optionsWindow;
     private Timer? _animation;
 
@@ -30,18 +37,18 @@ internal sealed class MainWindow : AppWindow
     {
         _session = session;
         _state = session.Snapshot();
-        CreateTopLevel(AppInfo.Name, 920, 620, null);
+        CreateTopLevel(AppInfo.Name, 1020, 640, null);
 
         _list = Add(new TitleList(row => _session.Toggle(row), all => _session.SelectAll(all), row => _session.Remove(row), issue => _session.Remove(issue), Explorer.Show,
             ShowNotes, ShowCompressed));
         _addFiles = Add(new Button("Add files", ButtonStyle.Secondary, AddFiles, Glyph.Add));
         _addFolder = Add(new Button("Add folder", ButtonStyle.Secondary, AddFolder, Glyph.Folder));
         _search = Add(new Button("Search a location", ButtonStyle.Secondary, OpenSearch, Glyph.Search));
-        _clear = Add(new Button("Clear", ButtonStyle.Ghost, () => _session.RemoveAll()));
+        _add = Add(new Button("Add", ButtonStyle.Secondary, OpenAddMenu, Glyph.Add));
         _options = Add(new Button("Options", ButtonStyle.Ghost, OpenOptions, Glyph.Settings));
         _more = Add(new Button("", ButtonStyle.Ghost, OpenMore, Glyph.More));
         _chooseKeys = Add(new Button("Choose keys", ButtonStyle.Secondary, ChooseKeys));
-        _details = Add(new Button("Details", ButtonStyle.Ghost, ToggleDetails));
+        _details = Add(new Button("Details", ButtonStyle.Ghost, ToggleDetails, Glyph.Log));
         _analyze = Add(new Button("Analyze", ButtonStyle.Secondary, () => _session.Analyze()));
         _compress = Add(new Button("Compress", ButtonStyle.Primary, PressCompress) { Menu = OpenCompressMenu });
         _stop = Add(new Button("Stop", ButtonStyle.Secondary, () => _session.Stop()));
@@ -95,7 +102,7 @@ internal sealed class MainWindow : AppWindow
         bool repack = _session.Settings.Get("--nocompress") == "1";
         var items = new List<(string, char, Action)>
         {
-            (repack ? "Repack" : "Compress", Glyph.Download, PressCompress),
+            (repack ? "Repack" : "Compress", Glyph.Download, Compress),
             ("Send to Switch", Glyph.FolderOpen, SendToSwitch),
         };
         if (_state.Rows.Any(r => r.Selected && !r.IsFolder && !r.IsDone(BatchMode.Extract)))
@@ -104,7 +111,18 @@ internal sealed class MainWindow : AppWindow
         _ = new PopupList(this, below with { X = below.Right - width, W = width }, items.ToArray());
     }
 
+    /// <summary>What the big button does: compress while anything ticked is left to do, and then send it to the Switch.</summary>
     private void PressCompress()
+    {
+        if (_sendNext)
+        {
+            SendToSwitch();
+            return;
+        }
+        Compress();
+    }
+
+    private void Compress()
     {
         if (!_state.Rows.Any(r => r.Selected && !r.IsDone(BatchMode.Convert)))
             return;
@@ -153,16 +171,22 @@ internal sealed class MainWindow : AppWindow
     {
         var state = _session.Snapshot();
         int ticked = state.Rows.Count(r => r.Selected);
-        string compressLabel = (_session.Settings.Get("--nocompress") == "1" ? "Repack" : "Compress") + (ticked < state.Rows.Length && ticked > 0 ? $" {ticked}" : "");
-        bool layoutChanged = compressLabel != _compress.Text || state.Rows.Length > 0 != _state.Rows.Length > 0 || state.IsBusy != _state.IsBusy || state.Activity != _state.Activity
+        bool canCompress = state.Rows.Any(r => r.Selected && !r.IsDone(BatchMode.Convert));
+        bool sendNext = !canCompress && state.Rows.Any(r => r.IsDone(BatchMode.Convert) || r.IsCompressed);
+        string compressLabel = sendNext ? "Send to Switch"
+            : (_session.Settings.Get("--nocompress") == "1" ? "Repack" : "Compress") + (ticked < state.Rows.Length && ticked > 0 ? $" {ticked}" : "");
+        bool analyzable = state.Rows.Any(r => r.Selected && r.NeedsEstimate && !r.IsCompressed);
+        bool layoutChanged = compressLabel != _compress.Text || sendNext != _sendNext || analyzable != _analyze.Visible || state.Rows.Length > 0 != _state.Rows.Length > 0 || state.IsBusy != _state.IsBusy || state.Activity != _state.Activity
             || _list.IsEmpty != (state.Rows.Length == 0 && state.Issues.Length == 0 && state.Notes.Length == 0) || (state.Log.Length > 0) != (_state.Log.Length > 0)
             || (state.KeyProblem is null) != (_state.KeyProblem is null) || (state.Summary is null) != (_state.Summary is null)
             || (state.LastOutput is null) != (_state.LastOutput is null) || (state.Issues.Length == 0) != (_state.Issues.Length == 0);
 
         _state = state;
+        _sendNext = sendNext;
         _list.SetData(state);
         _log.SetLines(state.Log);
         _compress.Text = compressLabel;
+        _compress.Icon = sendNext ? Glyph.Send : '\0';
         UpdateEnabled();
         TaskbarProgress.Set(Handle, ProgressFraction(state));
         bool sliding = state.IsBusy && ProgressFraction(state) is null;
@@ -196,11 +220,11 @@ internal sealed class MainWindow : AppWindow
     private void UpdateEnabled()
     {
         bool idle = !_state.IsBusy;
-        _addFiles.Enabled = _addFolder.Enabled = _search.Enabled = _options.Enabled = _more.Enabled = _clear.Enabled = idle;
-        _analyze.Enabled = idle && _state.Rows.Any(r => r.Selected && r.NeedsEstimate);
-        // Sending still works when everything ticked is already compressed.
+        _addFiles.Enabled = _addFolder.Enabled = _search.Enabled = _options.Enabled = _more.Enabled = _add.Enabled = idle;
+        _analyze.Enabled = idle;
+        // The arrow still works when the big button has nothing to do.
         _compress.Enabled = idle && _state.Rows.Length > 0;
-        _compress.MainEnabled = _state.Rows.Any(r => r.Selected && !r.IsDone(BatchMode.Convert));
+        _compress.MainEnabled = _sendNext || _state.Rows.Any(r => r.Selected && !r.IsDone(BatchMode.Convert));
     }
 
     protected override void Layout(int width, int height)
@@ -212,12 +236,14 @@ internal sealed class MainWindow : AppWindow
         int top = S(62);
         bool busy = _state.IsBusy;
 
-        // Header
+        // Header: the name on the left, and Add, Options and the rest on the right.
         int headerY = S(16);
         int buttonHeight = S(34);
         _more.Bounds = new Rect(width - pad - S(36), headerY, S(36), buttonHeight);
         int optionsWidth = _options.PreferredWidth();
         _options.Bounds = new Rect(_more.Bounds.X - optionsWidth - S(4), headerY, optionsWidth, buttonHeight);
+        int addWidth = _add.PreferredWidth();
+        _add.Bounds = new Rect(_options.Bounds.X - addWidth - S(8), headerY, addWidth, buttonHeight);
 
         // Keys banner
         bool keysMissing = _state.KeyProblem is not null;
@@ -229,77 +255,94 @@ internal sealed class MainWindow : AppWindow
             top += S(56) + S(12);
         }
 
-        // Bottom bar
-        int barHeight = S(68);
-        int barY = height - barHeight;
-        _progress.Visible = busy;
-        _progress.Bounds = new Rect(0, barY, width, S(3));
+        // An empty list is a drop area with the ways to add right in it, and needs nothing else.
+        bool empty = _list.IsEmpty;
+        _add.Visible = !empty;
+        _barShown = !empty || busy && _state.Activity != SessionActivity.Reading;
 
-        int x = width - pad;
-        void PlaceRight(Button button, bool visible)
+        bool listed = _state.Rows.Length > 0;
+        _stop.Visible = busy && _barShown;
+        _compress.Visible = !busy && listed;
+        // Only while a ticked game can use it, rather than greyed out.
+        _analyze.Visible = !busy && _state.Rows.Any(r => r.Selected && r.NeedsEstimate && !r.IsCompressed);
+        _details.Visible = _barShown && (busy || _state.Log.Length > 0);
+        _showOutput.Visible = _barShown && !busy && _state.LastOutput is not null;
+        _progress.Visible = busy && _barShown;
+
+        int bottom = height - pad;
+        if (_barShown)
         {
-            button.Visible = visible;
-            if (!visible)
-                return;
-            int w = button.PreferredWidth();
-            x -= w;
-            button.Bounds = new Rect(x, barY + (barHeight - S(36)) / 2, w, S(36));
-            x -= S(8);
+            // Along the bottom, as wide as the list: what's going on on the left, and what can be done next on the right,
+            // the main thing at the far end. In a narrow window, Details and Show in folder become icons first, so what's
+            // said keeps its room.
+            int barHeight = S(84);
+            _bar = new Rect(pad, bottom - barHeight, width - pad * 2, barHeight);
+            bottom = _bar.Y - S(12);
+            int statusLeft = _bar.X + S(20);
+            int x = PlaceBarButtons(compact: false);
+            if (x - statusLeft < S(300))
+                x = PlaceBarButtons(compact: true);
+            // While a job runs, its progress goes along the bottom of what's said about it, inside the bar.
+            int statusWidth = Math.Max(x - S(24) - statusLeft, 0);
+            _progress.Bounds = new Rect(statusLeft, _bar.Bottom - S(18), statusWidth, S(4));
+            _statusArea = new Rect(statusLeft, _bar.Y + S(12), statusWidth, barHeight - S(24) - (busy ? S(14) : 0));
+        }
+        else
+        {
+            _bar = default;
+            _statusArea = default;
         }
 
-        // Only what can be done next: nothing until there's something listed, and Analyze while something needs it.
-        bool listed = _state.Rows.Length > 0;
-        PlaceRight(_stop, busy);
-        PlaceRight(_compress, !busy && listed);
-        PlaceRight(_analyze, !busy && _state.Rows.Any(r => r.NeedsEstimate));
-        PlaceRight(_details, busy || _state.Log.Length > 0);
-        PlaceRight(_showOutput, !busy && _state.LastOutput is not null);
-        _statusRight = x;
-
-        // Details drawer, which is only there while its button is, then the list takes what's left.
-        int listBottom = barY - S(8);
+        // Details drawer, below the list while it's asked for.
         bool showLog = _showDetails && _details.Visible;
         if (showLog)
         {
-            int logHeight = Math.Clamp((listBottom - top) / 2, S(100), S(220));
-            _log.Bounds = new Rect(pad, listBottom - logHeight, width - pad * 2, logHeight);
-            listBottom -= logHeight + S(10);
+            int logHeight = Math.Clamp((bottom - top) / 2, S(100), S(220));
+            _log.Bounds = new Rect(pad, bottom - logHeight, width - pad * 2, logHeight);
+            bottom -= logHeight + S(10);
         }
         _log.Visible = showLog;
 
-        _list.FooterHeight = _list.IsEmpty ? 0 : 56;
-        _list.Bounds = new Rect(pad, top, width - pad * 2, listBottom - top);
+        _list.FooterHeight = 0;
+        _list.Bounds = new Rect(pad, top, width - pad * 2, bottom - top);
         var card = _list.Bounds;
 
-        // The buttons that add things sit in the middle of an empty list, or along the bottom of a full one.
-        bool empty = _list.IsEmpty;
-        // While the first files are read, the list says so instead.
-        _addFiles.Visible = _addFolder.Visible = _search.Visible = !(empty && _state.Activity == SessionActivity.Reading);
-        int[] widths = [_addFiles.PreferredWidth(), _addFolder.PreferredWidth(), _search.PreferredWidth()];
-        if (empty)
+        // While the list is empty, the ways to add files sit in the middle of it. Otherwise they're under Add at the top.
+        _addFiles.Visible = _addFolder.Visible = _search.Visible = empty && _state.Activity != SessionActivity.Reading;
+        if (_addFiles.Visible)
         {
+            int[] widths = [_addFiles.PreferredWidth(), _addFolder.PreferredWidth(), _search.PreferredWidth()];
             int total = widths.Sum() + S(8) * 2;
             int y = card.Y + card.H / 2 + S(22);
             int left = card.X + (card.W - total) / 2;
             _addFiles.Bounds = new Rect(left, y, widths[0], S(36));
             _addFolder.Bounds = new Rect(_addFiles.Bounds.Right + S(8), y, widths[1], S(36));
             _search.Bounds = new Rect(_addFolder.Bounds.Right + S(8), y, widths[2], S(36));
-            _clear.Visible = false;
         }
-        else
-        {
-            int y = card.Bottom - S(56) + (S(56) - S(34)) / 2;
-            int left = card.X + S(12);
-            _addFiles.Bounds = new Rect(left, y, widths[0], S(34));
-            _addFolder.Bounds = new Rect(_addFiles.Bounds.Right + S(8), y, widths[1], S(34));
-            _search.Bounds = new Rect(_addFolder.Bounds.Right + S(8), y, widths[2], S(34));
-            _clear.Visible = true;
-            int clearWidth = _clear.PreferredWidth();
-            _clear.Bounds = new Rect(card.Right - S(12) - clearWidth, y, clearWidth, S(34));
-        }
+
+        TestLayout.Write(this, ("add", _add), ("options", _options), ("more", _more), ("compress", _compress), ("analyze", _analyze),
+            ("stop", _stop), ("details", _details), ("show_output", _showOutput), ("add_files", _addFiles), ("add_folder", _addFolder), ("search", _search));
     }
 
-    private int _statusRight;
+    /// <summary>The bar's buttons from its right end, returning where the leftmost one starts.</summary>
+    private int PlaceBarButtons(bool compact)
+    {
+        _details.Text = compact ? "" : "Details";
+        _showOutput.Text = compact ? "" : "Show in folder";
+        int x = _bar.Right - S(16);
+        int y = _bar.Y + (_bar.H - S(36)) / 2;
+        foreach (var button in new[] { _stop, _compress, _analyze, _details, _showOutput })
+        {
+            if (!button.Visible)
+                continue;
+            // The main button keeps one width whatever it says, so it doesn't jump about as its words change.
+            int w = button == _compress || button == _stop ? Math.Max(button.PreferredWidth(), S(176)) : button.PreferredWidth();
+            x -= w;
+            button.Bounds = new Rect(x, y, w, S(36));
+            x -= S(8);
+        }
+        return x + S(8);
+    }
 
     protected override void PaintWindow(Gfx g)
     {
@@ -319,21 +362,32 @@ internal sealed class MainWindow : AppWindow
             g.Text("Put prod.keys beside this program, or drop it on this window.", new Rect(banner.X + S(46), banner.Y + S(28), textWidth, S(18)), Fonts.Small, p.SubText);
         }
 
-        PaintStatus(g);
+        if (_barShown)
+        {
+            g.FillRound(_bar, S(10), p.Surface);
+            PaintStatus(g);
+        }
     }
 
+    /// <summary>A line that says what's going on, and below it a word more, over two lines if it needs them.</summary>
     private void PaintStatus(Gfx g)
     {
         var p = Theme.P;
-        int barHeight = S(68);
-        int barY = ClientHeight - barHeight;
         var (first, firstColor, firstFont, second) = StatusText();
-        var area = new Rect(S(24), barY, Math.Max(_statusRight - S(36), 0), barHeight);
-        bool twoLines = second.Length > 0;
+        var area = _statusArea;
+        if (area.W <= 0 || area.H <= 0)
+            return;
+        int lineHeight = S(22);
+        int secondHeight = second.Length == 0 ? 0 : Math.Min(TextHeight(second, Fonts.Small, area.W), S(36));
+        int used = (first.Length > 0 ? lineHeight : 0) + (first.Length > 0 && secondHeight > 0 ? S(2) : 0) + secondHeight;
+        int y = area.Y + Math.Max((area.H - used) / 2, 0);
         if (first.Length > 0)
-            g.Text(first, area with { Y = barY + (twoLines ? S(13) : 0), H = twoLines ? S(22) : barHeight }, firstFont, firstColor);
-        if (twoLines)
-            g.Text(second, area with { Y = barY + (first.Length > 0 ? S(36) : 0), H = first.Length > 0 ? S(18) : barHeight }, Fonts.Small, p.SubText, TextFlags.Line);
+        {
+            g.Text(first, new Rect(area.X, y, area.W, lineHeight), firstFont, firstColor, TextFlags.Line);
+            y += lineHeight + S(2);
+        }
+        if (secondHeight > 0)
+            g.Text(second, new Rect(area.X, y, area.W, secondHeight), Fonts.Small, p.SubText, TextFlags.Wrapped);
     }
 
     private (string first, Rgb firstColor, Font firstFont, string second) StatusText()
@@ -378,11 +432,15 @@ internal sealed class MainWindow : AppWindow
         if (s.Summary is not null)
         {
             var color = s.SummaryLevel switch { UiLevel.Success => p.Good, UiLevel.Warning => p.Warn, _ => p.Bad };
-            return (s.Summary, color, Fonts.Strong, s.LastOutput ?? output);
+            string saved = _session.Settings.Get("--nspdir") is { Length: > 0 } nspFolder ? $"Saved in {nspFolder}" : "Saved beside the source files";
+            return (s.Summary, color, Fonts.Strong, s.LastOutput is not null ? saved + "." : output);
         }
 
+        // Everything ticked is compressed already, so what's left is putting it on the Switch, which the big button then offers.
+        if (_sendNext)
+            return ("Ready for the Switch", p.Text, Fonts.Strong, "Send to Switch shares the games with the Switch, which installs them from here. Tick a game to work on it again.");
         if (s.Rows.Length > 0 && !s.Rows.Any(r => r.Selected))
-            return ("Nothing is ticked", p.Text, Fonts.Strong, $"Tick the titles you want to work on.  {output}.");
+            return ("Nothing is ticked", p.Text, Fonts.Strong, $"Tick the games you want to work on.  {output}.");
 
         var known = s.Rows.Where(r => r.Selected && r.Estimate is not null).ToList();
         if (known.Count > 0)
@@ -390,7 +448,7 @@ internal sealed class MainWindow : AppWindow
             long before = known.Sum(r => r.InputBytes);
             long after = known.Sum(r => r.Estimate!.OutputBytes);
             long margin = (long)Math.Sqrt(known.Sum(r => (double)r.Estimate!.MarginBytes * r.Estimate.MarginBytes));
-            string scope = known.Count == s.Rows.Length ? "" : $" for {known.Count} of {s.Rows.Length} titles";
+            string scope = known.Count == s.Rows.Length ? "" : $" for {known.Count} of {s.Rows.Length} games";
             string change = after <= before ? $"{TitleList.Percent(before, after)} smaller" : $"{TitleList.Percent(before, after).TrimStart('+')} larger";
             string about = margin > 0 ? "about " : "";
             string estimate = margin > 0 ? $"Estimate, give or take {ProgressReporter.Format(margin)}. " : "";
@@ -398,7 +456,7 @@ internal sealed class MainWindow : AppWindow
         }
 
         return s.Rows.Length > 0
-            ? ($"{s.Rows.Length} title{(s.Rows.Length == 1 ? "" : "s")}, {ProgressReporter.Format(s.Rows.Sum(r => r.InputBytes))}", p.Text, Fonts.Strong, $"Analyze shows how small they'd get, without writing anything.  {output}.")
+            ? ($"{s.Rows.Length} game{(s.Rows.Length == 1 ? "" : "s")}, {ProgressReporter.Format(s.Rows.Sum(r => r.InputBytes))}", p.Text, Fonts.Strong, $"Analyze shows how small they'd get, without writing anything.  {output}.")
             : ("", p.Text, Fonts.Body, output + ".");
     }
 
@@ -491,12 +549,24 @@ internal sealed class MainWindow : AppWindow
 
     private void OpenMore()
     {
+        var items = new List<(string, char, Action)> { ("Check an NSP…", Glyph.Check, OpenVerify) };
+        if (_state.Rows.Length + _state.Issues.Length > 0)
+            items.Add(("Clear the list", Glyph.Close, () => _session.RemoveAll()));
+        items.Add(("About", Glyph.Info, ShowAbout));
+        var anchor = _more.Bounds with { X = _more.Bounds.Right - S(210), W = S(210) };
+        _ = new PopupList(this, anchor, items.ToArray());
+    }
+
+    /// <summary>The ways to add games, under the one button at the top. An empty list has them in its middle instead.</summary>
+    private void OpenAddMenu()
+    {
         var items = new (string, char, Action)[]
         {
-            ("Check an NSP…", Glyph.Check, OpenVerify),
-            ("About", Glyph.Info, ShowAbout),
+            ("Add files…", Glyph.Add, AddFiles),
+            ("Add folder…", Glyph.Folder, AddFolder),
+            ("Search a location…", Glyph.Search, OpenSearch),
         };
-        var anchor = _more.Bounds with { X = _more.Bounds.Right - S(210), W = S(210) };
+        var anchor = _add.Bounds with { X = _add.Bounds.Right - S(210), W = S(210) };
         _ = new PopupList(this, anchor, items);
     }
 

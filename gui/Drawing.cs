@@ -52,6 +52,8 @@ internal static class Glyph
     public const char ChevronDown = '';
     public const char Stop = '';
     public const char Document = '';
+    public const char Send = '';
+    public const char Log = '';
 }
 
 internal sealed record Palette(

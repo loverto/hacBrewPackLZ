@@ -74,7 +74,8 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
         }
         if (state.HiddenSmall > 0)
             hidden.Add($"{state.HiddenSmall} {(state.HiddenSmall == 1 ? "game" : "games")} under 1 MB {(state.HiddenSmall == 1 ? "is" : "are")} hidden, as Options says");
-        if (hidden.Count > 0 && state.Rows.Length + state.Issues.Length > 0)
+        // Said even when nothing else is listed, as a list with every game hidden would otherwise look as if nothing had been found.
+        if (hidden.Count > 0)
         {
             if (_hiddenLink.Length > 0)
                 _hiddenNote = _notes.Length;
@@ -136,7 +137,12 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
         var (columnNow, columnAfter, columnSaved) = Columns();
         if (_rows.Length > 0)
             PaintTick(g, TickBox(new Rect(Bounds.X, Bounds.Y, Bounds.W, S(HeaderHeight))), _rows.All(r => r.Selected), _rows.Any(r => r.Selected), _hoverPart == Part.TickAll && !_busy);
-        g.Text("Title", new Rect(Bounds.X + S(TickColumn) + S(6) + S(IconSize) + S(12), Bounds.Y, S(120), S(HeaderHeight)), Fonts.Small, p.Faint);
+        // How many there are and how many are ticked, where a column would only say "Title".
+        int ticked = _rows.Count(r => r.Selected);
+        string games = $"{_rows.Length} {(_rows.Length == 1 ? "game" : "games")}";
+        string count = _rows.Length == 0 ? "" : ticked == _rows.Length ? games : $"{games}  ·  {ticked} ticked";
+        int countLeft = Bounds.X + S(TickColumn) + S(6) + S(IconSize) + S(12);
+        g.Text(count, new Rect(countLeft, Bounds.Y, Math.Max((columnNow > 0 ? columnNow : columnAfter) - countLeft, 0), S(HeaderHeight)), Fonts.Small, p.SubText, TextFlags.Line);
         var header = new Rect(0, Bounds.Y, 0, S(HeaderHeight));
         if (columnNow > 0)
             g.Text("Now", header with { X = columnNow, W = S(ColumnNow) }, Fonts.Small, p.Faint, TextFlags.Line | TextFlags.Right);

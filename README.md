@@ -37,7 +37,7 @@ hacbrewpacklz extract -k prod.keys "Game.nsp" --outdir "D:\Extracted"
 
 ## Installing on the Switch from the PC
 
-1. In the GUI, add the games and choose **Send to Switch** from the arrow on the **Compress** button. It shares every game on the list, the hidden compressed ones too, whatever's ticked. On the home screen press **S**, or run `hacbrewpacklz send "D:\Compressed"`. It shares only the game files and folders it's given, so a file like prod.keys is never offered to the Switch.
+1. In the GUI, add the games and choose **Send to Switch** from the arrow on the **Compress** button, or, once everything ticked is compressed, from the button itself. It shares every game on the list, the hidden compressed ones too, whatever's ticked. On the home screen press **S**, or run `hacbrewpacklz send "D:\Compressed"`. It shares only the game files and folders it's given, so a file like prod.keys is never offered to the Switch.
 2. On the Switch, open [hacBrewPackLZ](switch/README.md), and your PC's games come up on **Game files**.
 3. Tick the games and press X.
 

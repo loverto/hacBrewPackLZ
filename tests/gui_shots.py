@@ -61,6 +61,7 @@ POPUP_CLASS = 'hacBrewPackLZ.Popup'
 failures = 0
 shots = ''
 settings = ''
+layout_file = ''
 
 
 def report(name, ok, extra=''):
@@ -115,7 +116,7 @@ def close(hwnd):
 
 
 class Layout:
-    """Where things are in the main window, measured from the right and bottom edges as its layout does."""
+    """Where the main window's buttons are, from what it writes each time it lays itself out (HACBREWPACKLZ_GUI_LAYOUT)."""
 
     def __init__(self, hwnd, scale=1.0):
         self.hwnd = hwnd
@@ -128,37 +129,59 @@ class Layout:
     def size(self):
         return client_size(self.hwnd)
 
+    def where(self, name):
+        """The middle of a button, waiting a moment for it to be laid out where it's expected to be shown."""
+        deadline = time.time() + 3
+        while True:
+            try:
+                with open(layout_file, encoding='utf-8') as f:
+                    for line in f:
+                        parts = line.split()
+                        if parts and parts[0] == name:
+                            x, y, w, h = map(int, parts[1:])
+                            return x, y, w, h
+            except OSError:
+                pass
+            if time.time() > deadline:
+                raise AssertionError(f'{name} is not on the window')
+            time.sleep(0.1)
+
+    def middle(self, name):
+        x, y, w, h = self.where(name)
+        return x + w // 2, y + h // 2
+
     def options(self):
-        return self.size[0] - self.s(130), self.s(33)
+        return self.middle('options')
 
     def more(self):
-        return self.size[0] - self.s(38), self.s(33)
+        return self.middle('more')
 
-    def bar(self, from_right):
-        width, height = self.size
-        return width - self.s(from_right), height - self.s(34)
+    def add(self):
+        return self.middle('add')
 
     def compress(self):
-        return self.bar(70)
+        # Away from the arrow at its right end, which is a part of its own.
+        x, y, w, h = self.where('compress')
+        return x + (w - self.s(30)) // 2, y + h // 2
 
     def compress_menu(self):
-        return self.bar(24)
+        x, y, w, h = self.where('compress')
+        return x + w - self.s(15), y + h // 2
 
     def analyze(self):
-        return self.bar(175)
+        return self.middle('analyze')
 
     def details(self):
-        # Where Analyze is, while there's nothing left to analyze.
-        return self.bar(175)
+        return self.middle('details')
 
     def stop(self):
-        return self.bar(50)
+        return self.middle('stop')
 
-    def empty_buttons(self):
-        width, height = self.size
-        middle_x = width // 2
-        middle_y = self.s(62) + (height - self.s(68) - self.s(8) - self.s(62)) // 2 + self.s(22) + self.s(18)
-        return middle_x, middle_y
+    def add_files(self):
+        return self.middle('add_files')
+
+    def search(self):
+        return self.middle('search')
 
 
 def write_settings(*lines):
@@ -169,6 +192,9 @@ def write_settings(*lines):
 def open_gui(tool, cwd, inputs, **env):
     environment = dict(os.environ)
     environment['HACBREWPACKLZ_SETTINGS'] = settings
+    environment['HACBREWPACKLZ_GUI_LAYOUT'] = layout_file
+    if os.path.exists(layout_file):
+        os.remove(layout_file)
     environment.update(env)
     process = subprocess.Popen([tool, *inputs], cwd=cwd, env=environment)
     window = find(WINDOW_CLASS, 'hacBrewPackLZ')
@@ -248,8 +274,7 @@ def walk_search(tool, keys, location):
     if not window:
         return
     time.sleep(0.8)
-    x, y = Layout(window).empty_buttons()
-    click(window, x + 130, y)
+    click(window, *Layout(window).search())
     search = find(WINDOW_CLASS, 'Search a location', 3)
     report('search opens', bool(search))
     if not search:
@@ -347,10 +372,14 @@ def walk_compress(tool, keys, nsp):
     time.sleep(0.3)
     report('and clicking again opens it', bool(log) and bool(user32.IsWindowVisible(log)))
 
-    # Pressing Compress again must not disturb what's finished: there's nothing left for it to do.
+    # With everything compressed, the big button sends it to the Switch instead, and Stop in its place ends that.
+    shot(window, 'send_next')
     click(window, *layout.compress())
-    time.sleep(0.8)
-    shot(window, 'details_after_extra_clicks')
+    time.sleep(1.5)
+    shot(window, 'sending')
+    click(window, *layout.stop())
+    time.sleep(1.5)
+    shot(window, 'sending_stopped')
     report('closes after a job', finish(process, window))
 
 
@@ -476,8 +505,7 @@ def walk_dialog(tool, keys, nsp):
     if not window:
         return
     time.sleep(0.8)
-    x, y = Layout(window).empty_buttons()
-    click(window, x - 150, y)
+    click(window, *Layout(window).add_files())
     dialog = find('#32770', 'Add game files', 5)
     report('the add files picker opens', bool(dialog))
     if dialog:
@@ -534,7 +562,7 @@ def walk_themes(tool, keys, nsp):
 
 
 def main():
-    global shots, settings
+    global shots, settings, layout_file
     sys.stdout.reconfigure(encoding='utf-8', errors='replace')
     tool = os.path.abspath(sys.argv[1])
     keys = os.path.abspath(sys.argv[2])
@@ -548,6 +576,7 @@ def main():
     os.makedirs(shots, exist_ok=True)
     work = tempfile.mkdtemp(prefix='hbplz_gui_', dir=work_root)
     settings = os.path.join(work, 'settings.txt')
+    layout_file = os.path.join(work, 'layout.txt')
     write_settings()
     nsp = os.path.join(work, 'A Test Game [0123456789ABCDEF].nsp')
     shutil.copyfile(source, nsp)

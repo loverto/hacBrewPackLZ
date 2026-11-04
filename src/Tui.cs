@@ -9,7 +9,7 @@ namespace HacBrewPackLz;
 internal sealed class Tui
 {
     private const int MinimumWidth = 30;
-    private const int MinimumHeight = 8;
+    private const int MinimumHeight = 9;
     private const int Margin = 2;
     private const int PasteLength = 4;
 
@@ -198,7 +198,9 @@ internal sealed class Tui
     /// The keys to press, over as many rows as it takes up to <paramref name="maxRows"/>. Only when that isn't enough
     /// are any left out, from the end but always keeping the last, which is how to leave.
     /// </summary>
-    private static List<string> HintRows(int width, int maxRows, params (string key, string label)[] hints)
+    private static List<string> HintRows(int width, int maxRows, params (string key, string label)[] hints) => HintRows(width, maxRows, false, hints);
+
+    private static List<string> HintRows(int width, int maxRows, bool emphasizeFirst, params (string key, string label)[] hints)
     {
         const int Gap = 3;
         static int Cells((string key, string label) hint) => Terminal.DisplayWidth(hint.key) + 1 + Terminal.DisplayWidth(hint.label);
@@ -236,7 +238,8 @@ internal sealed class Tui
             {
                 if (i > 0)
                     line.Add(new string(' ', Gap));
-                line.Add(row[i].key, Sgr.Accent).Add(" " + row[i].label);
+                bool next = ReferenceEquals(row, packed[0]) && i == 0 && emphasizeFirst;
+                line.Add(row[i].key, Sgr.Accent).Add(" " + row[i].label, next ? Sgr.Strong : "");
             }
             return line.ToString();
         }).ToList();
@@ -248,13 +251,15 @@ internal sealed class Tui
     private List<string> DrawTitles(SessionSnapshot s, int width, int height)
     {
         var rows = new List<string>();
-        string keyState = s.KeyProblem is not null ? "keys not found" : s.Rows.Length > 0 ? $"{s.Rows.Length} title{(s.Rows.Length == 1 ? "" : "s")}" : "";
+        int ticked = s.Rows.Count(r => r.Selected);
+        string games = $"{s.Rows.Length} game{(s.Rows.Length == 1 ? "" : "s")}";
+        string keyState = s.KeyProblem is not null ? "keys not found" : s.Rows.Length == 0 ? "" : ticked == s.Rows.Length ? games : $"{games}, {ticked} ticked";
         Header(rows, width, keyState, s.KeyProblem is not null ? Sgr.Warn : Sgr.Dim);
 
         // Only the keys for what comes next are along the bottom. The rest are in the menu, which opens upwards over the
         // end of the list.
-        var hints = HintRows(width, 2, TitleHints(s));
-        int footer = height - 3 - hints.Count;
+        var hints = HintRows(width, 2, !s.IsBusy && _prompt == Prompt.None && s.Rows.Length > 0, TitleHints(s));
+        int footer = height - 4 - hints.Count;
         if (s.Rows.Length == 0 && s.Issues.Length == 0)
             DrawEmpty(rows, s, width, footer);
         else
@@ -268,7 +273,7 @@ internal sealed class Tui
             rows.AddRange(menu);
         }
         _promptRow = rows.Count;
-        rows.Add(StatusRow(s, width));
+        rows.AddRange(StatusRows(s, width));
         rows.Add(RuleRow(width));
         rows.AddRange(hints);
         rows.Add("");
@@ -296,11 +301,14 @@ internal sealed class Tui
         if (s.Rows.Length == 0)
             return [("P", "Type a path"), ("O", "Options"), ("M", "More"), ("Q", "Quit")];
         var hints = new List<(string key, string label)>();
-        if (s.Rows.Any(r => r.Selected && r.NeedsEstimate))
-            hints.Add(("A", "Analyze"));
         if (s.Rows.Any(r => r.Selected && !r.IsDone(BatchMode.Convert)))
             hints.Add(("C", CompressLabel()));
-        else if (OutputToShow(s) is not null)
+        else if (SendNext(s))
+            hints.Add(("S", "Send to Switch"));
+        // Only while a ticked game can use it.
+        if (s.Rows.Any(r => r.Selected && r.NeedsEstimate && !r.IsCompressed))
+            hints.Add(("A", "Analyze"));
+        if (!s.Rows.Any(r => r.Selected && !r.IsDone(BatchMode.Convert)) && OutputToShow(s) is not null)
             hints.Add(("F", "Show in folder"));
         hints.AddRange([("Space", "Tick"), ("O", "Options"), ("M", "More"), ("Q", "Quit")]);
         return hints.ToArray();
@@ -358,6 +366,10 @@ internal sealed class Tui
         return rows;
     }
 
+    /// <summary>Everything ticked is compressed already, so what's left is putting it on the Switch.</summary>
+    private static bool SendNext(SessionSnapshot s) =>
+        !s.Rows.Any(r => r.Selected && !r.IsDone(BatchMode.Convert)) && s.Rows.Any(r => r.IsDone(BatchMode.Convert) || r.IsCompressed);
+
     private string CompressLabel() => _session.Settings.Get("--nocompress") == "1" ? "Repack" : "Compress";
 
     /// <summary>What's being asked for, ahead of what's typed. Checking an NSP asks for it, then for folders to compare it with.</summary>
@@ -373,7 +385,7 @@ internal sealed class Tui
         if (_session.Compress())
             _view = View.Job;
         else
-            _message = _session.Snapshot().Rows.Any(r => r.Selected) ? "Those are all compressed already." : "Nothing is ticked. Press Space to tick a title.";
+            _message = _session.Snapshot().Rows.Any(r => r.Selected) ? "Those are all compressed already." : "Nothing is ticked. Press Space to tick a game.";
     }
 
     private static void DrawEmpty(List<string> rows, SessionSnapshot s, int width, int bottom)
@@ -390,6 +402,14 @@ internal sealed class Tui
         message.Add(("Drop game files or folders on this window", Sgr.Strong));
         message.Add(("", ""));
         message.Add(("NSP, NSZ, XCI and XCZ. Your originals are never changed.", Sgr.Dim));
+        if (s.HiddenCompressed > 0 || s.HiddenSmall > 0)
+        {
+            message.Add(("", ""));
+            if (s.HiddenCompressed > 0)
+                message.Add(($"{s.HiddenCompressed} already compressed {(s.HiddenCompressed == 1 ? "game is" : "games are")} hidden. Options can show them.", ""));
+            if (s.HiddenSmall > 0)
+                message.Add(($"{s.HiddenSmall} {(s.HiddenSmall == 1 ? "game" : "games")} under 1 MB hidden, as Options says.", ""));
+        }
 
         int top = rows.Count + Math.Max((bottom - rows.Count - message.Count) / 2, 0);
         Pad(rows, top);
@@ -431,7 +451,7 @@ internal sealed class Tui
         }
 
         _selected = Math.Clamp(_selected, 0, Math.Max(s.Rows.Length - 1, 0));
-        rows.Add(Row("", "", "Title", Sgr.Dim, "", "Now", "After", Sgr.Dim, "Saved", Sgr.Dim));
+        rows.Add(Row("", "", "Game", Sgr.Dim, "", "Now", "After", Sgr.Dim, "Saved", Sgr.Dim));
 
         // Room for the rows, then the total, then whatever needs saying about files that can't be used.
         int reserve = (s.Rows.Length > 1 ? 2 : 0) + Math.Min(s.Issues.Length * 2, 6) + (s.Issues.Length > 0 ? 1 : 0);
@@ -452,7 +472,7 @@ internal sealed class Tui
             long before = known.Sum(r => r.InputBytes);
             long after = known.Sum(r => r.AfterBytes!.Value);
             rows.Add(RuleRow(width));
-            rows.Add(Row("", "", known.Count == s.Rows.Length ? "All titles" : $"{known.Count} of {s.Rows.Length} titles", "", "",
+            rows.Add(Row("", "", known.Count == s.Rows.Length ? "All games" : $"{known.Count} of {s.Rows.Length} games", "", "",
                 ProgressReporter.Format(before), ProgressReporter.Format(after), "", Percent(before, after), Sgr.Good));
         }
 
@@ -518,56 +538,99 @@ internal sealed class Tui
         return saved >= 0 ? $"{saved:0}%" : $"+{-saved:0}%";
     }
 
-    private string StatusRow(SessionSnapshot s, int width)
+    /// <summary>
+    /// What's going on, in two rows above the keys: a line that says it, and a word more about it below, as the GUI's
+    /// panel has. A question being asked takes the first row.
+    /// </summary>
+    private List<string> StatusRows(SessionSnapshot s, int width)
     {
-        var line = new Line(width).To(Margin);
+        var (first, firstStyle, second) = StatusText(s);
+        var top = new Line(width).To(Margin);
         if (_prompt is Prompt.Path or Prompt.Check)
-            return line.Add(PromptQuestion(), Sgr.Strong).Add("> ", Sgr.Accent).Add(_input).ToString();
+            top.Add(PromptQuestion(), Sgr.Strong).Add("> ", Sgr.Accent).Add(_input);
+        else if (first.Length > 0)
+            top.Add(Terminal.Fit(first, width - Margin * 2), firstStyle);
+        var below = new Line(width).To(Margin);
+        if (second.Length > 0 && _prompt is not (Prompt.Path or Prompt.Check))
+            below.Add(Terminal.Fit(second, width - Margin * 2), Sgr.Dim);
+        return [top.ToString(), below.ToString()];
+    }
+
+    private (string first, string style, string second) StatusText(SessionSnapshot s)
+    {
         if (_prompt == Prompt.ConfirmQuit)
-            return line.Add("Quit?", Sgr.Strong).ToString();
+            return ("Quit?", Sgr.Strong, "");
         // Kept clear while the menu is open, so nothing below it reads as one of its items.
-        if (_prompt == Prompt.Menu)
-            return "";
+        if (_prompt is Prompt.Menu or Prompt.Path or Prompt.Check)
+            return ("", "", "");
         if (_prompt == Prompt.NoUpdate)
         {
             int count = _session.TickedWithoutUpdate().Length;
-            return line.Add(count == 1 ? "This one has no update, so repacking it gains nothing." : $"{count} of these have no update, so repacking them gains nothing.", Sgr.Strong).ToString();
+            return (count == 1 ? "This one has no update, so repacking it gains nothing." : $"{count} of these have no update, so repacking them gains nothing.", Sgr.Strong, "");
         }
         if (_message is not null)
-            return line.Add(_message, Sgr.Warn).ToString();
+            return (_message, Sgr.Warn, "");
+
+        string output = _session.Settings.Get("--nspdir") is { Length: > 0 } folder ? $"Saves to {folder}" : "Saves beside the source files";
         switch (s.Activity)
         {
             case SessionActivity.Reading:
                 _spinning = true;
-                line.Add("|/-\\"[(int)(_spinnerFrame % 4)] + " ", Sgr.Accent);
-                return line.Add(s.ReadingText + Terminal.Ellipsis, Sgr.Dim).ToString();
+                return ("|/-\\"[(int)(_spinnerFrame % 4)] + " " + s.ReadingText + Terminal.Ellipsis, Sgr.Dim, "");
             case SessionActivity.Analyzing:
                 string title = s.CurrentCount > 0 ? $"Analyzing {s.CurrentIndex} of {s.CurrentCount}: {s.CurrentTitle}" : "Analyzing";
-                line.Add(title + Terminal.Ellipsis, Sgr.Accent);
-                if (s.Progress is { Total: > 0 } p)
-                    line.Add($"  {p.Done * 100.0 / p.Total:0}%  {Terminal.TimeLeft(p)}", Sgr.Dim);
-                return line.ToString();
+                string done = s.Progress is { Total: > 0 } p ? $"{p.Done * 100.0 / p.Total:0}%  {Terminal.TimeLeft(p)}" : "";
+                return (title + Terminal.Ellipsis, Sgr.Accent, done);
+            case SessionActivity.Sending:
+                return Sending(s);
         }
+
         if (s.Rows.Any(r => r.BelowMinimum is not null && !r.Selected))
         {
             int below = s.Rows.Count(r => r.BelowMinimum is not null && !r.Selected);
-            return line.Add($"{below} left out for saving too little. Press Space to tick any you want anyway.", Sgr.Dim).ToString();
+            return ($"{below} left out for saving too little", Sgr.Strong, "Press Space to tick any you want anyway.");
         }
-        var estimated = s.Rows.Where(r => r.Estimate is not null && r.State != RowState.Done).ToList();
+        var estimated = s.Rows.Where(r => r.Selected && r.Estimate is not null && r.State != RowState.Done).ToList();
         if (estimated.Count > 0)
         {
+            long before = estimated.Sum(r => r.InputBytes);
+            long after = estimated.Sum(r => r.Estimate!.OutputBytes);
             long margin = (long)Math.Sqrt(estimated.Sum(r => (double)r.Estimate!.MarginBytes * r.Estimate.MarginBytes));
-            return line.Add(margin > 0
-                ? $"~ estimated from a sample, give or take {ProgressReporter.Format(margin)}. Nothing has been written."
-                : "Worked out from the headers. Nothing has been written.", Sgr.Dim).ToString();
+            string change = after <= before ? $"{Percent(before, after)} smaller" : $"{Percent(before, after).TrimStart('+')} larger";
+            return ($"{ProgressReporter.Format(before)} to {(margin > 0 ? "about " : "")}{ProgressReporter.Format(after)}, {change}", Sgr.Strong,
+                margin > 0 ? $"Estimated from a sample, give or take {ProgressReporter.Format(margin)}. Nothing has been written." : "Worked out from the headers. Nothing has been written.");
         }
         if (s.UpdateNote is not null)
-            return line.Add(s.UpdateNote, Sgr.Dim).ToString();
+            return (s.UpdateNote, Sgr.Strong, output + ".");
         if (s.Summary is not null)
-            return line.Add(s.Summary, Sgr.Dim).ToString();
+            return (s.Summary, Sgr.For(s.SummaryLevel), output + ".");
+        if (SendNext(s))
+            return ("Ready for the Switch", Sgr.Strong, "S shares the games with the Switch, which installs them from here. Space ticks a game to work on it again.");
+        if (s.Rows.Length > 0 && !s.Rows.Any(r => r.Selected))
+            return ("Nothing is ticked", Sgr.Strong, $"Space ticks the games to work on.  {output}.");
         if (s.Rows.Length > 0)
-            return line.Add("Press A to see how small these would get, without writing anything.", Sgr.Dim).ToString();
-        return "";
+            return ($"{s.Rows.Length} game{(s.Rows.Length == 1 ? "" : "s")}, {ProgressReporter.Format(s.Rows.Sum(r => r.InputBytes))}", Sgr.Strong,
+                $"A shows how small they'd get, without writing anything.  {output}.");
+        return ("", "", "");
+    }
+
+    /// <summary>Whether the Switch is there yet, how to get it there, and what it's reading, as the GUI says it.</summary>
+    private static (string, string, string) Sending(SessionSnapshot s)
+    {
+        if (s.Send is not { } send)
+            return ("Getting ready to send to the Switch" + Terminal.Ellipsis, Sgr.Accent, "");
+        string sharing = $"Sharing {s.Rows.Length} {(s.Rows.Length == 1 ? "game" : "games")}";
+        if (send.Connected.Length == 0)
+        {
+            string cable = OperatingSystem.IsWindows() ? " or a USB cable" : "";
+            return ($"{sharing}. Waiting for the Switch", Sgr.Accent,
+                $"On the Switch, open hacBrewPackLZ: these games come up on Game files, as being on {send.Machine}. Same network{cable}.");
+        }
+        string connected = $"connected {string.Join(" and ", send.Connected)}";
+        if (send.Reading is not { } file || !send.Files.TryGetValue(file, out var sent))
+            return ($"{sharing}. The Switch is {connected}", Sgr.Accent, "Choose a game on the Switch to install it. Leave this open until it's done.");
+        string speed = send.BytesPerSecond > 0 ? $"  {send.BytesPerSecond / 1048576.0:0.0} MB/s" : "";
+        return ($"Sending {Path.GetFileName(file)}", Sgr.Accent, $"{ProgressReporter.Format(sent.read)} of {ProgressReporter.Format(sent.length)}{speed}  {connected}");
     }
 
     // ---------------------------------------------------------------------------------------------------------------
@@ -621,6 +684,7 @@ internal sealed class Tui
         rows.Add(_prompt == Prompt.ConfirmStop
             ? Hints(width, ("Y", "Stop"), ("N", "Keep going"))
             : s.IsBusy ? Hints(width, ("Esc", "Stop"))
+            : s.LastOutput is not null && SendNext(s) ? HintRows(width, 1, true, ("S", "Send to Switch"), ("Enter", "Back"), ("F", "Show in folder"), ("Q", "Quit"))[0]
             : s.LastOutput is not null ? Hints(width, ("Enter", "Back"), ("F", "Show in folder"), ("Q", "Quit"))
             : Hints(width, ("Enter", "Back"), ("Q", "Quit")));
         rows.Add("");
@@ -1111,11 +1175,11 @@ internal sealed class Tui
                 if (_session.Extract())
                     _view = View.Job;
                 else
-                    _message = snapshot.Rows.Any(r => r.Selected) ? "Those are all extracted already." : "Nothing is ticked. Press Space to tick a title.";
+                    _message = snapshot.Rows.Any(r => r.Selected) ? "Those are all extracted already." : "Nothing is ticked. Press Space to tick a game.";
                 break;
             case ConsoleKey.A when snapshot.Rows.Length > 0:
                 if (!_session.Analyze())
-                    _message = snapshot.Rows.Any(r => r.Selected) ? "Those all have an answer already." : "Nothing is ticked. Press Space to tick a title.";
+                    _message = snapshot.Rows.Any(r => r.Selected) ? "Those all have an answer already." : "Nothing is ticked. Press Space to tick a game.";
                 break;
             case ConsoleKey.Spacebar when _selected < snapshot.Rows.Length:
                 _session.Toggle(snapshot.Rows[_selected]);
@@ -1183,6 +1247,11 @@ internal sealed class Tui
             _view = View.Titles;
         else if (key.Key == ConsoleKey.F && snapshot.LastOutput is not null)
             Explorer.Show(snapshot.LastOutput);
+        else if (key.Key == ConsoleKey.S && snapshot.Rows.Length > 0)
+        {
+            _view = View.Titles;
+            _session.SendToSwitch();
+        }
         else if (key.Key == ConsoleKey.Q)
             _quit = true;
     }
