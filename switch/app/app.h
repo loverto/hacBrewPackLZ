@@ -97,6 +97,10 @@ public:
     ~App();
 
     void start();
+    /// Called by start() as soon as there's a font and a theme to draw with, before the lists are read, so the screen needn't stay black until then.
+    std::function<void()> whenItCanBeDrawn;
+    /// What's on the screen while the rest of start() goes on.
+    void drawOpening(Canvas& canvas);
     void update(const InputState& input, double dt);
     void draw(Canvas& canvas);
     /// Whether something on screen has changed since the last draw.

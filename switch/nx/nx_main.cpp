@@ -27,6 +27,18 @@ constexpr const char* DataFolder = "sdmc:/switch/hacBrewPackLZ";
 constexpr const char* BackupFolder = "sdmc:/config/hacBrewPackLZ";
 constexpr const char* OutputFolder = "sdmc:/hacBrewPackLZ";
 
+FILE* g_openingFile = nullptr;
+double g_openingClosedAt = 0;
+
+/// Closed, so that what's in it is on the card for certain. Done at most once a second as it goes, as each time costs the card a change to its
+/// folder, and that was most of the time opening took when every line was written that way.
+void closeOpeningNotes() {
+    if (g_openingFile)
+        fclose(g_openingFile);
+    g_openingFile = nullptr;
+    g_openingClosedAt = (double)armTicksToNs(armGetSystemTick()) / 1e9;
+}
+
 /// How far opening has got, for when it doesn't get as far as its log. It's written as it goes, so that what's in there says where it stopped.
 void noteOpening(const char* format, ...) {
     static bool first = true;
@@ -53,17 +65,21 @@ void noteOpening(const char* format, ...) {
     }
     if (first)
         mkdir(DataFolder, 0777);
-    FILE* file = fopen("sdmc:/switch/hacBrewPackLZ/opening.txt", first ? "w" : "a");
+    if (!g_openingFile)
+        g_openingFile = fopen("sdmc:/switch/hacBrewPackLZ/opening.txt", first ? "w" : "a");
     first = false;
-    if (!file)
+    if (!g_openingFile)
         return;
-    fprintf(file, "[%.2f s] ", (double)armTicksToNs(armGetSystemTick()) / 1e9);
+    double now = (double)armTicksToNs(armGetSystemTick()) / 1e9;
+    fprintf(g_openingFile, "[%.2f s] ", now);
     va_list arguments;
     va_start(arguments, format);
-    vfprintf(file, format, arguments);
+    vfprintf(g_openingFile, format, arguments);
     va_end(arguments);
-    fputc('\n', file);
-    fclose(file);
+    fputc('\n', g_openingFile);
+    fflush(g_openingFile);
+    if (now - g_openingClosedAt >= 1)
+        closeOpeningNotes();
 }
 
 /// What's in this app's folder as it sees it, for when something doesn't turn up where it should.
@@ -330,6 +346,7 @@ u32 buttonsOf(u64 held) {
 /// When there's nothing to draw with. It's as plain as it gets, as whatever went wrong may be with the rest.
 void showFatal(const std::string& message) {
     noteOpening("Stopped: %s", message.c_str());
+    closeOpeningNotes();
     consoleInit(nullptr);
     printf("\n  hacBrewPackLZ can't start.\n\n  %s\n\n  Press + to leave.\n", message.c_str());
     consoleUpdate(nullptr);
@@ -346,17 +363,8 @@ void showFatal(const std::string& message) {
 }
 
 void run(std::string program) {
-    NxPlatform platform(std::move(program));
-    noteOpening("The app");
-    App app(platform);
-    app.start();
-    noteFolder("In the folder, just opened");
+    // The screen comes first, so that the app can show it's opening as soon as it has a font, rather than leaving it black until it's all read.
     noteOpening("The screen");
-
-    PadState pad;
-    padInitializeDefault(&pad);
-    hidInitializeTouchScreen();
-
     Framebuffer framebuffer;
     if (R_FAILED(framebufferCreate(&framebuffer, nwindowGetDefault(), 1280, 720, PIXEL_FORMAT_RGBA_8888, 2)))
         throw ToolError("The screen can't be drawn on");
@@ -369,7 +377,26 @@ void run(std::string program) {
                 framebufferClose(&screen);
         }
     } closeScreen{framebuffer};
+
+    NxPlatform platform(std::move(program));
+    noteOpening("The app");
+    App app(platform);
+    app.whenItCanBeDrawn = [&] {
+        u32 stride = 0;
+        u32* pixels = (u32*)framebufferBegin(&framebuffer, &stride);
+        Canvas canvas(pixels, 1280, 720, (int)(stride / sizeof(u32)));
+        app.drawOpening(canvas);
+        framebufferEnd(&framebuffer);
+        noteOpening("Showing that it's opening");
+    };
+    app.start();
+    noteFolder("In the folder, just opened");
+
+    PadState pad;
+    padInitializeDefault(&pad);
+    hidInitializeTouchScreen();
     noteOpening("Open");
+    closeOpeningNotes();
 
     u64 last = armGetSystemTick();
     while (appletMainLoop()) {
@@ -445,6 +472,7 @@ int main(int argc, char** argv) {
     }
 
     noteOpening("Leaving");
+    closeOpeningNotes();
     appletUnlockExit();
     return 0;
 }

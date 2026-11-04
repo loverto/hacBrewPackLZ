@@ -2920,7 +2920,19 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         {
             HostPlatform platform(root, keys, console.get());
             App app(platform);
+            // Something's on the screen before what was there last time is read, which is what takes a while on a full card.
+            bool drawnEarly = false;
+            size_t rowsThen = 0;
+            app.whenItCanBeDrawn = [&] {
+                drawnEarly = true;
+                rowsThen = app.snapshot().rows.size();
+                std::vector<u32> pixels(1280 * 720);
+                Canvas canvas(pixels.data(), 1280, 720, 1280);
+                app.drawOpening(canvas);
+                writePng(shots + "/real_opening.png", pixels.data(), 1280, 720);
+            };
             app.start();
+            report("it shows it's opening before the lists are read", drawnEarly && rowsThen == 0 && !app.snapshot().rows.empty(), format("%d, %d then, %d after", drawnEarly ? 1 : 0, (int)rowsThen, (int)app.snapshot().rows.size()));
             Person person(app, shots);
             person.waitUntilIdle();
             std::string log = readText(root + "/data/log.txt");

@@ -723,6 +723,14 @@ void App::drawChangeArrows(Canvas& c, float left, float right, float mid, Color 
     c.line(right + 3, mid, right - 4, mid + 7, 2.2f, ink);
 }
 
+void App::drawOpening(Canvas& c) {
+    const Theme& t = _dark ? DarkTheme : LightTheme;
+    c.clearClip();
+    c.clear(t.background);
+    c.textCenter(_font, ScreenW / 2.0f, ScreenH / 2.0f - 6, "hacBrewPackLZ", 31, t.text, true);
+    c.textCenter(_font, ScreenW / 2.0f, ScreenH / 2.0f + 30, "Opening\xE2\x80\xA6", 17, t.dim);
+}
+
 void App::drawWelcome(Canvas& c) {
     const Theme& t = _dark ? DarkTheme : LightTheme;
     constexpr int Left = 140, Width = ScreenW - Left * 2;

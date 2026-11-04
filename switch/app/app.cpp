@@ -231,6 +231,12 @@ void App::start() {
         sys::makeDirectories(_platform.backupFolder());
     } catch (const ToolError&) {
     }
+    // Something goes on the screen first, which takes only the fonts and whether it's dark.
+    _platform.loadFonts(_font);
+    _dark = _platform.prefersDark();
+    if (whenItCanBeDrawn)
+        whenItCanBeDrawn();
+
     loadSettings();
     if (_settings.writeLog)
         openLog();
@@ -245,8 +251,6 @@ void App::start() {
     logFolder(_platform.dataFolder());
     logFolder(_platform.backupFolder());
 
-    _platform.loadFonts(_font);
-    _dark = _platform.prefersDark();
     _memoryLimited = _platform.memoryIsLimited();
     loadCache();
     loadHidden();
