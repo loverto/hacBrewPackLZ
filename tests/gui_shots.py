@@ -411,6 +411,10 @@ def walk_search(tool, keys, location):
     if layout.text('add_chosen') is None:
         finish(process, window)
         return
+    # It starts on the Downloads folder by itself, so whatever that's still doing is stopped first, or the click below would only stop it.
+    if layout.text('search_go') == 'Stop':
+        click(window, *layout.middle('search_go'))
+        time.sleep(0.5)
     SendText(edit_at(window, *layout.middle('location')), WM_SETTEXT, 0, location)
     click(window, *layout.middle('search_go'))
     time.sleep(2)

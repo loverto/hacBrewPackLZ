@@ -738,6 +738,11 @@ App::MenuFacts App::menuFacts() {
     if (index >= 0 && index < (int)shown.size()) {
         const Row& focused = *shown[(size_t)index];
         facts.about = focused.notes;
+        // What stops it comes first, said in full, as the list only has room for the start of it.
+        if (!focused.blocked.empty())
+            facts.about.insert(facts.about.begin(), focused.blocked);
+        else if (focused.state == RowState::Failed && !focused.message.empty())
+            facts.about.insert(facts.about.begin(), focused.message);
         facts.aboutName = focused.name;
         if (focused.state != RowState::Working)
             facts.removeThis = focused.tab == TabInstalled ? (_console ? "Uninstall this game" : "") : !focused.extracted.empty() ? "Delete this folder" : "Delete this file";

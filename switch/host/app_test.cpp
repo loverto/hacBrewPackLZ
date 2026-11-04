@@ -2957,6 +2957,12 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             report("and it comes up unticked", which < failedOne.rows.size() && !failedOne.rows[which].ticked);
             for (size_t i = 0; i < which; i++)
                 person.press(ButtonDown);
+            // The list only has room for the start of it, so the whole of it is in About this game.
+            bool about = chooseInMenu(person, app, "About this game");
+            report("and About this game says it in full", about && app.snapshot().dialogText.find("It didn't work for some reason") != std::string::npos, app.snapshot().dialogText);
+            person.shot("real_about_failure");
+            person.press(ButtonB);
+            report("which closes again", app.snapshot().dialog.empty(), app.snapshot().dialog);
             person.press(ButtonA);
             chooseInMenu(person, app, "Analyze the ticked games again");
             person.waitUntilIdle();
@@ -3241,7 +3247,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
                 printf("  %s\n", item.c_str());
             report("a minimum of 5% to begin with", optionValue(app, "Minimum saving") == "5%", optionValue(app, "Minimum saving"));
             // Checking what's written is under More settings, so it's what the welcome screen says about it that's looked at.
-            bool startsFast = app.snapshot().welcome.size() > 3 && app.snapshot().welcome[3] == "Check what's written: No, faster";
+            bool startsFast = app.snapshot().welcome.size() > 3 && app.snapshot().welcome[3] == "Check what's written: Off";
             report("no checking to begin with", startsFast, app.snapshot().welcome.size() > 3 ? app.snapshot().welcome[3] : "");
             App::Snapshot first = app.snapshot();
             report("and it starts on what's installed", first.welcome.size() >= 7 && first.welcome[0] == "Installed games: Replace them", first.welcome.empty() ? "" : first.welcome[0]);
@@ -3258,7 +3264,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             report("and back to the welcome screen", app.snapshot().screen == "Welcome", app.snapshot().screen);
             person.press(ButtonDown);
             person.press(ButtonRight);
-            report("checking is a choice", app.snapshot().welcome[3] == "Check what's written: Yes, safer", app.snapshot().welcome[3]);
+            report("checking is a choice", app.snapshot().welcome[3] == "Check what's written: On", app.snapshot().welcome[3]);
             person.shot("real_welcome_safe");
             person.press(ButtonLeft);
             for (int i = 0; i < 8; i++)
