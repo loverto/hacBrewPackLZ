@@ -45,8 +45,8 @@ public sealed class MainActivity : Activity
     private ProgressBar _emptySpinner = null!;
     private ImageView _emptyIcon = null!;
     private LinearLayout _emptyButtons = null!;
-    private TextView _count = null!;
-    private Button _selectAll = null!;
+    private TextView _subtitle = null!;
+    private ImageButton _tickAll = null!;
     private ListView _list = null!;
     private TitleAdapter _adapter = null!;
     private ImageButton _add = null!, _options = null!, _more = null!, _details = null!;
@@ -55,6 +55,9 @@ public sealed class MainActivity : Activity
     private TextView _statusFirst = null!, _statusSecond = null!;
     private TextView? _logText;
     private ScrollView? _logScroll;
+    /// <summary>The status sheet's own words, kept up to date while it's open.</summary>
+    private TextView? _sheetFirst, _sheetSecond;
+    private Dialog? _statusSheet;
     private int _logShown = -1;
 
     private const string EmptyText = "Choose NSP, NSZ, XCI or XCZ files, or a folder to look through for them. Your files are never changed.";
@@ -118,19 +121,29 @@ public sealed class MainActivity : Activity
         var root = Look.Column(this);
         root.SetBackgroundColor(p.Background);
 
-        // The top bar: the name, and what's always there.
+        // The top bar, no taller than Android's own: the name with how many games there are under it, and what's always
+        // there. The version is in About.
         var bar = Look.Row(this);
         bar.SetPadding(Look.Dp(20), 0, Look.Dp(4), 0);
-        bar.AddView(Look.Text(this, AppInfo.Name, 20, p.Text, bold: true), Look.Wrap());
-        bar.AddView(Look.Text(this, AppInfo.Version, 12, p.Faint), Look.Wrap(Look.Dp(8), Look.Dp(3)));
-        bar.AddView(new View(this), Look.Gap());
+        var names = Look.Column(this);
+        names.AddView(Look.Text(this, AppInfo.Name, 18, p.Text, bold: true), Look.Wrap());
+        _subtitle = Look.Text(this, "", 12, p.SubText);
+        _subtitle.SetSingleLine(true);
+        names.AddView(_subtitle, Look.Wrap());
+        bar.AddView(names, Look.Stretch(true));
+        _tickAll = Look.IconButton(this, Resource.Drawable.ic_tick_some, "Tick all", () =>
+        {
+            if (!_state.IsBusy)
+                _session.SelectAll(!_state.Rows.All(r => r.Selected));
+        });
+        bar.AddView(_tickAll, Look.Square(48));
         _add = Look.IconButton(this, Resource.Drawable.ic_add, "Add games", OpenAdd);
         _options = Look.IconButton(this, Resource.Drawable.ic_options, "Options", () => StartActivity(new Intent(this, typeof(OptionsActivity))));
         _more = Look.IconButton(this, Resource.Drawable.ic_more, "More", OpenMore);
         bar.AddView(_add, Look.Square(48));
         bar.AddView(_options, Look.Square(48));
         bar.AddView(_more, Look.Square(48));
-        root.AddView(bar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, Look.Dp(60)));
+        root.AddView(bar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, Look.Dp(56)));
 
         _bannerHost = Look.Column(this);
         _bannerHost.SetPadding(Look.Dp(16), 0, Look.Dp(16), 0);
@@ -168,27 +181,15 @@ public sealed class MainActivity : Activity
     {
         var p = Look.P;
         var part = Look.Column(this);
-        var header = Look.Row(this);
-        header.SetPadding(Look.Dp(20), Look.Dp(4), Look.Dp(8), Look.Dp(4));
-        _count = Look.Text(this, "", 14, p.SubText);
-        header.AddView(_count, Look.Stretch(true));
-        _selectAll = Look.Button(this, "Select all", Style.Ghost, () =>
-        {
-            if (!_state.IsBusy)
-                _session.SelectAll(!_state.Rows.All(r => r.Selected));
-        });
-        _selectAll.SetTextColor(p.Accent);
-        header.AddView(_selectAll, Look.Wrap());
-        part.AddView(header, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, Look.Dp(52)));
 
         _adapter = new TitleAdapter(this);
         _list = new ListView(this) { Adapter = _adapter, Divider = new ColorDrawable(Color.Transparent), DividerHeight = Look.Dp(8) };
         _list.SetSelector(Android.Resource.Color.Transparent);
-        _list.SetPadding(Look.Dp(12), 0, Look.Dp(12), Look.Dp(12));
+        _list.SetPadding(Look.Dp(12), Look.Dp(4), Look.Dp(12), Look.Dp(12));
         _list.SetClipToPadding(false);
         _list.ScrollBarStyle = ScrollbarStyles.OutsideOverlay;
         _list.ItemClick += (_, e) => ItemTapped(e.Position);
-        _list.ItemLongClick += (_, e) => ItemHeld(e.View!, e.Position);
+        _list.ItemLongClick += (_, e) => ItemTapped(e.Position);
         part.AddView(_list, Look.Stretch(false));
         _listPart = part;
         return part;
@@ -236,22 +237,28 @@ public sealed class MainActivity : Activity
     {
         var p = Look.P;
         var panel = Look.Column(this);
-        panel.SetPadding(Look.Dp(20), Look.Dp(18), Look.Dp(20), Look.Dp(16));
+        panel.SetPadding(Look.Dp(20), Look.Dp(12), Look.Dp(20), Look.Dp(16));
 
+        // The short of what's going on, with all of it a tap away: the arrow says there's more.
         var top = Look.Row(this, GravityFlags.Top);
+        top.Clickable = true;
+        top.Background = new RippleDrawable(ColorStateList.ValueOf(p.Hover), null, Look.Rounded(Color.White, 12));
+        top.SetPadding(Look.Dp(8), Look.Dp(6), 0, Look.Dp(6));
+        top.Click += (_, _) => ShowStatus();
         var words = Look.Column(this);
         _statusFirst = Look.Text(this, "", 16, p.Text, bold: true);
+        _statusFirst.SetMaxLines(_wide ? 3 : 1);
+        _statusFirst.Ellipsize = TextUtils.TruncateAt.End;
         words.AddView(_statusFirst, Look.Fill());
         _statusSecond = Look.Text(this, "", 14, p.SubText);
-        // Instructions, like how to get the Switch to find the phone, are said in full.
-        _statusSecond.SetMaxLines(_wide ? 12 : 6);
+        _statusSecond.SetMaxLines(_wide ? 8 : 2);
         _statusSecond.Ellipsize = TextUtils.TruncateAt.End;
-        words.AddView(_statusSecond, Look.Fill(0, Look.Dp(4)));
+        words.AddView(_statusSecond, Look.Fill(0, Look.Dp(2)));
         top.AddView(words, Look.Stretch(true));
-        _details = Look.IconButton(this, Resource.Drawable.ic_log, "Details", ShowDetails);
+        _details = Look.IconButton(this, Resource.Drawable.ic_expand, "Show all of it", ShowStatus);
         _details.ImageTintList = ColorStateList.ValueOf(p.SubText);
-        top.AddView(_details, new LinearLayout.LayoutParams(Look.Dp(44), Look.Dp(44)) { LeftMargin = Look.Dp(8), TopMargin = -Look.Dp(10), RightMargin = -Look.Dp(10) });
-        panel.AddView(top, Look.Fill());
+        top.AddView(_details, new LinearLayout.LayoutParams(Look.Dp(40), Look.Dp(40)) { LeftMargin = Look.Dp(4), TopMargin = -Look.Dp(6) });
+        panel.AddView(top, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent) { LeftMargin = -Look.Dp(8), RightMargin = -Look.Dp(8) });
 
         if (_wide)
             panel.AddView(new View(this), Look.Stretch(false));
@@ -263,7 +270,7 @@ public sealed class MainActivity : Activity
             IndeterminateTintList = ColorStateList.ValueOf(p.Accent),
             ProgressBackgroundTintList = ColorStateList.ValueOf(p.Border),
         };
-        panel.AddView(_progress, Look.Fill(0, Look.Dp(12)));
+        panel.AddView(_progress, Look.Fill(0, Look.Dp(8)));
 
         // The buttons share the width, so the panel reads as one piece whatever's on it.
         var actions = Look.Row(this);
@@ -277,7 +284,7 @@ public sealed class MainActivity : Activity
         actions.AddView(_compress, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WrapContent, 1.4f) { RightMargin = Math.Max(Look.Dp(1), 1) });
         actions.AddView(_compressMenu, new LinearLayout.LayoutParams(Look.Dp(48), ViewGroup.LayoutParams.WrapContent));
         actions.AddView(_stop, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WrapContent, 1));
-        panel.AddView(actions, Look.Fill(0, Look.Dp(14)));
+        panel.AddView(actions, Look.Fill(0, Look.Dp(10)));
         return panel;
     }
 
@@ -303,11 +310,13 @@ public sealed class MainActivity : Activity
 
         int games = s.Rows.Length;
         string counted = $"{games} {(games == 1 ? "game" : "games")}";
-        _count.Text = games == 0 ? "" : ticked == games ? counted : $"{counted}  ·  {ticked} ticked";
-        _selectAll.Text = games > 0 && s.Rows.All(r => r.Selected) ? "Select none" : "Select all";
-        Show(_selectAll, games > 0);
-        Look.Enable(_selectAll, !busy);
-        foreach (var button in new View[] { _add, _options, _more })
+        _subtitle.Text = games == 0 ? "" : ticked == games ? $"{counted}, all ticked" : $"{counted}, {ticked} ticked";
+        Show(_subtitle, games > 0);
+        bool all = games > 0 && ticked == games;
+        _tickAll.SetImageResource(all ? Resource.Drawable.ic_tick_all : Resource.Drawable.ic_tick_some);
+        _tickAll.ContentDescription = _tickAll.TooltipText = all ? "Untick all" : "Tick all";
+        Show(_tickAll, games > 1);
+        foreach (var button in new View[] { _tickAll, _add, _options, _more })
             Look.Enable(button, !busy);
 
         // What comes next goes on the big button: compressing while anything ticked is left to do, and then sending it to the Switch.
@@ -322,7 +331,7 @@ public sealed class MainActivity : Activity
         // Only while a ticked game can use it, rather than greyed out.
         Show(_analyze, !busy && s.Rows.Any(r => r.Selected && r.NeedsEstimate && !r.IsCompressed));
         Look.Enable(_compress, canCompress || _sendNext);
-        Show(_details, s.Log.Length > 0);
+        Show(_details, true);
 
         var fraction = Status.Fraction(s);
         Show(_progress, busy);
@@ -347,6 +356,12 @@ public sealed class MainActivity : Activity
 
         if (_logText is not null && s.Log.Length != _logShown)
             ShowLog(s.Log);
+        if (_sheetFirst is not null && _sheetSecond is not null)
+        {
+            _sheetFirst.Text = first.Length > 0 ? first : AppInfo.Name;
+            _sheetFirst.SetTextColor(_statusFirst.TextColors);
+            _sheetSecond.Text = second;
+        }
         RefreshBanners(s);
 
         // A job keeps going with the screen off, which takes the service.
@@ -357,28 +372,45 @@ public sealed class MainActivity : Activity
 
     private static void Show(View view, bool shown) => view.Visibility = shown ? ViewStates.Visible : ViewStates.Gone;
 
-    /// <summary>Everything that's been said, in a window of its own, kept up to date while it's open.</summary>
-    private void ShowDetails()
+    /// <summary>All of what's going on, and below it everything that's been said, kept up to date while it's open.</summary>
+    private void ShowStatus()
     {
         var p = Look.P;
+        var body = Sheet.Body(this);
+        _sheetFirst = Look.Text(this, "", 19, p.Text, bold: true);
+        _sheetFirst.SetTextIsSelectable(true);
+        body.AddView(_sheetFirst, Look.Fill());
+        _sheetSecond = Look.Text(this, "", 15, p.SubText);
+        _sheetSecond.SetTextIsSelectable(true);
+        body.AddView(_sheetSecond, Look.Fill(0, Look.Dp(6)));
+
+        body.AddView(Sheet.Heading(this, "Everything that's been said"), Look.Fill(0, Look.Dp(20), 0, Look.Dp(6)));
         _logText = Look.Text(this, "", 12, p.SubText);
         _logText.Typeface = Typeface.Monospace;
         _logText.SetTextIsSelectable(true);
-        _logText.SetPadding(Look.Dp(20), Look.Dp(8), Look.Dp(20), Look.Dp(8));
-        _logScroll = new ScrollView(this);
-        _logScroll.AddView(_logText);
+        body.AddView(_logText, Look.Fill());
         _logShown = -1;
         ShowLog(_state.Log);
-        new AlertDialog.Builder(this)
-            .SetTitle("Details")!
-            .SetView(_logScroll)!
-            .SetPositiveButton("Close", (_, _) => { })!
-            .SetOnDismissListener(new Dismissed(() =>
-            {
-                _logText = null;
-                _logScroll = null;
-            }))!
-            .Show();
+        if (_state.Log.Length == 0)
+        {
+            _logText.Typeface = Typeface.Default;
+            _logText.SetTextSize(Android.Util.ComplexUnitType.Sp, 14);
+            _logText.Text = "Nothing yet. What each job does is said here as it goes.";
+        }
+        Refresh();
+
+        var buttons = _state.IsBusy
+            ? new (string, Style, Action?)[] { ("Stop", Style.Secondary, () => _session.Stop()), ("Close", Style.Primary, null) }
+            : [("Close", Style.Primary, null)];
+        _statusSheet = Sheet.Show(this, body, buttons);
+        _logScroll = body.Parent as ScrollView;
+        _statusSheet.SetOnDismissListener(new Dismissed(() =>
+        {
+            _logText = null;
+            _logScroll = null;
+            _sheetFirst = _sheetSecond = null;
+            _statusSheet = null;
+        }));
     }
 
     private sealed class Dismissed(Action dismissed) : Java.Lang.Object, IDialogInterfaceOnDismissListener
@@ -400,9 +432,12 @@ public sealed class MainActivity : Activity
             if (color is { } c)
                 text.SetSpan(new ForegroundColorSpan(c), start, text.Length(), SpanTypes.ExclusiveExclusive);
         }
+        bool opening = _logShown < 0;
         _logText.SetText(text, TextView.BufferType.Spannable);
         _logShown = lines.Length;
-        _logScroll?.Post(() => _logScroll?.FullScroll(FocusSearchDirection.Down));
+        // Only as it opens: after that, whoever's reading keeps their place.
+        if (opening)
+            _logScroll?.Post(() => _logScroll?.FullScroll(FocusSearchDirection.Down));
     }
 
     /// <summary>Adding is one button at the top: files, or a folder to look through.</summary>
@@ -456,19 +491,20 @@ public sealed class MainActivity : Activity
 
     private void ItemTapped(int position)
     {
-        if (_state.IsBusy)
+        if (_state.IsBusy && _adapter.Items[position] is not TitleAdapter.Item.Title)
             return;
         switch (_adapter.Items[position])
         {
             case TitleAdapter.Item.Title(var row):
-                _session.Toggle(row);
+                ShowGame(row);
                 break;
             case TitleAdapter.Item.Issue(var issue):
-                new AlertDialog.Builder(this)
-                    .SetMessage(issue.Message)!
-                    .SetPositiveButton("Remove from the list", (_, _) => _session.Remove(issue))!
-                    .SetNegativeButton("Close", (_, _) => { })!
-                    .Show();
+                var body = Sheet.Body(this);
+                body.AddView(Look.Text(this, "Couldn't be added", 19, Look.P.Text, bold: true), Look.Fill());
+                var message = Look.Text(this, issue.Message, 15, Look.P.SubText);
+                message.SetTextIsSelectable(true);
+                body.AddView(message, Look.Fill(0, Look.Dp(6)));
+                Sheet.Show(this, body, ("Remove from the list", Style.Secondary, () => _session.Remove(issue)), ("Close", Style.Primary, null));
                 break;
             case TitleAdapter.Item.Note { Link.Length: > 0 } note:
                 bool show = note.Link == "Show them";
@@ -479,33 +515,126 @@ public sealed class MainActivity : Activity
         }
     }
 
-    private void ItemHeld(View view, int position)
+    /// <summary>Ticks or unticks a game, from its tick box in the list.</summary>
+    internal void Toggle(TitleRow row)
     {
-        if (_state.IsBusy || _adapter.Items[position] is not TitleAdapter.Item.Title(var row))
-            return;
-        var menu = new PopupMenu(this, view, GravityFlags.End);
-        if (row.Notes.Length > 0)
-            menu.Menu!.Add(0, 1, 0, "What's to know");
-        menu.Menu!.Add(0, 2, 0, "Remove from the list");
-        menu.MenuItemClick += (_, e) =>
-        {
-            if (e.Item!.ItemId == 1)
-                ShowNotes(row);
-            else
-                _session.Remove(row);
-        };
-        menu.Show();
+        if (!_state.IsBusy)
+            _session.Toggle(row);
     }
 
-    internal void ShowNotes(TitleRow row) =>
-        new AlertDialog.Builder(this).SetTitle(row.Name)!.SetMessage(string.Join("\n\n", row.Notes))!
-            .SetPositiveButton("Close", (_, _) => { })!
-            .SetNeutralButton("Remove from the list", (_, _) =>
-            {
-                if (!_state.IsBusy)
-                    _session.Remove(row);
-            })!
-            .Show();
+    /// <summary>
+    /// Everything there is to know about a game, where its row only has room for the short of it: what it's made of,
+    /// its sizes, why it's left out or failed, where it came from and where it went, and anything else worth knowing.
+    /// </summary>
+    internal void ShowGame(TitleRow row)
+    {
+        var p = Look.P;
+        var body = Sheet.Body(this);
+
+        var head = Look.Row(this, GravityFlags.Top);
+        var icon = new ImageView(this) { Background = Look.Rounded(p.Hover, 12), ClipToOutline = true };
+        if (_adapter.Picture(row) is { } picture)
+        {
+            icon.SetScaleType(ImageView.ScaleType.CenterCrop);
+            icon.SetImageBitmap(picture);
+        }
+        else
+        {
+            icon.SetScaleType(ImageView.ScaleType.Center);
+            icon.ImageTintList = ColorStateList.ValueOf(p.Faint);
+            icon.SetImageResource(row.IsFolder ? Resource.Drawable.ic_folder : Resource.Drawable.ic_game);
+        }
+        head.AddView(icon, new LinearLayout.LayoutParams(Look.Dp(64), Look.Dp(64)) { RightMargin = Look.Dp(16) });
+        var names = Look.Column(this);
+        var name = Look.Text(this, row.Name, 19, p.Text, bold: true);
+        name.SetTextIsSelectable(true);
+        names.AddView(name, Look.Fill());
+        names.AddView(Look.Text(this, Capitalized(row.Detail), 14, p.SubText), Look.Fill(0, Look.Dp(4)));
+        head.AddView(names, Look.Stretch(true));
+        body.AddView(head, Look.Fill());
+
+        // How it stands, when there's something to say beyond its sizes.
+        string? standing = row.State == RowState.Failed && row.Failure is not null ? row.Failure
+            : row.BelowMinimum is not null ? $"Left out: {row.BelowMinimum}. Tick it to compress it anyway."
+            : row.IsCompressed && !row.IsDone(BatchMode.Convert) ? "Already compressed, so there's nothing for compressing to do."
+            : null;
+        if (standing is not null)
+        {
+            var note = Look.Text(this, standing, 14, row.State == RowState.Failed ? p.Bad : row.BelowMinimum is not null ? p.Warn : p.SubText);
+            note.Background = Look.Rounded(row.State == RowState.Failed || row.BelowMinimum is not null ? p.WarnSurface : p.Background, 12);
+            note.SetPadding(Look.Dp(14), Look.Dp(10), Look.Dp(14), Look.Dp(10));
+            body.AddView(note, Look.Fill(0, Look.Dp(16)));
+        }
+
+        // Its sizes, now and after, as far as they're known.
+        string now = ProgressReporter.Format(row.InputBytes);
+        if (row.IsDone(BatchMode.Convert))
+        {
+            body.AddView(Sheet.Figures(this, ("Now", now, p.Text), ("After", ProgressReporter.Format(row.OutputBytes), p.Good),
+                ("Saved", Smaller(row.InputBytes, row.OutputBytes), p.Good)), Look.Fill(0, Look.Dp(16)));
+        }
+        else if (row.Estimate is { } estimate)
+        {
+            string about = estimate.MarginBytes > 0 ? "~" : "";
+            body.AddView(Sheet.Figures(this, ("Now", now, p.Text), ("After", about + ProgressReporter.Format(estimate.OutputBytes), p.Text),
+                ("Saved", Smaller(estimate.InputBytes, estimate.OutputBytes), estimate.SavedBytes >= 0 ? p.Good : p.Warn)), Look.Fill(0, Look.Dp(16)));
+            var lines = new List<string>();
+            if (estimate.MarginBytes > 0)
+                lines.Add($"Estimated from a sample, give or take {ProgressReporter.Format(estimate.MarginBytes)}. Nothing has been written.");
+            if (estimate.RomFsBytes > 0 && estimate.RomFsStoredBytes < estimate.RomFsBytes)
+                lines.Add($"Its game data compresses to {estimate.RomFsFraction * 100:0}% of its size.");
+            if (lines.Count > 0)
+                body.AddView(Look.Text(this, string.Join(" ", lines), 13, p.SubText), Look.Fill(0, Look.Dp(8)));
+        }
+        else
+        {
+            body.AddView(Sheet.Figures(this, ("Now", now, p.Text), ("After", "—", p.Faint), ("Saved", "—", p.Faint)), Look.Fill(0, Look.Dp(16)));
+            if (!row.IsCompressed)
+                body.AddView(Look.Text(this, "Analyze shows how small it would get, without writing anything.", 13, p.SubText), Look.Fill(0, Look.Dp(8)));
+        }
+
+        if (row.OutputPath is { } output)
+            AddPaths(body, row.DoneAs == BatchMode.Extract ? "Extracted to" : "Saved as", [output]);
+        AddPaths(body, row.Files.Length == 1 ? "File" : "Files", row.Files);
+
+        if (row.Notes.Length > 0)
+        {
+            body.AddView(Sheet.Heading(this, "Also worth knowing"), Look.Fill(0, Look.Dp(20), 0, Look.Dp(6)));
+            foreach (string note in row.Notes)
+                body.AddView(Look.Text(this, note, 14, p.SubText), Look.Fill(0, 0, 0, Look.Dp(6)));
+        }
+
+        if (_state.IsBusy)
+            Sheet.Show(this, body, ("Close", Style.Primary, null));
+        else
+            Sheet.Show(this, body,
+                ("Remove", Style.Secondary, () => _session.Remove(row)),
+                (row.Selected ? "Untick" : "Tick", Style.Primary, () => _session.Toggle(row)));
+    }
+
+    /// <summary>Paths under a heading, as people know the places, each one whole and copyable.</summary>
+    private void AddPaths(LinearLayout body, string heading, IEnumerable<string> paths)
+    {
+        var p = Look.P;
+        body.AddView(Sheet.Heading(this, heading), Look.Fill(0, Look.Dp(20), 0, Look.Dp(6)));
+        foreach (string path in paths)
+        {
+            var text = Look.Text(this, Storage.Friendly(path), 14, p.Text);
+            text.SetTextIsSelectable(true);
+            body.AddView(text, Look.Fill(0, 0, 0, Look.Dp(4)));
+        }
+    }
+
+    private static string Capitalized(string text) => text.Length > 0 ? char.ToUpperInvariant(text[0]) + text[1..] : text;
+
+    /// <summary>"−71%" for smaller and "+4%" for larger.</summary>
+    private static string Smaller(long before, long after)
+    {
+        if (before <= 0)
+            return "";
+        double saved = (before - after) * 100.0 / before;
+        return saved >= 0 ? $"−{saved:0}%" : $"+{-saved:0}%";
+    }
 
     private void PressCompress()
     {

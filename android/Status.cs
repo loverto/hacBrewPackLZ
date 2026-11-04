@@ -75,6 +75,7 @@ internal static class Status
         }
 
         // A newer version has a banner of its own, and how checking went is said in Options, so this is only about the games.
+        // Where they're saved is a setting, said in Options, until a job has saved something.
         string output = settings.Get("--nspdir") is { Length: > 0 } folder ? $"Saves to {Storage.Friendly(folder)}" : "Saves beside the source files";
         if (s.Summary is not null)
         {
@@ -86,7 +87,7 @@ internal static class Status
         if (s.Rows.Length > 0 && !s.Rows.Any(r => r.Selected && !r.IsDone(BatchMode.Convert)) && s.Rows.Any(r => r.IsDone(BatchMode.Convert) || r.IsCompressed))
             return ("Ready for the Switch", Tone.Normal, "Send to Switch shares the games over Wi-Fi, for the Switch to install. Tick a game to work on it again.");
         if (s.Rows.Length > 0 && !s.Rows.Any(r => r.Selected))
-            return ("Nothing is ticked", Tone.Normal, $"Tick the games you want to work on.  {output}.");
+            return ("Nothing is ticked", Tone.Normal, "Tick the games you want to work on.");
 
         var known = s.Rows.Where(r => r.Selected && r.Estimate is not null).ToList();
         if (known.Count > 0)
@@ -97,13 +98,13 @@ internal static class Status
             string scope = known.Count == s.Rows.Length ? "" : $" for {known.Count} of {s.Rows.Length} games";
             string change = after <= before ? $"{Percent(before, after)} smaller" : $"{Percent(before, after).TrimStart('+')} larger";
             string about = margin > 0 ? "about " : "";
-            string estimate = margin > 0 ? $"Estimate, give or take {ProgressReporter.Format(margin)}. " : "";
-            return ($"{ProgressReporter.Format(before)} to {about}{ProgressReporter.Format(after)}, {change}{scope}", Tone.Normal, $"{estimate}Nothing has been written.  {output}.");
+            string estimate = margin > 0 ? $"Give or take {ProgressReporter.Format(margin)}. " : "";
+            return ($"{ProgressReporter.Format(before)} to {about}{ProgressReporter.Format(after)}, {change}{scope}", Tone.Normal, $"{estimate}Nothing has been written yet.");
         }
 
         return s.Rows.Length > 0
             ? ($"{s.Rows.Length} game{(s.Rows.Length == 1 ? "" : "s")}, {ProgressReporter.Format(s.Rows.Sum(r => r.InputBytes))}", Tone.Normal,
-                $"Analyze shows how small they'd get, without writing anything.  {output}.")
+                "Analyze shows how small they'd get, without writing anything.")
             : ("", Tone.Normal, output + ".");
     }
 

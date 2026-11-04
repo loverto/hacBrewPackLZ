@@ -45,10 +45,11 @@ public sealed class OptionsActivity : Activity
         root.SetBackgroundColor(p.Background);
         Look.KeepClearOfBars(root);
         var header = Look.Row(this);
-        header.SetPadding(Look.Dp(8), Look.Dp(8), Look.Dp(16), Look.Dp(8));
+        // The same height as the main screen's bar.
+        header.SetPadding(Look.Dp(4), 0, Look.Dp(16), 0);
         header.AddView(Look.IconButton(this, Resource.Drawable.ic_back, "Back", Finish), Look.Square(48));
-        header.AddView(Look.Text(this, "Options", 22, p.Text, bold: true), Look.Wrap(Look.Dp(8)));
-        root.AddView(header, Look.Fill());
+        header.AddView(Look.Text(this, "Options", 18, p.Text, bold: true), Look.Wrap(Look.Dp(8)));
+        root.AddView(header, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, Look.Dp(56)));
 
         var scroll = new ScrollView(this);
         _rows = Look.Column(this);

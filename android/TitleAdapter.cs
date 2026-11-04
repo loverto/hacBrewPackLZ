@@ -97,50 +97,60 @@ internal sealed class TitleAdapter(MainActivity screen) : BaseAdapter
         }
         holder.Name.Text = row.Name;
         holder.Name.SetTextColor(row.Selected ? p.Text : p.Faint);
-        bool failed = row.State == RowState.Failed && row.Failure is not null;
-        string detail = failed ? row.Failure! : Capitalized(row.DetailWithEstimate);
-        holder.Detail.Text = $"{ProgressReporter.Format(row.InputBytes)}  ·  {detail}";
-        holder.Detail.SetTextColor(failed ? p.Bad : row.BelowMinimum is not null ? p.Warn : p.SubText);
         holder.Info.Visibility = row.Notes.Length > 0 ? ViewStates.Visible : ViewStates.Gone;
 
-        var (after, afterColor, saved, savedColor) = Result(row);
-        holder.After.Text = after;
-        holder.After.SetTextColor(row.Selected ? afterColor : p.Faint);
+        // The line below: its size now and after, or how it's getting on, or else what it's made of. The game's sheet
+        // has all of it.
+        var (after, afterColor, saved, savedColor, isSize) = Result(row);
+        var line = new SpannableStringBuilder(ProgressReporter.Format(row.InputBytes));
+        bool failed = row.State == RowState.Failed && row.Failure is not null;
+        string rest = failed ? row.Failure!
+            : after.Length > 0 ? after
+            : row.BelowMinimum is not null ? "Left out, saves too little"
+            : Capitalized(row.Detail);
+        int start = line.Length() + 4;
+        line.Append((isSize ? "  \u2192  " : "  \u00B7  ") + rest);
+        Color restColor = failed ? p.Bad : after.Length > 0 ? afterColor : row.BelowMinimum is not null ? p.Warn : p.SubText;
+        line.SetSpan(new Android.Text.Style.ForegroundColorSpan(row.Selected ? restColor : p.Faint), start, line.Length(), SpanTypes.ExclusiveExclusive);
+        holder.Detail.SetText(line, TextView.BufferType.Spannable);
+        holder.Detail.SetTextColor(row.Selected ? p.SubText : p.Faint);
         holder.Saved.Text = saved;
         holder.Saved.SetTextColor(row.Selected ? savedColor : p.Faint);
         holder.Saved.Visibility = saved.Length > 0 ? ViewStates.Visible : ViewStates.Gone;
         return holder;
     }
 
-    private (string after, Color afterColor, string saved, Color savedColor) Result(TitleRow row)
+    /// <summary>What comes after its size now: the size after, as an arrow to it, or else how it's getting on.</summary>
+    private (string after, Color afterColor, string saved, Color savedColor, bool isSize) Result(TitleRow row)
     {
         var p = Look.P;
         // While sending, what the Switch has read of each one is what matters.
         if (_state?.Send is { } send && _state.Activity == SessionActivity.Sending && send.Of(row.Files) is { length: > 0 } sent)
         {
             return sent.read >= sent.length
-                ? ("Sent", p.Good, "", p.Text)
-                : ($"Sending {sent.read * 100 / sent.length}%", p.Accent, "", p.Text);
+                ? ("Sent", p.Good, "", p.Text, false)
+                : ($"Sending, {sent.read * 100 / sent.length}%", p.Accent, "", p.Text, false);
         }
         switch (row.State)
         {
             case RowState.Working:
-                return ("Working…", p.Accent, "", p.Text);
+                return ("Working…", p.Accent, "", p.Text, false);
             case RowState.Failed:
-                return ("Failed", p.Bad, "", p.Text);
+                return ("Failed", p.Bad, "", p.Text, false);
             case RowState.Done when row.DoneAs == BatchMode.Extract:
-                return ("Extracted", p.Good, "", p.Text);
+                return ("Extracted", p.Good, "", p.Text, false);
             case RowState.Done:
-                return (ProgressReporter.Format(row.OutputBytes), p.Good, Smaller(row.InputBytes, row.OutputBytes), p.Good);
+                return (ProgressReporter.Format(row.OutputBytes), p.Good, Smaller(row.InputBytes, row.OutputBytes), p.Good, true);
         }
         if (row.Estimate is not { } estimate)
-            return ("", p.Text, "", p.Text);
+            return ("", p.Text, "", p.Text, false);
         string approximately = estimate.MarginBytes > 0 ? "~" : "";
         return (approximately + ProgressReporter.Format(estimate.OutputBytes), p.Text, Smaller(estimate.InputBytes, estimate.OutputBytes),
-            estimate.SavedBytes >= 0 ? p.Good : p.Warn);
+            row.BelowMinimum is not null ? p.Warn : estimate.SavedBytes >= 0 ? p.Good : p.Warn, true);
     }
 
-    private Bitmap? Picture(TitleRow row)
+    /// <summary>A game's picture at the size the list shows it, made the first time it's needed. The game's sheet uses it too.</summary>
+    internal Bitmap? Picture(TitleRow row)
     {
         if (row.Icon is not { } data)
             return null;
@@ -176,6 +186,9 @@ internal sealed class TitleAdapter(MainActivity screen) : BaseAdapter
             // What couldn't be added stands out as a card of its own.
             view.Background = Look.Rounded(p.WarnSurface, 16);
             view.SetPadding(Look.Dp(16), Look.Dp(14), Look.Dp(16), Look.Dp(14));
+            // The whole of it is a tap away.
+            view.SetMaxLines(3);
+            view.Ellipsize = TextUtils.TruncateAt.End;
         }
         else
         {
@@ -208,7 +221,7 @@ internal sealed class TitleAdapter(MainActivity screen) : BaseAdapter
     {
         public readonly CheckBox Tick;
         public readonly ImageView Icon;
-        public readonly TextView Name, Detail, After, Saved, Info;
+        public readonly TextView Name, Detail, Saved, Info;
         public TitleRow? Row;
         public bool Ticked;
 
@@ -220,9 +233,14 @@ internal sealed class TitleAdapter(MainActivity screen) : BaseAdapter
             SetPadding(Look.Dp(6), Look.Dp(14), Look.Dp(16), Look.Dp(14));
             DescendantFocusability = DescendantFocusability.BlockDescendants;
 
-            // Tapping the row ticks it, so the box only shows.
-            Tick = new CheckBox(screen) { ButtonTintList = ColorStateList.ValueOf(p.Accent), Clickable = false, Focusable = false };
-            AddView(Tick, Look.Wrap());
+            // The tick box ticks it; tapping anywhere else on the card opens all there is to know about it.
+            Tick = new CheckBox(screen) { ButtonTintList = ColorStateList.ValueOf(p.Accent), Focusable = false };
+            Tick.Click += (_, _) =>
+            {
+                if (Row is not null)
+                    screen.Toggle(Row);
+            };
+            AddView(Tick, new LayoutParams(Look.Dp(48), Look.Dp(48)));
             // Rounded like the Switch's own icons, with a plain tile until there's a picture.
             Icon = new ImageView(screen) { Background = Look.Rounded(p.Hover, 8), ClipToOutline = true };
             Icon.SetScaleType(ImageView.ScaleType.CenterCrop);
@@ -241,25 +259,20 @@ internal sealed class TitleAdapter(MainActivity screen) : BaseAdapter
             Info.Click += (_, _) =>
             {
                 if (Row is not null)
-                    screen.ShowNotes(Row);
+                    screen.ShowGame(Row);
             };
             nameRow.AddView(Info, Look.Wrap());
             words.AddView(nameRow, Look.Fill());
-            Detail = Look.Text(screen, "", 13, p.SubText);
-            Detail.SetMaxLines(2);
+            // Below the name, across the card: sizes, or how it's getting on, with how much it saves at the end.
+            var below = Look.Row(screen);
+            Detail = Look.Text(screen, "", 14, p.SubText);
+            Detail.SetMaxLines(1);
             Detail.Ellipsize = TextUtils.TruncateAt.End;
-            words.AddView(Detail, Look.Fill(0, Look.Dp(2)));
+            below.AddView(Detail, new LayoutParams(0, ViewGroup.LayoutParams.WrapContent, 1));
+            Saved = Look.Text(screen, "", 15, p.Good, bold: true);
+            below.AddView(Saved, Look.Wrap(Look.Dp(8)));
+            words.AddView(below, Look.Fill(0, Look.Dp(3)));
             AddView(words, new LayoutParams(0, ViewGroup.LayoutParams.WrapContent, 1));
-
-            var numbers = Look.Column(screen);
-            numbers.SetGravity(GravityFlags.End);
-            After = Look.Text(screen, "", 14, p.Text);
-            After.Gravity = GravityFlags.End;
-            numbers.AddView(After, Look.Wrap());
-            Saved = Look.Text(screen, "", 14, p.Good, bold: true);
-            Saved.Gravity = GravityFlags.End;
-            numbers.AddView(Saved, Look.Wrap());
-            AddView(numbers, Look.Wrap(Look.Dp(10)));
         }
     }
 }
