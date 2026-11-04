@@ -4,7 +4,8 @@ namespace HacBrewPackLz;
 /// Options as rows, each with its name and what it does on the left and its control on the right, in whatever window has
 /// them: the options window has pages of them, and the main window the welcome's few.
 /// </summary>
-internal sealed class OptionRows(AppWindow window, IFormStore store, Action<OptionSpec>? run = null, Func<OptionSpec, string?>? outcome = null)
+/// <param name="brief">Each option's few words rather than all it says, so every row takes the same room, as on the welcome.</param>
+internal sealed class OptionRows(AppWindow window, IFormStore store, Action<OptionSpec>? run = null, Func<OptionSpec, string?>? outcome = null, bool brief = false)
 {
     public const int MinimumRowHeight = 58;
 
@@ -22,6 +23,8 @@ internal sealed class OptionRows(AppWindow window, IFormStore store, Action<Opti
     public string? Error { get; private set; }
 
     public int Height => _tops[^1];
+
+    private string HelpOf(OptionSpec option) => brief && option.Brief is { } few ? few : option.Help;
 
     /// <summary>Each option's control, by its flag without the dashes, for the tests.</summary>
     public IEnumerable<(string name, Widget widget)> Named => _rows.Select(r => (r.Option.Flag.TrimStart('-'), r.Controls[0]));
@@ -56,7 +59,7 @@ internal sealed class OptionRows(AppWindow window, IFormStore store, Action<Opti
         _tops = new int[_rows.Count + 1];
         for (int i = 0; i < _rows.Count; i++)
         {
-            int help = window.TextHeight(_rows[i].Option.Help, Fonts.Small, _controlX - _left - window.S(16));
+            int help = window.TextHeight(HelpOf(_rows[i].Option), Fonts.Small, _controlX - _left - window.S(16));
             _tops[i + 1] = _tops[i] + Math.Max(window.S(MinimumRowHeight), window.S(10) + window.S(20) + help + window.S(10));
         }
         return Height;
@@ -84,6 +87,11 @@ internal sealed class OptionRows(AppWindow window, IFormStore store, Action<Opti
                 browse.Bounds = new Rect(_right - browseWidth, controlY, browseWidth, controlHeight);
                 controls[0].Bounds = new Rect(_controlX, controlY, _right - browseWidth - window.S(8) - _controlX, controlHeight);
             }
+            else if (_rows[i].Option.Kind == OptionKind.Choice)
+            {
+                // A short list of choices, as wide as they need, so it weighs the same as a switch beside it rather than the whole row.
+                controls[0].Bounds = new Rect(_controlX, controlY, Math.Min(_right - _controlX, window.S(180)), controlHeight);
+            }
             else
             {
                 controls[0].Bounds = new Rect(_controlX, controlY, _right - _controlX, controlHeight);
@@ -101,7 +109,7 @@ internal sealed class OptionRows(AppWindow window, IFormStore store, Action<Opti
             int rowY = _y + _tops[i];
             var option = _rows[i].Option;
             g.Text(option.Label, new Rect(_left, rowY + window.S(9), textWidth, window.S(20)), Fonts.Body, p.Text);
-            g.Text(option.Help, new Rect(_left, rowY + window.S(29), textWidth, _tops[i + 1] - _tops[i] - window.S(29)), Fonts.Small, p.SubText,
+            g.Text(HelpOf(option), new Rect(_left, rowY + window.S(29), textWidth, _tops[i + 1] - _tops[i] - window.S(29)), Fonts.Small, p.SubText,
                 TextFlags.WordBreak | TextFlags.EditControl | TextFlags.NoPrefix);
             if (option.Kind == OptionKind.Action && outcome?.Invoke(option) is { } said)
             {

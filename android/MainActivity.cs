@@ -71,8 +71,9 @@ public sealed class MainActivity : Activity
         _wide = Look.Wide(this);
         SetContentView(BuildScreen());
 
-        if (OperatingSystem.IsAndroidVersionAtLeast(33) && CheckSelfPermission(Manifest.Permission.PostNotifications) != Permission.Granted)
-            RequestPermissions([Manifest.Permission.PostNotifications], 2);
+        // The first time, the welcome comes first, and asking about notifications waits for it.
+        if (!_session.Settings.Welcomed && savedInstanceState is null)
+            StartActivity(OptionsActivity.WelcomeIntent(this));
 
         _session.Changed += OnChanged;
         AppState.PackageReady += OnChanged;
@@ -104,9 +105,22 @@ public sealed class MainActivity : Activity
     protected override void OnResume()
     {
         base.OnResume();
+        AskForNotificationsOnce();
         // Access to files may have just been given in the system settings.
         _banners = "?";
         Refresh();
+    }
+
+    private bool _askedForNotifications;
+
+    /// <summary>What a long job is doing shows as a notification, which Android 13 and newer ask about, once the welcome is out of the way.</summary>
+    private void AskForNotificationsOnce()
+    {
+        if (_askedForNotifications || !_session.Settings.Welcomed)
+            return;
+        _askedForNotifications = true;
+        if (OperatingSystem.IsAndroidVersionAtLeast(33) && CheckSelfPermission(Manifest.Permission.PostNotifications) != Permission.Granted)
+            RequestPermissions([Manifest.Permission.PostNotifications], 2);
     }
 
     private void OnChanged()
@@ -573,18 +587,16 @@ public sealed class MainActivity : Activity
         if (row.IsDone(BatchMode.Convert))
         {
             body.AddView(Sheet.Figures(this, ("Now", now, p.Text), ("After", ProgressReporter.Format(row.OutputBytes), p.Good),
-                ("Saved", Smaller(row.InputBytes, row.OutputBytes), p.Good)), Look.Fill(0, Look.Dp(16)));
+                ("Saved", SavedPercent(row.InputBytes, row.OutputBytes), p.Good)), Look.Fill(0, Look.Dp(16)));
         }
         else if (row.Estimate is { } estimate)
         {
             string about = estimate.MarginBytes > 0 ? "~" : "";
             body.AddView(Sheet.Figures(this, ("Now", now, p.Text), ("After", about + ProgressReporter.Format(estimate.OutputBytes), p.Text),
-                ("Saved", Smaller(estimate.InputBytes, estimate.OutputBytes), estimate.SavedBytes >= 0 ? p.Good : p.Warn)), Look.Fill(0, Look.Dp(16)));
+                ("Saved", SavedPercent(estimate.InputBytes, estimate.OutputBytes), estimate.SavedBytes >= 0 ? p.Good : p.Warn)), Look.Fill(0, Look.Dp(16)));
             var lines = new List<string>();
             if (estimate.MarginBytes > 0)
                 lines.Add($"Estimated from a sample, give or take {ProgressReporter.Format(estimate.MarginBytes)}. Nothing has been written.");
-            if (estimate.RomFsBytes > 0 && estimate.RomFsStoredBytes < estimate.RomFsBytes)
-                lines.Add($"Its game data compresses to {estimate.RomFsFraction * 100:0}% of its size.");
             if (lines.Count > 0)
                 body.AddView(Look.Text(this, string.Join(" ", lines), 13, p.SubText), Look.Fill(0, Look.Dp(8)));
         }
@@ -629,13 +641,13 @@ public sealed class MainActivity : Activity
 
     private static string Capitalized(string text) => text.Length > 0 ? char.ToUpperInvariant(text[0]) + text[1..] : text;
 
-    /// <summary>"−71%" for smaller and "+4%" for larger.</summary>
-    private static string Smaller(long before, long after)
+    /// <summary>What's saved, under a heading that says so: "71%", or "−4%" for a game that would grow.</summary>
+    private static string SavedPercent(long before, long after)
     {
         if (before <= 0)
-            return "";
+            return "—";
         double saved = (before - after) * 100.0 / before;
-        return saved >= 0 ? $"−{saved:0}%" : $"+{-saved:0}%";
+        return saved >= 0 ? $"{saved:0}%" : $"−{-saved:0}%";
     }
 
     private void PressCompress()

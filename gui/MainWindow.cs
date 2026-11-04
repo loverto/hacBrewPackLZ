@@ -486,7 +486,9 @@ internal sealed class MainWindow : AppWindow
         if (area.W <= 0 || area.H <= 0)
             return;
         int lineHeight = S(22);
-        int secondHeight = second.Length == 0 ? 0 : Math.Min(TextHeight(second, Fonts.Small, area.W), S(36));
+        int room = area.H - (first.Length > 0 ? lineHeight + S(2) : 0);
+        int secondHeight = second.Length == 0 ? 0 : Math.Min(Math.Min(TextHeight(second, Fonts.Small, area.W), S(36)), Math.Max(room, 0));
+        bool oneLine = secondHeight < S(32);
         int used = (first.Length > 0 ? lineHeight : 0) + (first.Length > 0 && secondHeight > 0 ? S(2) : 0) + secondHeight;
         int y = area.Y + Math.Max((area.H - used) / 2, 0);
         if (first.Length > 0)
@@ -495,7 +497,7 @@ internal sealed class MainWindow : AppWindow
             y += lineHeight + S(2);
         }
         if (secondHeight > 0)
-            g.Text(second, new Rect(area.X, y, area.W, secondHeight), Fonts.Small, p.SubText, TextFlags.Wrapped);
+            g.Text(second, new Rect(area.X, y, area.W, secondHeight), Fonts.Small, p.SubText, oneLine ? TextFlags.Line : TextFlags.Wrapped);
     }
 
     private (string first, Rgb firstColor, Font firstFont, string second) StatusText()
@@ -540,7 +542,8 @@ internal sealed class MainWindow : AppWindow
         if (s.Summary is not null)
         {
             var color = s.SummaryLevel switch { UiLevel.Success => p.Good, UiLevel.Warning => p.Warn, _ => p.Bad };
-            string saved = _session.Settings.Get("--nspdir") is { Length: > 0 } nspFolder ? $"Saved in {nspFolder}" : "Saved beside the source files";
+            // Where they are, without saying "saved" again under what was saved.
+            string saved = _session.Settings.Get("--nspdir") is { Length: > 0 } nspFolder ? $"The new files are in {nspFolder}" : "The new files are beside the originals";
             return (s.Summary, color, Fonts.Strong, s.LastOutput is not null ? saved + "." : output);
         }
 
@@ -567,7 +570,7 @@ internal sealed class MainWindow : AppWindow
             ? (s.Rows.Count(r => r.Selected) is var ticked && ticked < s.Rows.Length
                 ? $"{ticked} of {s.Rows.Length} games ticked, {ProgressReporter.Format(s.Rows.Where(r => r.Selected).Sum(r => r.InputBytes))}"
                 : $"{s.Rows.Length} game{(s.Rows.Length == 1 ? "" : "s")}, {ProgressReporter.Format(s.Rows.Sum(r => r.InputBytes))}", p.Text, Fonts.Strong,
-                "Compress them here, or send them to the Switch as they are: " + OptionCatalog.SendAsTheyAre)
+                "Send them to the Switch as they are, or compress them here.")
             : ("", p.Text, Fonts.Body, output + ".");
     }
 
@@ -582,9 +585,9 @@ internal sealed class MainWindow : AppWindow
         if (send.Connected.Length == 0)
         {
             _progress.Fraction = 0;
-            string how = $"On the Switch, open hacBrewPackLZ: these games come up on Game files, as being on {send.Machine}.";
-            string cable = send.UsbProblem is { } problem ? $"  By cable: {problem}" : "  The Switch can be on the same network, or on a USB cable.";
-            return ($"{sharing}. Waiting for the Switch", p.Text, Fonts.Strong, how + cable);
+            // How to get there, and only what's wrong with the cable if anything is: the network or a cable both just work.
+            string how = send.UsbProblem is { } problem ? $"By cable: {problem}" : $"Open hacBrewPackLZ on the Switch: these games are under Game files, as on {send.Machine}.";
+            return ($"{sharing}. Waiting for the Switch", p.Text, Fonts.Strong, how);
         }
 
         string connected = $"The Switch is connected {string.Join(" and ", send.Connected)}";

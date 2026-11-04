@@ -245,7 +245,7 @@ internal sealed class WelcomePage : Page
     public WelcomePage(MainWindow window, Session session) : base(window)
     {
         _session = session;
-        _rows = new OptionRows(window, new SettingsStore(session));
+        _rows = new OptionRows(window, new SettingsStore(session), brief: true);
         _rows.Show(OptionCatalog.Welcome.Options);
         _start = Add(new Button("Start", ButtonStyle.Primary, window.ClosePage));
     }
@@ -271,9 +271,11 @@ internal sealed class WelcomePage : Page
         Window.Invalidate();
     }
 
+    /// <summary>What it is, the one thing most people don't know, standing out, and what to watch out for, down to the line under them.</summary>
     private int IntroHeight() =>
-        S(20) + Window.TextHeight(OptionCatalog.WelcomeIntro, Fonts.Body, _width) + S(10)
-        + Window.TextHeight(OptionCatalog.WelcomeWarning, Fonts.Body, _width) + S(18);
+        S(20) + Window.TextHeight(OptionCatalog.WelcomeIntro, Fonts.Body, _width) + S(12)
+        + Window.TextHeight(OptionCatalog.WelcomeTip, Fonts.Strong, _width) + S(12)
+        + Window.TextHeight(OptionCatalog.WelcomeWarning, Fonts.Small, _width) + S(18);
 
     public override void Layout(Rect card, Rect bar)
     {
@@ -293,12 +295,18 @@ internal sealed class WelcomePage : Page
         g.FillRound(card, S(10), p.Surface);
         g.Clip(_view);
         int y = card.Y + S(20) - _scroll.Offset;
+        const TextFlags Wrapping = TextFlags.WordBreak | TextFlags.EditControl | TextFlags.NoPrefix;
         int introHeight = Window.TextHeight(OptionCatalog.WelcomeIntro, Fonts.Body, _width);
-        g.Text(OptionCatalog.WelcomeIntro, new Rect(_left, y, _width, introHeight), Fonts.Body, p.Text, TextFlags.WordBreak | TextFlags.EditControl | TextFlags.NoPrefix);
-        y += introHeight + S(10);
-        int warningHeight = Window.TextHeight(OptionCatalog.WelcomeWarning, Fonts.Body, _width);
-        g.Text(OptionCatalog.WelcomeWarning, new Rect(_left, y, _width, warningHeight), Fonts.Body, p.Warn, TextFlags.WordBreak | TextFlags.EditControl | TextFlags.NoPrefix);
-        y += warningHeight + S(10);
+        g.Text(OptionCatalog.WelcomeIntro, new Rect(_left, y, _width, introHeight), Fonts.Body, p.SubText, Wrapping);
+        y += introHeight + S(12);
+        // The one thing to take away, in the accent, with a bar beside it.
+        int tipHeight = Window.TextHeight(OptionCatalog.WelcomeTip, Fonts.Strong, _width);
+        g.FillRound(new Rect(_left - S(12), y, S(3), tipHeight), S(2), p.Accent);
+        g.Text(OptionCatalog.WelcomeTip, new Rect(_left, y, _width, tipHeight), Fonts.Strong, p.Text, Wrapping);
+        y += tipHeight + S(12);
+        int warningHeight = Window.TextHeight(OptionCatalog.WelcomeWarning, Fonts.Small, _width);
+        g.Text(OptionCatalog.WelcomeWarning, new Rect(_left, y, _width, warningHeight), Fonts.Small, p.Warn, Wrapping);
+        y += warningHeight + S(8);
         g.Fill(new Rect(_left, y, _width, 1), p.Border);
         _rows.Paint(g);
         g.ResetClip();

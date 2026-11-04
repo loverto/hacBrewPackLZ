@@ -67,6 +67,8 @@ internal sealed class Tui
     private bool _spinning;
     private long _spinnerFrame;
     private bool _quit;
+    /// <summary>The job screen's technical lines, such as each NCA written, which are only shown when asked for, as behind the GUI's Details.</summary>
+    private bool _showDetails;
 
     private Tui()
     {
@@ -636,7 +638,7 @@ internal sealed class Tui
             return (s.Rows.Count(r => r.Selected) is var ticked && ticked < s.Rows.Length
                 ? $"{ticked} of {s.Rows.Length} games ticked, {ProgressReporter.Format(s.Rows.Where(r => r.Selected).Sum(r => r.InputBytes))}"
                 : $"{s.Rows.Length} game{(s.Rows.Length == 1 ? "" : "s")}, {ProgressReporter.Format(s.Rows.Sum(r => r.InputBytes))}", Sgr.Strong,
-                "C compresses them here, or S sends them to the Switch as they are: " + OptionCatalog.SendAsTheyAre);
+                "S sends them to the Switch as they are, C compresses them here.");
         return ("", "", "");
     }
 
@@ -699,7 +701,7 @@ internal sealed class Tui
         rows.Add("");
         int footer = height - 4;
         var wrapped = new List<string>();
-        foreach (var entry in s.Log)
+        foreach (var entry in s.Log.Where(e => _showDetails || e.Level != UiLevel.Detail))
             AddWrapped(wrapped, entry.Text, width, Sgr.For(entry.Level));
         int room = Math.Max(footer - rows.Count, 0);
         rows.AddRange(wrapped.Skip(Math.Max(wrapped.Count - room, 0)));
@@ -709,13 +711,15 @@ internal sealed class Tui
         rows.Add(RuleRow(width));
         rows.Add(_prompt == Prompt.ConfirmStop
             ? Hints(width, ("Y", "Stop"), ("N", "Keep going"))
-            : s.IsBusy ? Hints(width, ("Esc", "Stop"))
-            : s.LastOutput is not null && SendNext(s) ? HintRows(width, 1, true, ("S", "Send to Switch"), ("Enter", "Back"), ("F", "Show in folder"), ("Q", "Quit"))[0]
-            : s.LastOutput is not null ? Hints(width, ("Enter", "Back"), ("F", "Show in folder"), ("Q", "Quit"))
-            : Hints(width, ("Enter", "Back"), ("Q", "Quit")));
+            : s.IsBusy ? Hints(width, ("Esc", "Stop"), DetailsHint())
+            : s.LastOutput is not null && SendNext(s) ? HintRows(width, 1, true, ("S", "Send to Switch"), ("Enter", "Back"), ("F", "Show in folder"), DetailsHint(), ("Q", "Quit"))[0]
+            : s.LastOutput is not null ? Hints(width, ("Enter", "Back"), ("F", "Show in folder"), DetailsHint(), ("Q", "Quit"))
+            : Hints(width, ("Enter", "Back"), DetailsHint(), ("Q", "Quit")));
         rows.Add("");
         return rows;
     }
+
+    private (string key, string label) DetailsHint() => ("D", _showDetails ? "Fewer details" : "Details");
 
     private static void AddWrapped(List<string> rows, string text, int width, string style)
     {
@@ -754,7 +758,9 @@ internal sealed class Tui
             rows.Add("");
             rows.Add(new Line(width).To(Margin).Add(OptionCatalog.Welcome.Title, Sgr.Title).ToString());
             rows.Add("");
-            Paragraph(OptionCatalog.WelcomeIntro, "");
+            Paragraph(OptionCatalog.WelcomeIntro, Sgr.Dim);
+            rows.Add("");
+            Paragraph(OptionCatalog.WelcomeTip, Sgr.Strong);
             rows.Add("");
             Paragraph(OptionCatalog.WelcomeWarning, Sgr.Warn);
             rows.Add("");
@@ -1294,6 +1300,12 @@ internal sealed class Tui
     private void HandleJobKey(ConsoleKeyInfo key)
     {
         var snapshot = _session.Snapshot();
+        if (key.Key == ConsoleKey.D)
+        {
+            _showDetails = !_showDetails;
+            _dirty = true;
+            return;
+        }
         if (snapshot.IsBusy)
         {
             if (key.Key == ConsoleKey.Escape)

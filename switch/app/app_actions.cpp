@@ -599,10 +599,11 @@ void App::askToCompress() {
     if (saved > 0 && replacing)
         say(unknown > 0 ? format("This frees about %s, and whatever the ones not analyzed yet gain.", formatSize(saved).c_str()) : format("This frees about %s.", formatSize(saved).c_str()));
     if (replacing) {
-        say(std::string(_settings.compress ? "Each game is replaced by a compressed copy of itself." : "Each game is replaced by a repacked copy of itself, with any update made part of it.") + (_settings.checkResult ? " The copy is written and checked first, and only then does the original go." : " The copy is written first, and only then does the original go.") + " Save data isn't touched.");
-        say("Games stored this way need sigpatches to start, and official updates won't install over them.");
+        // What happens to each, and what to know about what it becomes: two short paragraphs rather than a page.
+        say(format("Each is replaced by a %s copy, only once the copy is %s. Save data isn't touched.", _settings.compress ? "compressed" : "repacked", _settings.checkResult ? "written and checked" : "written"));
+        say("They'll need sigpatches to start, and official updates won't install over them.");
         if (!_settings.warned)
-            say("First time on this console? Try a small game first and make sure it starts, before doing more.");
+            say("First time on this console? Try one small game first.");
     } else if (_tab == TabInstalled) {
         say("The installed games stay as they are, and no space is freed. An NSP of each is saved in " + folder + ".");
     } else if (installing) {

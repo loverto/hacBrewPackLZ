@@ -389,9 +389,9 @@ public:
         if (R_SUCCEEDED(pmdmntGetApplicationProcessId(&process)))
             pminfoGetProgramId(&running, process);
         if (applicationId == self)
-            game.blocked = "This app was opened through it. Open this app through a different game to compress it";
+            game.blocked = "This app runs through it: start the app from another game";
         else if (applicationId == running)
-            game.blocked = "It's open at the moment. Close it to compress it";
+            game.blocked = "It's open right now: close it to compress it";
         return game;
     }
 

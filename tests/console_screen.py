@@ -343,7 +343,7 @@ def main():
         report('T ticks everything', console.wait_for('[x]', 3), ' / '.join(console.rows()))
 
         console.type('c')
-        report('compressing shows its screen, then finishes', console.wait_for('succeeded', 180), ' / '.join(console.rows()))
+        report('compressing shows its screen, then finishes', console.wait_for(' saved', 180), ' / '.join(console.rows()))
         console.shot('job_finished')
         check_layout(console, 'finished job', ['hacBrewPackLZ'])
         for width, height in [(560, 340), (1100, 700)]:

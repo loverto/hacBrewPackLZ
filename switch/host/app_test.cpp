@@ -285,7 +285,7 @@ public:
             {"Dark Chronicles IV", "1.0.5", 31.2, 0, 0.02, false, ""},
             {"A Short Stroll", "1.3.0", 0.3, 0, 0.14, true, ""},
             {"Tiny Tunes Adventure", "1.1.0", 2.2, 0, 0.51, true, ""},
-            {"Fire Saga: Three Banners", "1.8.0", 14.9, 4, 0.22, true, "It's running at the moment. Open this app through a different game to compress this one"},
+            {"Fire Saga: Three Banners", "1.8.0", 14.9, 4, 0.22, true, "This app runs through it: start the app from another game"},
             {"Animal Gardens", "2.0.0", 11.1, 1, 0.0, true, ""},
             {"Rogue Cells", "3.3.0", 1.1, 3, 0.09, false, ""},
             {"Neon Drift Racing", "2.4.1", 4.6, 0, -0.04, true, ""},

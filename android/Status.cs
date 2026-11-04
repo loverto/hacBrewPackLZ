@@ -80,7 +80,7 @@ internal static class Status
         if (s.Summary is not null)
         {
             var tone = s.SummaryLevel switch { UiLevel.Success => Tone.Good, UiLevel.Warning => Tone.Warn, _ => Tone.Bad };
-            return (s.Summary, tone, s.LastOutput is { } last ? $"Saved in {Storage.Friendly(Path.GetDirectoryName(last) ?? last)}" : output);
+            return (s.Summary, tone, s.LastOutput is { } last ? $"The new files are in {Storage.Friendly(Path.GetDirectoryName(last) ?? last)}" : output);
         }
 
         // Everything ticked is already compressed, so what's left is putting it on the Switch, which the big button then offers.

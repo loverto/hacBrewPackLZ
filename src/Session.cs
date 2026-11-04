@@ -73,12 +73,8 @@ internal sealed record TitleRow(string Key, string Name, string Detail, long Inp
 
     public bool NeedsEstimate => Estimate is null && !IsDone(BatchMode.Convert);
 
-    /// <summary>What kind of title this is and, once it's known, how far its game data compresses.</summary>
-    public string DetailWithEstimate => BelowMinimum is { } reason
-        ? $"{Detail}, {reason}"
-        : Estimate is { RomFsBytes: > 0 } e && e.RomFsStoredBytes < e.RomFsBytes
-        ? $"{Detail}, game data compresses to {e.RomFsFraction * 100:0}%"
-        : Detail;
+    /// <summary>What kind of title this is, and why it was left out if it was. What it saves has a column of its own.</summary>
+    public string DetailWithEstimate => BelowMinimum is { } reason ? $"{Detail}, {reason}" : Detail;
 }
 
 internal sealed record LogLine(UiLevel Level, string Text);
@@ -717,6 +713,33 @@ internal sealed class Session : IUiSink, IDisposable
         StartReading();
     }
 
+    /// <summary>What came of it, gains first: "2 games compressed in 4 min, 3.20 GB saved".</summary>
+    private string Summary(IReadOnlyList<TitleRow> rows, TimeSpan elapsed, int failures)
+    {
+        var keys = rows.Select(r => r.Key).ToHashSet();
+        int done;
+        long saved;
+        string verb;
+        lock (_gate)
+        {
+            var finished = _rows.Where(r => keys.Contains(r.Key) && r.State == RowState.Done).ToList();
+            done = finished.Count;
+            bool extracting = _activity == SessionActivity.Extracting;
+            saved = extracting ? 0 : finished.Where(r => r.DoneAs == BatchMode.Convert).Sum(r => r.InputBytes - r.OutputBytes);
+            verb = extracting ? "extracted" : Settings.Get("--nocompress") == "1" ? "repacked" : "compressed";
+        }
+        var parts = new List<string>();
+        if (done > 0)
+            parts.Add($"{done} {(done == 1 ? "game" : "games")} {verb} in {ProgressReporter.FormatElapsed(elapsed)}");
+        if (saved > 0)
+            parts.Add($"{ProgressReporter.Format(saved)} saved");
+        if (failures > 0)
+            parts.Add($"{failures} couldn't be done");
+        if (_leftOut > 0)
+            parts.Add($"{_leftOut} left out as not worth it");
+        return parts.Count == 0 ? "Nothing was done." : string.Join(", ", parts) + ".";
+    }
+
     private string StoppedMessage()
     {
         lock (_gate)
@@ -778,7 +801,7 @@ internal sealed class Session : IUiSink, IDisposable
 
         if (summarize)
         {
-            Finish(Batch.Summary(clock.Elapsed, rows.Count, failures, _leftOut), failures == 0 ? UiLevel.Success : UiLevel.Error);
+            Finish(Summary(rows, clock.Elapsed, failures), failures == 0 ? UiLevel.Success : UiLevel.Error);
         }
     }
 

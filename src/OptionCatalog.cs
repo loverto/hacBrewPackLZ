@@ -58,6 +58,9 @@ internal sealed record OptionSpec(string Flag, string Label, OptionKind Kind, Op
 
     /// <summary>What an action's button says.</summary>
     public string Verb { get; init; } = "";
+
+    /// <summary>What it does in a few words, on one line, where each option has to take the same room, as on the welcome.</summary>
+    public string? Brief { get; init; }
 }
 
 internal sealed record OptionGroup(string Title, OptionSpec[] Options);
@@ -100,6 +103,7 @@ internal static class OptionCatalog
         new("--minsaving", "Minimum saving", OptionKind.Choice, OptionUse.Convert,
             "Titles that would save less than this are left out, so the time goes where it gains the most. You can still tick them yourself.")
         {
+            Brief = "Leaves out games that save less",
             Choices = ["Off", "5%", "10%", "15%", "20%", "25%", "30%", "40%", "50%"], Default = "5%", DefaultApplies = true,
             CommandHelp = "Skip titles that would save less than this percentage. Each one is analyzed first. Default off",
         },
@@ -126,6 +130,7 @@ internal static class OptionCatalog
         new("--nspdir", "NSP folder", OptionKind.Folder, Rebuilds,
             "Where finished NSPs go.")
         {
+            Brief = "Where compressed games are saved",
             Placeholder = "Beside the source file",
             CommandHelp = "Set output nsp directory. Default when converting is beside the input, and when building .\\hacbrewpack_nsp\\",
         },
@@ -142,7 +147,10 @@ internal static class OptionCatalog
             CommandHelp = "Set directory for what's read of a solid NSZ that has to be gone back to, default is the output nsp directory",
         },
         new("--verify", "Check each finished NSP", OptionKind.Toggle, Rebuilds,
-            "Reads the NSP back and checks every hash, block and table. Takes a while longer."),
+            "Reads the NSP back and checks every hash, block and table. Takes a while longer.")
+        {
+            Brief = "Reads each one back to check it",
+        },
         new("--keepncadir", "Also write the NCAs", OptionKind.Toggle, Rebuilds,
             "Copies the finished NCAs to the NCA folder as well.")
         {
@@ -286,6 +294,7 @@ internal static class OptionCatalog
             "Each time it opens, it looks for a newer version and installs it. Whatever it gets has to carry the right signature.")
         {
             Inverted = true, CommandHelp = "On the home screen and in the GUI, don't look for a newer version when opening",
+            Brief = "Updates this app when it opens",
         },
     ]);
 
@@ -323,16 +332,15 @@ internal static class OptionCatalog
     public static readonly OptionGroup Welcome = new("Welcome to hacBrewPackLZ",
         [Find("--nspdir"), Find("--verify"), Find("--minsaving"), Find("--noautoupdate")]);
 
+    /// <summary>What it is, in a sentence. The welcome says this, then what most people don't know, then what to watch out for.</summary>
     public const string WelcomeIntro =
-        "It stores games compressed, in the form the firmware itself reads, so they take up less room and play just the same. " +
-        "Add games, tick the ones you want and compress them. Your own files are never changed. " +
-        "To put games on a Switch, there's no need to compress them first: send them as they are, and the Switch app compresses them as it installs them.";
+        "Stores games compressed, in the form the firmware itself reads: they take less room and play the same. Your own files are never changed.";
 
-    /// <summary>What can be done with games on the list, said where the next step is, as Send to Switch is easy to miss.</summary>
-    public const string SendAsTheyAre = "the Switch app compresses them as it installs them.";
+    /// <summary>What most people don't know, and the one thing the welcome makes stand out.</summary>
+    public const string WelcomeTip = "Sending games to a Switch? No need to compress them first: the Switch app does it as it installs them.";
 
     public const string WelcomeWarning =
-        "Games stored this way need firmware 12.0.0 or newer and sigpatches to start, and official updates won't install over them.";
+        "Compressed games need firmware 12.0.0 or newer and sigpatches, and official updates won't install over them.";
 
     public const string WelcomeLater = "All of this can be changed later, under Options.";
 }
