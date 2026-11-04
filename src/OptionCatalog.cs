@@ -404,7 +404,7 @@ internal static class HelpText
         Command("hacbrewpacklz extract [options] <file or folder>...", "Extract NSP, NSZ, XCI or XCZ files to folders.");
         Command("hacbrewpacklz verify -k <keyset> <file.nsp> [--romfsdir <dir>] [--exefsdir <dir>]", "Check a finished NSP, and compare it with folders if given.");
         Command("hacbrewpacklz send <file or folder>...", "Share NSP, NSZ, XCI or XCZ files, or folders of games, with hacBrewPackLZ on a Switch, over the network or a USB cable, so it can install them. Takes no options. Runs until Ctrl+C.");
-        Command("hacbrewpacklz menu", "Open the home screen.");
+        Command("hacbrewpacklz menu", "Open the home screen. Running it with nothing after it does too.");
         Command("hacbrewpacklz update", "Install the latest version, if it's newer than this one.");
 
         Heading("About");
@@ -486,6 +486,9 @@ internal sealed class Settings
 
     /// <summary>The value as entered, with a toggle's being "1" when its flag is on. Empty means the default.</summary>
     public string Get(string flag) => _values.GetValueOrDefault(flag, "");
+
+    /// <summary>What's set, as it's saved.</summary>
+    public IEnumerable<string> Lines() => _values.Select(v => $"{v.Key}={v.Value}");
 
     /// <summary>The welcome has been and gone. Kept beside the options, though it isn't one and never goes to a job.</summary>
     public bool Welcomed

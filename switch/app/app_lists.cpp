@@ -226,6 +226,8 @@ void App::scanInstalled() {
         size_t i = (size_t)index;
         try {
             described[i] = _console->describe(list[i]);
+            if (described[i].blocked.empty() && updatedOverRebuilt(described[i]))
+                described[i].blocked = UpdatedOverRebuilt;
             readable[i] = 1;
         } catch (const ToolError& e) {
             logLine(format("%016llx can't be read: %s", (unsigned long long)list[i], e.what()));

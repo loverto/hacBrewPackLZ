@@ -26,6 +26,10 @@ internal sealed class Keyset
 
     public byte[]? TryTitleKey(string rightsId) => _titleKeys.GetValueOrDefault(rightsId);
 
+    /// <summary>Every key's value in hex, so that whatever's shared can be made sure not to hold any of them.</summary>
+    public IEnumerable<string> Secrets() =>
+        _keys.Values.Concat(_titleKeys.Values).Where(k => k.Length >= 8).Select(Convert.ToHexString);
+
     private static readonly string[] DefaultNames = ["keys.dat", "keys.txt", "keys.ini", "prod.keys"];
 
     /// <summary>Whether a dropped file is meant as a keyset rather than as something to convert.</summary>

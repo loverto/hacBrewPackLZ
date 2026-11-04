@@ -4,6 +4,8 @@
 
 #include <cmath>
 
+#include "../third_party/qrcodegen/qrcodegen.h"
+
 namespace hbp {
 
 using namespace app;
@@ -1081,17 +1083,37 @@ void App::drawDialog(Canvas& c) {
     c.fill(Rect{0, 0, ScreenW, ScreenH}, t.scrim);
 
     Dialog& dialog = *_dialog;
-    constexpr int Width = 680, Pad = 36;
+    // A web address goes beside the words as a QR code, white whatever the theme, as that's what phones read best.
+    constexpr int QrBox = 210, QrGap = 28;
+    if (!dialog.qr.empty() && dialog.qrSize == 0) {
+        std::vector<u8> temp(qrcodegen_BUFFER_LEN_MAX), code(qrcodegen_BUFFER_LEN_MAX);
+        if (qrcodegen_encodeText(dialog.qr.c_str(), temp.data(), code.data(), qrcodegen_Ecc_MEDIUM, qrcodegen_VERSION_MIN, qrcodegen_VERSION_MAX, qrcodegen_Mask_AUTO, true)) {
+            dialog.qrSize = qrcodegen_getSize(code.data());
+            dialog.qrModules.resize((size_t)(dialog.qrSize * dialog.qrSize));
+            for (int y = 0; y < dialog.qrSize; y++) {
+                for (int x = 0; x < dialog.qrSize; x++)
+                    dialog.qrModules[(size_t)(y * dialog.qrSize + x)] = qrcodegen_getModule(code.data(), x, y) ? 1 : 0;
+            }
+        } else {
+            dialog.qrSize = -1;
+        }
+    }
+    bool qr = dialog.qrSize > 0;
+    const int Width = qr ? 680 + QrBox + QrGap : 680;
+    constexpr int Pad = 36;
     constexpr float TextSize = 17, LineH = 25, ParagraphGap = 11;
     constexpr int ButtonH = 50;
     int inner = Width - Pad * 2;
+    int textWidth = qr ? inner - QrBox - QrGap : inner;
 
     std::vector<std::vector<std::string>> paragraphs;
     int height = Pad + 34 + 12;
+    int textHeight = 0;
     for (auto& paragraph : dialog.paragraphs) {
-        paragraphs.push_back(wrapText(_font, paragraph, TextSize, (float)inner));
-        height += (int)(paragraphs.back().size() * LineH + ParagraphGap);
+        paragraphs.push_back(wrapText(_font, paragraph, TextSize, (float)textWidth));
+        textHeight += (int)(paragraphs.back().size() * LineH + ParagraphGap);
     }
+    height += qr ? std::max(textHeight, QrBox + 30) : textHeight;
     height += 16 + ButtonH + Pad - 8;
 
     Rect card{(ScreenW - Width) / 2, std::max((ScreenH - height) / 2, 8), Width, height};
@@ -1106,6 +1128,21 @@ void App::drawDialog(Canvas& c) {
             y += LineH;
         }
         y += ParagraphGap;
+    }
+    if (qr) {
+        Rect box{card.right() - Pad - QrBox, card.y + Pad + 34 + 12, QrBox, QrBox};
+        c.fillRound(box, 10, Color{255, 255, 255, 255});
+        // Four modules of white all round, as phones need.
+        int module = QrBox / (dialog.qrSize + 8);
+        int start = (QrBox - module * dialog.qrSize) / 2;
+        for (int my = 0; my < dialog.qrSize; my++) {
+            for (int mx = 0; mx < dialog.qrSize; mx++) {
+                if (dialog.qrModules[(size_t)(my * dialog.qrSize + mx)])
+                    c.fill(Rect{box.x + start + mx * module, box.y + start + my * module, module, module}, Color{0, 0, 0, 255});
+            }
+        }
+        if (!dialog.qrCaption.empty())
+            c.textCenter(_font, box.x + QrBox / 2.0f, (float)box.bottom() + 24, dialog.qrCaption, 15, t.dim, false);
     }
 
     int count = (int)dialog.choices.size();

@@ -330,7 +330,9 @@ def walk_welcome(tool, keys):
 
 
 def walk_empty(tool, keys):
-    process, window = open_gui(tool, keys, [])
+    # A report goes in a folder of the test's own, rather than on the desktop of whoever runs this.
+    reports = tempfile.mkdtemp(prefix='hbplz_reports_')
+    process, window = open_gui(tool, keys, [], HACBREWPACKLZ_REPORT_FOLDER=reports)
     report('the main window opens', bool(window))
     if not window:
         return
@@ -387,10 +389,36 @@ def walk_empty(tool, keys):
             time.sleep(0.05)
         report('cancelling it goes back to the list', not user32.IsWindow(dialog) and wait_for_name(layout, 'add_files'))
 
+    # Help is second on the menu of an empty list, after checking an NSP.
     click(window, *layout.more())
     popup = find(POPUP_CLASS, '', 3)
     if popup:
         click(popup, 60, 4 + 32 + 16)
+    report('help opens', wait_for_name(layout, 'report'))
+    if layout.text('report') is not None:
+        shot(window, 'help')
+        click(window, *layout.middle('topic_1'))
+        time.sleep(0.3)
+        shot(window, 'help_topic')
+        click(window, *layout.middle('report'))
+        saved = os.path.join(reports, 'hacBrewPackLZ report.txt')
+        deadline = time.time() + 5
+        while not os.path.exists(saved) and time.time() < deadline:
+            time.sleep(0.1)
+        report('report a problem saves a report', os.path.exists(saved), str(os.listdir(reports)))
+        deadline = time.time() + 3
+        while layout.text('report') != 'Open GitLab' and time.time() < deadline:
+            time.sleep(0.1)
+        report('and then offers where to post it', layout.text('report') == 'Open GitLab', str(layout.text('report')))
+        shot(window, 'help_reported')
+        click(window, *layout.middle('back'))
+        report('back goes back to the list from help', wait_for_name(layout, 'add_files'))
+    shutil.rmtree(reports, ignore_errors=True)
+
+    click(window, *layout.more())
+    popup = find(POPUP_CLASS, '', 3)
+    if popup:
+        click(popup, 60, 4 + 64 + 16)
     report('about opens', wait_for_name(layout, 'done'))
     if layout.text('done') is not None:
         shot(window, 'about')

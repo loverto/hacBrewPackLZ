@@ -660,6 +660,7 @@ internal sealed class MainWindow : AppWindow
         items.Add(("Check an NSP…", Glyph.Check, OpenVerify));
         if (_state.Rows.Length + _state.Issues.Length > 0)
             items.Add(("Clear the list", Glyph.Close, () => _session.RemoveAll()));
+        items.Add(("Help", Glyph.Info, () => OpenPage(new HelpPage(this, _session.ReportText))));
         items.Add(("About", Glyph.Info, ShowAbout));
         var anchor = _more.Bounds with { X = _more.Bounds.Right - S(210), W = S(210) };
         _ = new PopupList(this, anchor, items.ToArray());

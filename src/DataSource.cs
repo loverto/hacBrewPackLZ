@@ -11,10 +11,10 @@ internal static class Failures
         e is OperationCanceledException || e is AggregateException all && all.Flatten().InnerExceptions.All(i => i is OperationCanceledException);
 
     /// <summary>The usual failures say what they are. Anything else is a fault in this program, and says so.</summary>
-    public static string Describe(Exception e) =>
+    public static string Describe(Exception e) => Help.WithNextStep(
         e is ToolException or IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException or AggregateException
             ? e.Message
-            : $"Something unexpected went wrong ({e.GetType().Name}): {e.Message}";
+            : $"Something unexpected went wrong ({e.GetType().Name}): {e.Message}");
 }
 
 /// <summary>

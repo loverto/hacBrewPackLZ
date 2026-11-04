@@ -10,7 +10,13 @@ Makes your games smaller, right on the console. It lists what's installed and th
 - **Sigpatches.** The app checks this before touching anything.
 - **Your console's keys** at `sdmc:/switch/prod.keys`, which is where Lockpick_RCM puts them
 
-Copy `hacBrewPackLZ.nro` to `sdmc:/switch/` and open it from the homebrew menu. For the most memory, open the homebrew menu by holding R while starting a game.
+## Installing it
+
+1. Download [hacBrewPackLZ.nro](https://gitlab.com/ismaellozanoperezserrano/hacbrewpacklz/-/releases/permalink/latest/downloads/hacBrewPackLZ.nro).
+2. Copy it into the `switch` folder on your SD card, so it's at `switch/hacBrewPackLZ.nro`.
+3. On the Switch, hold R while you start any game. The homebrew menu opens instead: choose hacBrewPackLZ there.
+
+It keeps itself up to date from then on.
 
 ## The first time
 
@@ -38,12 +44,13 @@ Run **Send to Switch** in the PC version or the Android app. Its games come up o
 
 - **Installed games are replaced** with the compressed copy, but only once it's been written and checked. Turn that off in the settings to save an NSP instead.
 - **Don't install official updates over a compressed game.** An update only works with the original game. Reinstall the original first.
+- **The game you hold R on to open the app can't be compressed** while the app runs through it. To do that one, open the app from another game.
 - **Games with thousands of small files are slow** to extract or delete, because the SD card itself takes time for each file.
 - **Games that are done are hidden** from the lists by default: installed games once they're compressed, and game files once they're installed. The + menu shows them again.
 
 ## If something goes wrong
 
-The original game stays until the new copy has been checked, even if the power goes. Try again, and send `sdmc:/switch/hacBrewPackLZ/log.txt`. **Keep a log**, under + → Settings → More settings, is on to begin with. If the app won't open at all, send `opening.txt` from the same folder.
+The original game stays until the new copy has been checked, even if the power goes. **+ → Help** has what to do about the usual problems, and **Report a problem** there saves a report of what happened, with none of your keys in it, as `sdmc:/switch/hacBrewPackLZ/report.txt`. Post it, with what you were doing, as a [new issue on GitLab](https://gitlab.com/ismaellozanoperezserrano/hacbrewpacklz/-/issues/new). If the app won't open at all, send `opening.txt` from the same folder. [Help](../docs/help.md) has more.
 
 ## More
 

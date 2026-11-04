@@ -19,7 +19,9 @@ internal static class Program
         bool ownsWindow = OwnsConsoleWindow();
         if (canAsk && colors)
         {
-            if (args is ["menu"])
+            // Run by itself, as a double click in a Mac's Finder does, it opens the home screen, unless it's in a folder
+            // of things to build, which hacBrewPack builds with nothing more said.
+            if (args is ["menu"] || (args.Length == 0 && !new[] { "exefs", "romfs", "control" }.Any(Directory.Exists)))
                 return Tui.Run([]);
             if (ownsWindow && args.All(a => !a.StartsWith('-') && (File.Exists(a) || Directory.Exists(a))))
                 return Tui.Run(args);
@@ -35,7 +37,7 @@ internal static class Program
         }
         catch (Exception e) when (e is ToolException or IOException or UnauthorizedAccessException or CryptographicException)
         {
-            Ui.Error($"Error: {e.Message}");
+            Ui.Error($"Error: {Help.WithNextStep(e.Message)}");
         }
 
         if (ownsWindow && canAsk)

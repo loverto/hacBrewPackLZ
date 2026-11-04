@@ -702,6 +702,8 @@ public sealed class MainActivity : Activity
         menu.Menu.Add(0, 2, 0, "Check an NSP…");
         if (_state.Rows.Length + _state.Issues.Length > 0)
             menu.Menu.Add(0, 4, 0, "Clear the list");
+        menu.Menu.Add(0, 5, 0, "Help");
+        menu.Menu.Add(0, 6, 0, "Report a problem");
         menu.Menu.Add(0, 3, 0, "About");
         menu.MenuItemClick += (_, e) =>
         {
@@ -711,9 +713,64 @@ public sealed class MainActivity : Activity
                 case 2: Pick(Storage.PickFiles(false), VerifyCode); break;
                 case 3: ShowAbout(); break;
                 case 4: _session.RemoveAll(); break;
+                case 5: ShowHelp(); break;
+                case 6: ReportProblem(); break;
             }
         };
         menu.Show();
+    }
+
+    /// <summary>The topics, each a tap away, with where to read the rest of it.</summary>
+    private void ShowHelp() => new AlertDialog.Builder(this)
+        .SetTitle("Help")!
+        .SetItems(Help.Topics.Select(t => t.Title).Append("Report a problem").ToArray(), (_, e) =>
+        {
+            if (e.Which >= Help.Topics.Length)
+            {
+                ReportProblem();
+                return;
+            }
+            var topic = Help.Topics[e.Which];
+            new AlertDialog.Builder(this)
+                .SetTitle(topic.Title)!
+                .SetMessage(topic.Text)!
+                .SetNeutralButton("Read more", (_, _) => OpenWebPage(topic.Url))!
+                .SetPositiveButton("Close", (_, _) => { })!
+                .Show();
+        })!
+        .SetPositiveButton("Close", (_, _) => { })!
+        .Show();
+
+    /// <summary>Shared through whatever the phone has, such as mail or a chat, and where to post it is a tap away.</summary>
+    private void ReportProblem() => new AlertDialog.Builder(this)
+        .SetTitle("Report a problem")!
+        .SetMessage("This shares a report of what happened, with no keys in it. Post it, and what you were doing, as a new issue on GitLab, which needs an account there.")!
+        .SetPositiveButton("Share", (_, _) =>
+        {
+            // What can be passed along is limited, so a long log keeps its end, where what went wrong is.
+            const int Most = 200_000;
+            string text = _session.ReportText();
+            if (text.Length > Most)
+                text = text[..20_000] + "\n[...]\n" + text[^(Most - 20_000)..];
+            var send = new Intent(Intent.ActionSend);
+            send.SetType("text/plain");
+            send.PutExtra(Intent.ExtraSubject, $"{AppInfo.Name} {AppInfo.Version} report");
+            send.PutExtra(Intent.ExtraText, text);
+            StartActivity(Intent.CreateChooser(send, "Share the report"));
+        })!
+        .SetNeutralButton("Open GitLab", (_, _) => OpenWebPage(Help.NewIssue))!
+        .Show();
+
+    private void OpenWebPage(string url)
+    {
+        try
+        {
+            StartActivity(new Intent(Intent.ActionView, Android.Net.Uri.Parse(url)));
+        }
+        catch (ActivityNotFoundException)
+        {
+            Toast.MakeText(this, url, ToastLength.Long)!.Show();
+        }
     }
 
     private void ShowAbout() => new AlertDialog.Builder(this)

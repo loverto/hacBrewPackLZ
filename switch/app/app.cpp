@@ -128,6 +128,10 @@ void App::shutdown() {
 void App::logLine(const std::string& text) {
     sys::Lock lock(_logMutex);
     std::string line = format("[%7.1f] %s\n", sys::now(), text.c_str());
+    constexpr size_t RecentLines = 3000;
+    _recentLog.push_back(line);
+    if (_recentLog.size() > RecentLines)
+        _recentLog.pop_front();
     if (!_logDecided) {
         _earlyLog.push_back(line);
         return;

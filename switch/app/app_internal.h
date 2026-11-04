@@ -131,6 +131,23 @@ inline bool wantsKeys(const std::string& failure) {
            failure.find("personalized ticket") != std::string::npos;
 }
 
+/// What's worth trying next, after a failure people can do something about. Just the failure, otherwise.
+std::string withNextStep(const std::string& failure);
+
+/// A few lines on what people most often need to know, each with where to read the rest.
+struct HelpTopic {
+    const char* title;
+    const char* text;
+    const char* anchor;
+};
+extern const HelpTopic HelpTopics[];
+extern const size_t HelpTopicCount;
+constexpr const char* HelpPage = "https://gitlab.com/ismaellozanoperezserrano/hacbrewpacklz/-/blob/main/docs/help.md";
+constexpr const char* NewIssuePage = "https://gitlab.com/ismaellozanoperezserrano/hacbrewpacklz/-/issues/new";
+
+/// Said of a game this tool rebuilt that has had an official update installed over it since.
+constexpr const char* UpdatedOverRebuilt = "An official update went in over this compressed copy, so it won't start. Remove the update, or compress the original game together with it";
+
 inline bool startsWithNoCase(const std::string& text, const std::string& start) { return text.size() >= start.size() && equalsNoCase(text.substr(0, start.size()), start); }
 
 inline bool isWithin(const std::string& path, const std::string& folder) {

@@ -17,9 +17,9 @@ include $(DEVKITPRO)/libnx/switch_rules
 #---------------------------------------------------------------------------------
 TARGET		:=	hacBrewPackLZ
 BUILD		:=	build
-SOURCES		:=	core app nx
+SOURCES		:=	core app nx third_party/qrcodegen
 DATA		:=
-INCLUDES	:=	third_party/libusbhsfs/include
+INCLUDES	:=	third_party/libusbhsfs/include third_party/qrcodegen
 APP_TITLE	:=	hacBrewPackLZ
 APP_AUTHOR	:=	MaellyPooh
 APP_VERSION	:=	1.5.0

@@ -315,6 +315,8 @@ std::string App::cacheKey(const Row& row) const {
     return AnswerGeneration + (_settings.compress ? format("%s|%s|%d|%d", row.key.c_str(), row.fingerprint.c_str(), _settings.level, _settings.blockSize) : format("%s|%s|0|0", row.key.c_str(), row.fingerprint.c_str()));
 }
 
+std::string App::rebuiltKey(const std::string& fingerprint) const { return AnswerGeneration + std::string("rebuilt|") + fingerprint; }
+
 void App::loadCache() {
     forEachLine(readSaved("analysis.txt"), [this](const std::string& line) {
         size_t tab = line.find('\t');

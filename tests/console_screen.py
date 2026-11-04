@@ -209,6 +209,7 @@ def main():
     with open(settings, 'w', encoding='utf-8') as f:
         f.write('--noautoupdate=1\n')
     os.environ['HACBREWPACKLZ_SETTINGS'] = settings
+    os.environ['HACBREWPACKLZ_REPORT_FOLDER'] = work
 
     # A slow disk can take seconds over the first start of a program that's fallen out of the cache.
     subprocess.run([TOOL, '-h'], capture_output=True, stdin=subprocess.DEVNULL)
@@ -305,7 +306,7 @@ def main():
         console.hold('down', 20)
         time.sleep(0.3)
         console.press('enter')
-        report('help opens from the menu, with how to use this screen first', console.wait_for('Using the home screen') and console.wait_for('Usage', 1),
+        report('help opens from the menu, with how to use this screen first, then the usual problems', console.wait_for('Using the home screen') and console.wait_for("A game won't start", 1),
                ' / '.join(console.rows()))
         for width, height in [(900, 500), (480, 320)]:
             console.resize(width, height)
@@ -373,6 +374,26 @@ def main():
             console.shot('checked')
             console.press('enter')
         report('back to the list after checking', console.wait_for('M More'), ' / '.join(console.rows()))
+
+        # A report goes in the test's own folder rather than on the desktop of whoever runs this, with nothing of the keys in it.
+        report_path = os.path.join(work, 'hacBrewPackLZ report.txt')
+        console.type('r')
+        report('R says a report was saved', console.wait_for('Report saved', 5), ' / '.join(console.rows()))
+        console.shot('report_saved')
+        saved = open(report_path, encoding='utf-8').read() if os.path.exists(report_path) else ''
+        secrets = []
+        key_file = os.path.join(keys, 'prod.keys') if os.path.isdir(keys) else keys
+        for line in open(key_file, encoding='utf-8', errors='replace'):
+            value = ''.join(c for c in line.partition('=')[2] if c in '0123456789abcdefABCDEF').lower()
+            if len(value) >= 16:
+                secrets.append(value)
+        report('the report has the list and what was said', 'hacBrewPackLZ' in saved and '== The list' in saved and 'A Test Game' in saved)
+        report('and no key in it', saved != '' and not any(s in saved.lower() for s in secrets))
+        console.type('h')
+        report('Help has the usual problems', console.wait_for("A game won't start", 3), ' / '.join(console.rows()))
+        console.shot('help')
+        console.press('esc')
+        report('back to the list after help', console.wait_for('M More', 3), ' / '.join(console.rows()))
 
         console.type('x')
         report('X clears the list', console.wait_for('Drop game files or folders', 3), ' / '.join(console.rows()))

@@ -387,7 +387,7 @@ internal sealed class Tui
         items.AddRange([("P", "Add a path"), ("V", "Check an NSP")]);
         if (s.Rows.Length > 0 || s.Issues.Length > 0)
             items.Add(("X", "Clear the list"));
-        items.Add(("H", "Help"));
+        items.AddRange([("R", "Report a problem"), ("H", "Help")]);
         return items;
     }
 
@@ -620,7 +620,11 @@ internal sealed class Tui
             return (count == 1 ? "This one has no update, so repacking it gains nothing." : $"{count} of these have no update, so repacking them gains nothing.", Sgr.Strong, "");
         }
         if (_message is not null)
-            return (_message, Sgr.Warn, "");
+        {
+            // A second line, when there is one, goes below the first.
+            int split = _message.IndexOf('\n');
+            return split < 0 ? (_message, Sgr.Warn, "") : (_message[..split], Sgr.Warn, _message[(split + 1)..]);
+        }
 
         string output = _session.Settings.Get("--nspdir") is { Length: > 0 } folder ? $"Saves to {folder}" : "Saves beside the source files";
         switch (s.Activity)
@@ -954,8 +958,16 @@ internal sealed class Tui
         lines.Add(("", UiLevel.Info));
         Paragraph("O opens the options, where updates are checked for too. Everything else is under More, M: sending games to a Switch, extracting, showing games the list hides, checking an NSP and this help. The letter beside each one also works by itself.");
         lines.Add(("", UiLevel.Info));
-        lines.Add(("Before you install a compressed game", UiLevel.Heading));
-        Paragraph("The console needs firmware 12.0.0 or newer, and sigpatches. Uninstall the game's old update first, and don't install official updates over a compressed game: give the game and its update together instead, and they become one.");
+        foreach (var topic in Help.Topics)
+        {
+            lines.Add((topic.Title, UiLevel.Heading));
+            foreach (string paragraph in topic.Text.Split("\n\n"))
+                Paragraph(paragraph);
+            Paragraph($"More: {topic.Url}", UiLevel.Detail);
+            lines.Add(("", UiLevel.Info));
+        }
+        lines.Add(("Reporting a problem", UiLevel.Heading));
+        Paragraph($"Press R. It saves a report of what happened, with no keys in it, to post with what you were doing as a new issue at {Help.NewIssue}");
         lines.Add(("", UiLevel.Info));
         lines.Add(("From a command line", UiLevel.Heading));
         Paragraph("All of this can be done from a command line too. hacbrewpacklz --help shows what follows.", UiLevel.Detail);
@@ -976,7 +988,7 @@ internal sealed class Tui
             rows.Add(new Line(width).To(Margin).Add(text, Sgr.For(level)).ToString());
         Pad(rows, footer);
         rows.Add(RuleRow(width));
-        rows.Add(Hints(width, ("Up/Down", "Scroll"), ("Esc", "Back")));
+        rows.Add(Hints(width, ("Up/Down", "Scroll"), ("R", "Report a problem"), ("Esc", "Back")));
         rows.Add("");
         return rows;
     }
@@ -1300,6 +1312,9 @@ internal sealed class Tui
                 _helpScroll = 0;
                 _view = View.Help;
                 break;
+            case ConsoleKey.R:
+                SaveReport();
+                break;
             case ConsoleKey.Q:
                 _quit = true;
                 break;
@@ -1415,6 +1430,21 @@ internal sealed class Tui
         _view = View.Titles;
     }
 
+    /// <summary>Saved where people will find it, shown there, and what to do with it said in the status.</summary>
+    private void SaveReport()
+    {
+        try
+        {
+            string path = Help.SaveReport(_session.ReportText());
+            Help.ShowReport(path);
+            _message = $"Report saved to {path}, with no keys in it.\nPost it, and what you were doing, as a new issue at {Help.NewIssue}";
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            _message = $"The report couldn't be saved: {e.Message}";
+        }
+    }
+
     private void HandleHelpKey(ConsoleKeyInfo key)
     {
         switch (key.Key)
@@ -1436,6 +1466,10 @@ internal sealed class Tui
                 break;
             case ConsoleKey.Escape or ConsoleKey.Backspace or ConsoleKey.H or ConsoleKey.Enter:
                 _view = View.Titles;
+                break;
+            case ConsoleKey.R:
+                _view = View.Titles;
+                SaveReport();
                 break;
             case ConsoleKey.Q:
                 _quit = true;

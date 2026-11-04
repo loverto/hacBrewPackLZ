@@ -56,6 +56,8 @@ public:
     void deleteContent(Storage storage, const ContentId& id) override;
     void setLaunchVersion(u64 applicationId, u32 version) override { launchVersions[applicationId] = version; }
     std::map<u64, u32> launchVersions;
+    /// The game the app has been opened through, as the homebrew menu is by holding R on one.
+    u64 runsThrough = 0;
     void setMeta(Storage storage, const MetaKey& key, const Bytes& installMeta) override;
     bool hasMeta(Storage storage, const MetaKey& key) override;
     void removeMeta(Storage storage, const MetaKey& key) override;

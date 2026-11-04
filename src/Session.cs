@@ -193,6 +193,47 @@ internal sealed class Session : IUiSink, IDisposable
 
     public TimeSpan ProgressInterval => TimeSpan.FromMilliseconds(100);
 
+    /// <summary>What happened, for someone else to look at: the version, the system, the settings, every game on the list and
+    /// what's been said, with no keys in it.</summary>
+    public string ReportText()
+    {
+        var text = new System.Text.StringBuilder();
+        text.AppendLine($"{AppInfo.Name} {AppInfo.Version}, a report of what happened");
+        text.AppendLine($"Made {DateTime.Now:yyyy-MM-dd HH:mm}");
+        text.AppendLine($"{System.Runtime.InteropServices.RuntimeInformation.OSDescription}, {System.Runtime.InteropServices.RuntimeInformation.OSArchitecture}");
+        text.AppendLine();
+        text.AppendLine("== Settings");
+        foreach (string line in Settings.Lines())
+            text.AppendLine(line);
+        Keyset? keyset;
+        lock (_gate)
+        {
+            keyset = _keyset;
+            text.AppendLine();
+            text.AppendLine("== The list");
+            foreach (var row in _rows)
+            {
+                text.Append($"{row.Name}  {row.Detail}  {row.State.ToString().ToLowerInvariant()}, {ProgressReporter.Format(row.InputBytes)}");
+                if (row.Estimate is { } estimate)
+                    text.Append($", {ProgressReporter.Format(estimate.OutputBytes)} after");
+                if (!row.Selected)
+                    text.Append(", not ticked");
+                text.AppendLine();
+                foreach (string said in new[] { row.Failure, row.BelowMinimum }.OfType<string>().Concat(row.Notes).Concat(row.Files))
+                    text.AppendLine($"    {said}");
+            }
+            foreach (var issue in _issues.Concat(_expansionIssues))
+                text.AppendLine($"Couldn't be added: {issue.Message}");
+            foreach (string note in _notes.Concat(_titleNotes))
+                text.AppendLine($"Note: {note}");
+            text.AppendLine();
+            text.AppendLine($"== The last {_log.Count} lines of what's been said");
+            foreach (var line in _log)
+                text.AppendLine(line.Text);
+        }
+        return Help.Clean(text.ToString(), keyset);
+    }
+
     public SessionSnapshot Snapshot()
     {
         lock (_gate)
@@ -1030,7 +1071,7 @@ internal sealed class Session : IUiSink, IDisposable
             }
             catch (Exception e) when (e is ToolException or IOException or UnauthorizedAccessException)
             {
-                folderProblems.Add(new InputIssue(path, $"'{Path.GetFileName(path)}': {e.Message}"));
+                folderProblems.Add(new InputIssue(path, $"'{Path.GetFileName(path)}': {Help.WithNextStep(e.Message)}"));
             }
         }
 

@@ -814,6 +814,11 @@ void App::openMenu(int page) {
             if (!facts.removeTicked.empty())
                 add(format("%s (%d)", facts.removeTicked.c_str(), facts.ticked), [this] { askToRemove(true); });
             break;
+        case MenuHelp:
+            add("Report a problem", [this] { saveReport(); });
+            for (size_t i = 0; i < HelpTopicCount; i++)
+                add(HelpTopics[i].title, [this, i] { showHelpTopic(i); });
+            break;
         case MenuList:
             add("Refresh the list", [this] { refreshList(); });
             if (facts.rows > 0 && facts.ticked == 0)
@@ -843,6 +848,7 @@ void App::openMenu(int page) {
             if (facts.ticked > 0)
                 addPage(format("Ticked games (%d)", facts.ticked), MenuTicked);
             addPage("The list", MenuList);
+            addPage("Help", MenuHelp);
             add("Settings ...", [this] { openSettings(); });
             break;
     }

@@ -38,6 +38,9 @@ struct App::LoadedGame {
 std::unique_ptr<App::LoadedGame> App::loadGame(u64 application) {
     auto loaded = std::make_unique<LoadedGame>();
     loaded->game = _console->describe(application);
+    // What's made of it would be the update laid over data it was never made for.
+    if (updatedOverRebuilt(loaded->game))
+        throw ToolError(UpdatedOverRebuilt);
     {
         // What it's called goes into the names of files made from it, and is already known.
         sys::Lock lock(_mutex);
@@ -215,7 +218,7 @@ void App::analyze(const std::vector<std::string>& keys) {
             estimate = estimateRow(copy);
             logLine(format("%s took %.2f s", copy.name.c_str(), sys::now() - analyzeStarted));
         } catch (const ToolError& e) {
-            failure = e.what();
+            failure = withNextStep(e.what());
             // A drive that's been taken out can come back, where a game with no key for it will still have none.
             // Keys dumped again, or a ticket installed since, can change it too, and a game that can't be read for that is turned down straight away.
             mayWorkNextTime = failure.find("Couldn't read") != std::string::npos || failure.find("being looked through") != std::string::npos || wantsKeys(failure);
@@ -621,6 +624,8 @@ InstalledGame App::whatsInstalled(u64 application, u32 versionComing, bool whole
     } catch (const ToolError&) {
         // Not installed yet.
     }
+    if (!game.blocked.empty())
+        throw ToolError(game.blocked);
     game.applicationId = application;
     for (auto& meta : game.metas) {
         bool sameTitle = wholeGame ? meta.key.type != Cnmt::MetaAddOnContent : meta.key.id == titleId;
@@ -723,7 +728,7 @@ void App::compress(const std::vector<std::string>& keys) {
             state = RowState::Ready;
         } catch (const ToolError& e) {
             state = RowState::Failed;
-            result.message = e.what();
+            result.message = withNextStep(e.what());
             logLine(copy.name + ": " + result.message);
         } catch (const std::bad_alloc&) {
             state = RowState::Failed;
@@ -732,7 +737,7 @@ void App::compress(const std::vector<std::string>& keys) {
         } catch (const std::exception& e) {
             // Whatever it was, it's this game that couldn't be done, and the rest still get their turn, and their results.
             state = RowState::Failed;
-            result.message = std::string(Unexpected) + e.what();
+            result.message = withNextStep(std::string(Unexpected) + e.what());
             logLine(copy.name + ": " + result.message);
         }
 
@@ -927,6 +932,9 @@ void App::compressInstalled(const Row& row, const SizeEstimate& estimate, const 
     std::set<u64> done;
     while (true) {
         auto loaded = loadGame(row.application);
+        // The list may have been put together before it was known which game this app runs through, or which is open.
+        if (!loaded->game.blocked.empty())
+            throw ToolError(loaded->game.blocked);
         const TitleJob* job = nullptr;
         for (auto& candidate : loaded->set->jobs) {
             if (!done.count(candidate.main->meta.titleId)) {

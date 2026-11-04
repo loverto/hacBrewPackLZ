@@ -544,6 +544,105 @@ internal sealed class SearchPage : Page
     }
 }
 
+/// <summary>What people most often need to know, a topic at a time with where to read the rest, and reporting a problem.</summary>
+internal sealed class HelpPage : Page
+{
+    private const int SidebarWidth = 230;
+
+    private readonly List<Button> _topics = [];
+    private readonly Button _more;
+    private readonly Button _report;
+    private readonly Button _done;
+    private readonly Func<string> _reportText;
+    private int _topic;
+    private string? _saved;
+    private string? _failed;
+    private Rect _sidebar;
+    private Rect _view;
+    private int _barTextRight;
+
+    public HelpPage(MainWindow window, Func<string> reportText) : base(window)
+    {
+        _reportText = reportText;
+        for (int i = 0; i < Help.Topics.Length; i++)
+        {
+            int topic = i;
+            _topics.Add(Add(new Button(Help.Topics[i].Title, ButtonStyle.Ghost, () => ShowTopic(topic)) { AlignLeft = true }));
+        }
+        _more = Add(new Button("Read more online", ButtonStyle.Secondary, () => Explorer.OpenWebPage(Help.Topics[_topic].Url)));
+        _report = Add(new Button("Report a problem", ButtonStyle.Secondary, Report));
+        _done = Add(new Button("Done", ButtonStyle.Primary, window.ClosePage));
+    }
+
+    public override string Title => "Help";
+    public override (string name, Widget widget)[] Named => [("done", _done), ("report", _report), ("more", _more), .. _topics.Select((t, i) => ($"topic_{i}", (Widget)t))];
+
+    private void ShowTopic(int topic)
+    {
+        _topic = topic;
+        Window.Relayout();
+        Window.Invalidate();
+    }
+
+    /// <summary>Saved on the desktop and shown there, then the button takes people to where to post it.</summary>
+    private void Report()
+    {
+        if (_saved is not null)
+        {
+            Explorer.OpenWebPage(Help.NewIssue);
+            return;
+        }
+        try
+        {
+            string path = Help.SaveReport(_reportText());
+            Help.ShowReport(path);
+            _saved = $"Saved as {path}, with no keys in it. Post it, and what you were doing, as a new issue on GitLab.";
+            _report.Text = "Open GitLab";
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            _failed = $"The report couldn't be saved: {e.Message}";
+        }
+        Window.Relayout();
+        Window.Invalidate();
+    }
+
+    public override void Layout(Rect card, Rect bar)
+    {
+        _sidebar = new Rect(card.X, card.Y, S(SidebarWidth), card.H);
+        for (int i = 0; i < _topics.Count; i++)
+            _topics[i].Bounds = new Rect(card.X + S(10), card.Y + S(12) + i * S(38), S(SidebarWidth) - S(20), S(34));
+        _view = new Rect(_sidebar.Right, card.Y, card.Right - _sidebar.Right, card.H);
+        int width = Math.Min(_view.W - S(48), S(720));
+        string text = Help.Topics[_topic].Text;
+        int textTop = card.Y + S(14) + S(30) + S(16);
+        int height = Window.TextHeight(text, Fonts.Body, width);
+        _more.Bounds = new Rect(_view.X + S(24), textTop + height + S(18), _more.PreferredWidth(), S(36));
+        _barTextRight = PlaceBarButtons(bar, _done, _report);
+    }
+
+    public override void Paint(Gfx g, Rect card, Rect bar)
+    {
+        var p = Theme.P;
+        g.FillRound(card, S(10), p.Surface);
+        g.Fill(new Rect(_sidebar.Right - 1, card.Y + S(10), 1, card.H - S(20)), p.Border);
+        var selected = _topics[_topic].Bounds;
+        g.FillRound(selected, S(6), p.Hover);
+        g.FillRound(new Rect(selected.X, selected.Y + S(8), S(3), selected.H - S(16)), S(2), p.Accent);
+
+        var topic = Help.Topics[_topic];
+        int left = _view.X + S(24);
+        int width = Math.Min(_view.W - S(48), S(720));
+        g.Text(topic.Title, new Rect(left, card.Y + S(14), width, S(30)), Fonts.Heading, p.Text);
+        int textTop = card.Y + S(14) + S(30) + S(16);
+        int height = Window.TextHeight(topic.Text, Fonts.Body, width);
+        g.Text(topic.Text, new Rect(left, textTop, width, height), Fonts.Body, p.Text, TextFlags.WordBreak | TextFlags.EditControl | TextFlags.NoPrefix);
+
+        if ((_saved ?? _failed) is { } said)
+            PaintBarText(g, bar, bar.X + S(20), _barTextRight, said, _saved is null ? p.Bad : p.SubText);
+    }
+}
+
 /// <summary>What this is, which used to be a message box.</summary>
 internal sealed class AboutPage : Page
 {

@@ -364,7 +364,7 @@ internal sealed class TitleSet : IDisposable
         }
         catch (Exception e) when (e is ToolException or IOException or UnauthorizedAccessException or CryptographicException)
         {
-            opened.Problems.Add(new InputIssue(path, $"'{Path.GetFileName(path)}': {e.Message}"));
+            opened.Problems.Add(new InputIssue(path, $"'{Path.GetFileName(path)}': {Help.WithNextStep(e.Message)}"));
         }
         return opened;
     }
@@ -573,7 +573,7 @@ internal sealed class TitleSet : IDisposable
         }
         catch (Exception e) when (e is ToolException or IOException or UnauthorizedAccessException or CryptographicException)
         {
-            return (null, new InputIssue(main.Archive.FilePath, $"'{Path.GetFileName(main.Archive.FilePath)}': {e.Message}"));
+            return (null, new InputIssue(main.Archive.FilePath, $"'{Path.GetFileName(main.Archive.FilePath)}': {Help.WithNextStep(e.Message)}"));
         }
     }
 

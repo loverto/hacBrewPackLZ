@@ -238,6 +238,8 @@ InstalledGame SimConsole::describe(u64 applicationId) {
     tick();
     InstalledGame game;
     game.applicationId = applicationId;
+    if (applicationId == runsThrough)
+        game.blocked = "This app runs through it: start the app from another game";
     for (auto& record : records(applicationId)) {
         Bytes blob = readAll(metaPath(record.second, record.first));
         InstalledMeta meta;

@@ -638,6 +638,17 @@ void Keyset::deriveMissing() {
     }
 }
 
+std::vector<std::string> Keyset::secrets() const {
+    std::vector<std::string> all;
+    for (auto* keys : {&_keys, &_titleKeys}) {
+        for (auto& entry : *keys) {
+            if (entry.second.size() >= 8)
+                all.push_back(toHex(entry.second.data(), entry.second.size()));
+        }
+    }
+    return all;
+}
+
 const u8* Keyset::find(const std::string& name, size_t size) const {
     auto found = _keys.find(name);
     return found != _keys.end() && found->second.size() == size ? found->second.data() : nullptr;

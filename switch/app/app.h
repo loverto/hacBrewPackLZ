@@ -3,6 +3,7 @@
 // on a PC too.
 #pragma once
 
+#include <deque>
 #include <map>
 #include <set>
 
@@ -160,7 +161,7 @@ private:
     enum class RowState { Ready, Working, Done, Failed };
     enum class JobKind { None, Starting, Scanning, Compressing, Extracting, Checking, Removing };
     enum class TickAction { All, None, WorthIt };
-    enum { MenuMain, MenuThisGame, MenuTicked, MenuList, MenuSources };
+    enum { MenuMain, MenuThisGame, MenuTicked, MenuList, MenuSources, MenuHelp };
 
     static constexpr int TabInstalled = 0;
     /// Game files and the folders of extracted games, wherever they're looked for: they're all games that aren't installed.
@@ -272,6 +273,12 @@ private:
         std::vector<Choice> choices;
         int focus = 0;
         int cancelChoice = -1;
+        /// A web address to show as a QR code beside the words, for reading the rest on a phone.
+        std::string qr;
+        std::string qrCaption;
+        /// The code's modules, worked out the first time it's drawn.
+        std::vector<u8> qrModules;
+        int qrSize = 0;
     };
 
     struct Menu {
@@ -421,6 +428,8 @@ private:
     std::string nspFolder() const;
     std::string extractFolder() const;
     std::string cacheKey(const Row& row) const;
+    /// Where what's been found out about whether a game was rebuilt by this tool is remembered.
+    std::string rebuiltKey(const std::string& fingerprint) const;
     void loadCache();
     void saveCacheLocked();
     void saveCacheSoonLocked();
@@ -526,6 +535,14 @@ private:
 
     // What people can do (app_actions.cpp)
     void showMessage(const std::string& title, const std::string& text);
+
+    // Help, and reporting a problem (app_help.cpp)
+    void showHelpTopic(size_t index);
+    void saveReport();
+    std::string reportText();
+    /// Whether an official update has gone in over a game this tool rebuilt, which can't start like that.
+    bool updatedOverRebuilt(const InstalledGame& game);
+
     void showToast(const std::string& text);
     void showAbout();
     void toggleRow(int index);
@@ -780,6 +797,8 @@ private:
     i64 _refusalsLogged = 0;
     /// What's said before there's any knowing whether there's to be a log, which is in the settings.
     std::vector<std::string> _earlyLog;
+    /// The last of what's been said, kept whether or not there's a log, for a report.
+    std::deque<std::string> _recentLog;
     bool _logDecided = false;
     /// Why the log can't be written, which gets shown, as there's no log to look at.
     std::string _logProblem;

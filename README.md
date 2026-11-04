@@ -8,16 +8,49 @@ There's also a **[version for the Switch itself](switch/README.md)** (beta), whi
 
 ## Download
 
-Get it from the [Releases page](https://gitlab.com/ismaellozanoperezserrano/hacbrewpacklz/-/releases). Each build is a single file. Keys aren't included: put your own `prod.keys` beside the program.
+Pick where you'll use it. Each link gets the newest version, and it keeps itself up to date from then on.
 
-| File | For |
-|---|---|
-| `hacbrewpacklz-gui.exe` | Windows, with windows and buttons |
-| `hacbrewpacklz.exe` | Windows, in a console window or on the command line |
-| `hacBrewPackLZ.nro` | Nintendo Switch, **beta**. See [its page](switch/README.md) |
-| `hacbrewpacklz-android.apk` | Android 8 or newer, on a 64-bit phone or tablet. Open it on the phone, and allow your browser or file manager to install apps when Android asks |
-| `hacbrewpacklz-linux-x64` | Linux (run `chmod +x` on it first) |
-| `hacbrewpacklz-macos-arm64`, `-macos-x64` | Mac. See [details](docs/details.md#building) to run it |
+| On | Download | Then |
+|---|---|---|
+| **Windows** | [hacBrewPackLZ for Windows](https://gitlab.com/ismaellozanoperezserrano/hacbrewpacklz/-/releases/permalink/latest/downloads/hacbrewpacklz-gui.exe) | Put your `prod.keys` in the same folder, and open it. There's nothing to install. |
+| **Switch** | [hacBrewPackLZ.nro](https://gitlab.com/ismaellozanoperezserrano/hacbrewpacklz/-/releases/permalink/latest/downloads/hacBrewPackLZ.nro) | Copy it into the `switch` folder on your SD card, and open it from the homebrew menu. [More](switch/README.md) |
+| **Android** | [hacBrewPackLZ for Android](https://gitlab.com/ismaellozanoperezserrano/hacbrewpacklz/-/releases/permalink/latest/downloads/hacbrewpacklz-android.apk) | Open it on the phone, and let Android install it when it asks. |
+| **Mac** | [Apple chip](https://gitlab.com/ismaellozanoperezserrano/hacbrewpacklz/-/releases/permalink/latest/downloads/hacbrewpacklz-macos-arm64) or [Intel](https://gitlab.com/ismaellozanoperezserrano/hacbrewpacklz/-/releases/permalink/latest/downloads/hacbrewpacklz-macos-x64) | See *Opening it on a Mac* below. |
+| **Linux** | [hacBrewPackLZ for Linux](https://gitlab.com/ismaellozanoperezserrano/hacbrewpacklz/-/releases/permalink/latest/downloads/hacbrewpacklz-linux-x64) | Run `chmod +x hacbrewpacklz-linux-x64`, then run it in a terminal. |
+
+Keys aren't included: you need your own `prod.keys`, from your Switch with Lockpick_RCM.
+
+<details>
+<summary>Opening it on a Mac</summary>
+
+To see which Mac you have, open the Apple menu, then **About This Mac**. **Chip: Apple M1** (or M2, M3...) means Apple chip. **Processor: Intel** means Intel.
+
+macOS won't open a program from the internet that isn't from a known developer, so the first time, open **Terminal** and paste this in, for an Apple chip:
+
+```
+cd ~/Downloads; xattr -d com.apple.quarantine hacbrewpacklz-macos-arm64; chmod +x hacbrewpacklz-macos-arm64; codesign -s - hacbrewpacklz-macos-arm64
+```
+
+Or for Intel:
+
+```
+cd ~/Downloads; xattr -d com.apple.quarantine hacbrewpacklz-macos-x64; chmod +x hacbrewpacklz-macos-x64
+```
+
+From then on, double click it in Downloads. Put your `prod.keys` in the same folder. To install games on your Switch from the Mac, see [Installing on the Switch](#installing-on-the-switch-from-a-pc-or-phone): it's over Wi-Fi.
+
+</details>
+
+<details>
+<summary>The other files on the Releases page</summary>
+
+- `hacbrewpacklz.exe` is the Windows version for a console window and the command line. Most people want the one above.
+- `hacbrewpacklz-update.txt` and `.sig` are for the built-in updater. You don't need them.
+- **Source code** is the program's source, not something to run.
+
+All of them are on the [Releases page](https://gitlab.com/ismaellozanoperezserrano/hacbrewpacklz/-/releases).
+
+</details>
 
 ## How to use it
 
@@ -60,6 +93,7 @@ The program checks for new versions by itself, and only installs ones signed by 
 
 ## More
 
+- [Help](docs/help.md): a game that won't start, updating a compressed game, missing keys, and reporting a problem.
 - [Everything in detail](docs/details.md): how the estimate works, every option, what changes in a converted game, how it's built and tested.
 - [Tests](tests/README.md)
 

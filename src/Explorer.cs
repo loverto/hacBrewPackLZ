@@ -39,6 +39,27 @@ internal static partial class Explorer
 #endif
     }
 
+    /// <summary>Opens a web page in the system's browser.</summary>
+    public static void OpenWebPage(string url)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            ShellExecuteW(IntPtr.Zero, "open", url, null, null, ShowNormal);
+            return;
+        }
+
+#if !WINDOWS
+        try
+        {
+            Process.Start(OperatingSystem.IsMacOS() ? "open" : "xdg-open", [url])?.Dispose();
+        }
+        catch (Win32Exception)
+        {
+            // Nothing there to open it with.
+        }
+#endif
+    }
+
     [LibraryImport("shell32.dll", StringMarshalling = StringMarshalling.Utf16)]
     private static partial IntPtr ShellExecuteW(IntPtr owner, string operation, string file, string? parameters, string? directory, int show);
 }

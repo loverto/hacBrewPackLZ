@@ -2054,6 +2054,141 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         healthy(*console, "after extracting");
     }
 
+    // The game this app was opened through can't be replaced while it's in use, even if it was ticked before that was known.
+    {
+        auto console = freshConsole();
+        u64 host = console->listApplications().at(0);
+        i64 before = console->describe(host).totalBytes();
+        {
+            HostPlatform platform(root, keys, console.get());
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            person.waitUntilIdle();
+            if (app.snapshot().tickHint == "Tick all")
+                person.press(ButtonY);
+            // As with the list remembered from last time, until it's been brought up to date.
+            console->runsThrough = host;
+            person.press(ButtonX);
+            person.waitFor([&] { return !app.snapshot().dialog.empty(); }, 30);
+            person.press(ButtonA);
+            person.waitUntilIdle();
+            std::string said;
+            for (auto& line : app.snapshot().results)
+                said += line + "; ";
+            report("the game this app runs through isn't replaced, even when it was ticked",
+                console->describe(host).totalBytes() == before && said.find("start the app from another game") != std::string::npos, app.snapshot().resultsTitle + ": " + said);
+            healthy(*console, "after turning down the game it runs through");
+        }
+        {
+            HostPlatform platform(root, keys, console.get());
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            person.waitUntilIdle();
+            bool shown = false;
+            for (auto& row : app.snapshot().rows)
+                shown = shown || (row.note.find("start the app from another game") != std::string::npos && !row.ticked);
+            report("and the list says why, with it unticked", shown);
+        }
+        console->runsThrough = 0;
+    }
+
+    // Help, and a report of what happened that never has a key in it, even when one gets somewhere it's read from.
+    {
+        auto console = freshConsole();
+        std::vector<std::string> secrets;
+        std::string planted;
+        std::string keyText = readText(keys);
+        for (size_t start = 0; start < keyText.size();) {
+            size_t end = keyText.find('\n', start);
+            if (end == std::string::npos)
+                end = keyText.size();
+            std::string line = keyText.substr(start, end - start);
+            start = end + 1;
+            size_t equals = line.find('=');
+            if (equals == std::string::npos)
+                continue;
+            std::string value;
+            for (char c : line.substr(equals + 1)) {
+                if (isxdigit((unsigned char)c))
+                    value += (char)tolower((unsigned char)c);
+            }
+            if (value.size() >= 16)
+                secrets.push_back(value);
+            if (line.rfind("header_key", 0) == 0)
+                planted = line;
+        }
+        writeText(root + "/data/opening.txt", "Opening\n" + planted + "\n");
+        HostPlatform platform(root, keys, console.get());
+        App app(platform);
+        app.start();
+        Person person(app, shots);
+        person.waitUntilIdle();
+
+        chooseInMenu(person, app, "A game won't start");
+        report("a help topic opens from the + menu", app.snapshot().dialog == "A game won't start", app.snapshot().dialog);
+        person.shot("real_help_topic");
+        person.press(ButtonA);
+
+        chooseInMenu(person, app, "Report a problem");
+        report("a report gets saved", app.snapshot().dialog == "Report saved", app.snapshot().dialog + ": " + app.snapshot().dialogText);
+        person.shot("real_report_saved");
+        person.press(ButtonA);
+        std::string saved = sys::exists(root + "/data/report.txt") ? readText(root + "/data/report.txt") : "";
+        std::string lower = saved;
+        for (auto& c : lower)
+            c = (char)tolower((unsigned char)c);
+        std::string leaked;
+        for (auto& secret : secrets) {
+            if (lower.find(secret) != std::string::npos)
+                leaked = secret.substr(0, 4) + "...";
+        }
+        report("with the version, the lists and what was said", saved.find(std::string("hacBrewPackLZ ") + AppVersion) == 0 && saved.find("== Installed games") != std::string::npos && saved.find("== The last") != std::string::npos);
+        report("and no key in it, even one put where it's read from", !planted.empty() && leaked.empty() && saved.find("[key left out]") != std::string::npos, leaked);
+        sys::removeFile(root + "/data/opening.txt");
+    }
+
+    // An official update installed over a game this rebuilt stops it starting, which the list says, and nothing is made of it.
+    if (nsps.size() >= 4) {
+        auto console = freshConsole();
+        {
+            HostPlatform platform(root, keys, console.get());
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            person.waitUntilIdle();
+            if (app.snapshot().tickHint == "Tick all")
+                person.press(ButtonY);
+            person.press(ButtonX);
+            person.waitFor([&] { return !app.snapshot().dialog.empty(); }, 30);
+            person.press(ButtonA);
+            person.waitUntilIdle();
+            person.press(ButtonA);
+            person.waitUntilIdle();
+        }
+        // The update by itself, as an installer would put it in.
+        console->install({nsps[3]}, Storage::Sd);
+        {
+            HostPlatform platform(root, keys, console.get());
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            person.waitUntilIdle();
+            int flagged = 0, ticked = 0;
+            std::string seen;
+            for (auto& row : app.snapshot().rows) {
+                seen += row.name + ": " + row.note + "; ";
+                if (row.note.find("official update went in") != std::string::npos) {
+                    flagged++;
+                    ticked += row.ticked ? 1 : 0;
+                }
+            }
+            person.shot("real_updated_over_rebuilt");
+            report("an official update installed over a game this rebuilt is said to stop it starting, on that game alone", flagged == 1 && ticked == 0, seen);
+        }
+    }
+
     // Checking for damage.
     {
         auto console = freshConsole();
