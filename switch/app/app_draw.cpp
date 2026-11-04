@@ -593,7 +593,10 @@ void App::drawFooter(Canvas& c, const std::vector<Row*>& rows) {
         hints.push_back({"X", verb(), [this] { pressCompress(); }, ticked > 0});
     }
     hints.push_back({"+", "Menu", [this] { openMenu(); }});
-    hints.push_back({"B", "Quit", [this] { pressQuit(); }});
+    if (scanningThis)
+        hints.push_back({"B", "Stop looking", [this] { stopLooking(); }});
+    else
+        hints.push_back({"B", "Quit", [this] { pressQuit(); }});
     drawHints(c, hints);
 }
 

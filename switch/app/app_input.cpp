@@ -13,6 +13,9 @@ void App::update(const InputState& input, double dt) {
     _time += dt;
     u32 pressed = input.held & ~_lastHeld;
 
+    if (_sayStoppedLooking.exchange(false))
+        showToast("Stopped looking. Refresh the list in the + menu to look again");
+
     if (_resultsReady.exchange(false)) {
         _screen = Screen::Results;
         _resultTop = 0;
@@ -236,8 +239,13 @@ void App::updateMain(u32 pressed, const InputState& input, double dt) {
         setTab((_tab + TabCount - 1) % TabCount);
     if (pressed & ButtonR)
         setTab((_tab + 1) % TabCount);
-    if (pressed & ButtonB)
-        pressQuit();
+    if (pressed & ButtonB) {
+        // While this list is being looked through, B stops that rather than the app.
+        if (lookingThroughThisList())
+            stopLooking();
+        else
+            pressQuit();
+    }
     if (_tab == TabSettings) {
         updateOptions(pressed, input, dt);
         return;

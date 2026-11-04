@@ -13,7 +13,8 @@ internal sealed class TitleAdapter(MainActivity screen) : BaseAdapter
     {
         public sealed record Title(TitleRow Row) : Item;
         public sealed record Issue(InputIssue Value) : Item;
-        public sealed record Note(string Text, string Link) : Item;
+        /// <param name="Flag">The setting its link changes, to show or hide what it's about.</param>
+        public sealed record Note(string Text, string Link, string Flag = "--showcompressed") : Item;
     }
 
     private readonly Dictionary<string, (byte[] data, Bitmap? picture)> _pictures = [];
@@ -43,6 +44,10 @@ internal sealed class TitleAdapter(MainActivity screen) : BaseAdapter
             if (compressed > 0 && !state.IsBusy)
                 items.Add(new Item.Note($"{compressed} already compressed {(compressed == 1 ? "game is" : "games are")} {(state.HiddenCompressed > 0 ? "hidden" : "shown")}.",
                     state.HiddenCompressed > 0 ? "Show them" : "Hide them"));
+            int unusable = state.HiddenUnusable > 0 ? state.HiddenUnusable : state.ShownUnusable;
+            if (unusable > 0 && !state.IsBusy)
+                items.Add(new Item.Note($"{unusable} {(unusable == 1 ? "file" : "files")} found in folders can't be used, and {(unusable == 1 ? "is" : "are")} {(state.HiddenUnusable > 0 ? "hidden" : "shown")}.",
+                    state.HiddenUnusable > 0 ? "Show them" : "Hide them", "--showunusable"));
             if (state.HiddenSmall > 0)
                 items.Add(new Item.Note($"{state.HiddenSmall} {(state.HiddenSmall == 1 ? "game" : "games")} under 1 MB {(state.HiddenSmall == 1 ? "is" : "are")} hidden, as Options says.", ""));
         }

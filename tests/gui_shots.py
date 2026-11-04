@@ -310,6 +310,15 @@ def walk_welcome(tool, keys):
     while layout.text('add_files') is None and time.time() < deadline:
         time.sleep(0.1)
     report('the welcome only comes the once', layout.text('start') is None and layout.text('add_files') is not None)
+
+    # It can be had again, from the end of the options.
+    click(window, *layout.options())
+    if wait_for_name(layout, 'section_5'):
+        click(window, *layout.middle('section_5'))
+        click(window, *layout.middle('show-welcome'))
+        report('the options show the welcome again', wait_for_name(layout, 'start'))
+        click(window, *layout.middle('start'))
+        report('and start goes back to the list', wait_for_name(layout, 'add_files'))
     finish(process, window)
     write_settings()
 

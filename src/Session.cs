@@ -101,7 +101,9 @@ internal sealed record SessionSnapshot(
     SendSnapshot? Send,
     int HiddenCompressed,
     int HiddenSmall,
-    int ShownCompressed)
+    int ShownCompressed,
+    int HiddenUnusable,
+    int ShownUnusable)
 {
     public bool IsBusy => Activity != SessionActivity.Idle;
 
@@ -201,9 +203,13 @@ internal sealed class Session : IUiSink, IDisposable
             int hidden = _rows.Count - shown.Count;
             // What could be hidden again, once it's been asked to be shown.
             int shownCompressed = Settings.Get("--showcompressed") == "1" ? _rows.Count(r => r.IsCompressed && r.State != RowState.Done) : 0;
-            return new SessionSnapshot(_activity, shown.ToArray(), _issues.Concat(_expansionIssues).ToArray(), _notes.Concat(_titleNotes).ToArray(), _log.ToArray(),
+            // What going through folders turned up that can't be used is counted by the file, and only listed when asked for.
+            bool showUnusable = Settings.Get("--showunusable") == "1";
+            var issues = _issues.Concat(_expansionIssues).ToList();
+            int unusable = issues.Where(i => i.FoundInFolder).Sum(i => i.Paths.Length);
+            return new SessionSnapshot(_activity, shown.ToArray(), issues.Where(i => showUnusable || !i.FoundInFolder).ToArray(), _notes.Concat(_titleNotes).ToArray(), _log.ToArray(),
                 _progress, _keyProblem, _currentTitle, _currentIndex, _currentCount, _summary, _summaryLevel, _lastOutput, _updateNote, _sendWatch?.Snapshot(),
-                hidden, _hiddenSmall, shownCompressed);
+                hidden, _hiddenSmall, shownCompressed, showUnusable ? 0 : unusable, showUnusable ? unusable : 0);
         }
     }
 
@@ -261,7 +267,7 @@ internal sealed class Session : IUiSink, IDisposable
         {
             if (_activity != SessionActivity.Idle)
                 return;
-            _files.RemoveAll(f => LocalNames.PathComparer.Equals(f, issue.Path));
+            _files.RemoveAll(f => issue.Paths.Any(p => LocalNames.PathComparer.Equals(f, p)));
             _expansionIssues.Remove(issue);
             _issues.Remove(issue);
             _reloadNeeded = true;
@@ -351,7 +357,7 @@ internal sealed class Session : IUiSink, IDisposable
     {
         if (flag == "--noautoupdate")
             return;
-        if (flag == "--showcompressed")
+        if (flag is "--showcompressed" or "--showunusable")
         {
             Notify();
             return;
@@ -835,16 +841,23 @@ internal sealed class Session : IUiSink, IDisposable
             Notify();
         }
 
+        // Being asked to stop goes for all of it, from going through folders to opening each file.
+        var token = Ui.Token;
         Reading("Looking through folders", 0, 0);
         var foundFolders = new List<string>();
-        var found = TitleSet.Expand(queued, issues, foundFolders);
+        var found = TitleSet.Expand(queued, issues, foundFolders, token);
         List<string> files, folders;
+        var addedFiles = new List<string>();
+        var addedFolders = new List<string>();
         lock (_gate)
         {
             foreach (string folder in foundFolders)
             {
                 if (!_folders.Contains(folder, LocalNames.PathComparer))
+                {
                     _folders.Add(folder);
+                    addedFolders.Add(folder);
+                }
             }
             folders = _folders.ToList();
             _notes.AddRange(notes);
@@ -852,11 +865,85 @@ internal sealed class Session : IUiSink, IDisposable
             foreach (string file in found)
             {
                 if (!_files.Contains(file, LocalNames.PathComparer))
+                {
                     _files.Add(file);
+                    addedFiles.Add(file);
+                }
             }
             files = _files.ToList();
         }
+        try
+        {
+            ReadInto(files, folders, Reading, token);
+        }
+        catch (Exception e) when (Failures.IsStop(e))
+        {
+            // Stopped before the list could change, so what was being added isn't on it, and doesn't turn up with whatever's added next.
+            lock (_gate)
+            {
+                _files.RemoveAll(f => addedFiles.Contains(f, LocalNames.PathComparer));
+                _folders.RemoveAll(f => addedFolders.Contains(f, LocalNames.PathComparer));
+            }
+            throw;
+        }
+    }
 
+    /// <summary>
+    /// Files that going through a folder turned up, and that can't be used for the same reason, are one row a folder once there are a few:
+    /// a folder of hundreds of them would otherwise bury the games. A file chosen by itself always has a row of its own.
+    /// </summary>
+    private List<InputIssue> Grouped(IEnumerable<InputIssue> issues)
+    {
+        const int Together = 3;
+        var result = new List<InputIssue>();
+        // What's wrong, without the file in front, whether by its name or, as reading it puts it, by its whole path.
+        static string? Reason(InputIssue issue)
+        {
+            string name = $"'{Path.GetFileName(issue.Path)}': ";
+            if (!issue.Message.StartsWith(name, StringComparison.Ordinal))
+                return null;
+            string reason = issue.Message[name.Length..];
+            string whole = $"'{issue.Path}' ";
+            return reason.StartsWith(whole, StringComparison.OrdinalIgnoreCase) ? reason[whole.Length..] : reason;
+        }
+
+        // A reason that goes on from the file, like "is not an NSP", follows its name, and any other follows a colon.
+        static string About(string file, string reason) =>
+            reason.StartsWith("is ", StringComparison.Ordinal) || reason.StartsWith("has ", StringComparison.Ordinal) ? $"'{file}' {reason}" : $"'{file}': {reason}";
+
+        var groups = issues.GroupBy(i => Reason(i) is { } reason && !_picked.Contains(Path.GetFullPath(i.Path))
+            ? Path.GetDirectoryName(Path.GetFullPath(i.Path)) + "|" + reason : "|" + i.Path).ToList();
+        static string NameOf(string folder) => Path.GetFileName(folder.TrimEnd(Path.DirectorySeparatorChar)) is { Length: > 0 } last ? last : folder;
+        // Folders of the same name in different places are told apart by where they are.
+        var folderNames = groups.Where(g => g.Count() >= Together).Select(g => Path.GetDirectoryName(Path.GetFullPath(g.First().Path))!).Distinct().ToList();
+        var repeated = folderNames.GroupBy(NameOf, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() > 1).Select(g => g.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var group in groups)
+        {
+            var items = group.ToList();
+            if (Reason(items[0]) is not { } reason)
+            {
+                result.AddRange(items);
+                continue;
+            }
+            if (items.Count < Together)
+            {
+                result.AddRange(items.Select(i => i with { Message = About(Path.GetFileName(i.Path), reason) }));
+                continue;
+            }
+            string folder = Path.GetDirectoryName(Path.GetFullPath(items[0].Path))!;
+            string name = repeated.Contains(NameOf(folder)) ? folder : NameOf(folder);
+            string first = Path.GetFileName(items[0].Path);
+            string such = reason.StartsWith("is ", StringComparison.Ordinal) || reason.StartsWith("has ", StringComparison.Ordinal)
+                ? $"such as '{first}', which {reason}" : $"such as '{first}': {reason}";
+            result.Add(new InputIssue(folder, $"{items.Count} files in '{name}' couldn't be used, {such}") { Paths = items.SelectMany(i => i.Paths).ToArray() });
+        }
+        // What wasn't added by itself is only listed when that's asked for.
+        return result.Select(i => i with { FoundInFolder = i.Paths.All(p => File.Exists(p) && !_picked.Contains(Path.GetFullPath(p))) }).ToList();
+    }
+
+    /// <summary>Opens every file and game folder, and puts what's in them on the list in place of what was there.</summary>
+    private void ReadInto(List<string> files, List<string> folders, Action<string, int, int> reading, CancellationToken token)
+    {
         Keyset keyset;
         try
         {
@@ -875,7 +962,11 @@ internal sealed class Session : IUiSink, IDisposable
             return;
         }
 
-        var set = TitleSet.Load(files, keyset, (done, count) => Reading("Opening game files", done, count));
+        var set = TitleSet.Load(files, keyset, (done, count) =>
+        {
+            token.ThrowIfCancellationRequested();
+            reading("Opening game files", done, count);
+        }, token);
         int hiddenSmall = TryReadOptions() is { } current ? set.LeaveOutSmall(current) : 0;
 
         // Game folders are only read again when they're new, as their size means going through every file in them.
@@ -888,7 +979,14 @@ internal sealed class Session : IUiSink, IDisposable
             lock (_gate)
                 known = _gameFolders.GetValueOrDefault(key);
             if (known is null)
-                Reading("Reading " + Path.GetFileName(path), opened.Count + 1, folders.Count);
+            {
+                if (token.IsCancellationRequested)
+                {
+                    set.Dispose();
+                    token.ThrowIfCancellationRequested();
+                }
+                reading("Reading " + Path.GetFileName(path), opened.Count + 1, folders.Count);
+            }
             try
             {
                 opened[key] = known ?? GameFolder.Open(path);
@@ -936,18 +1034,25 @@ internal sealed class Session : IUiSink, IDisposable
                 _jobs[key] = jobs;
             }
             _gameFolders.Clear();
-            foreach (var (key, folder) in opened)
+            foreach (var copies in opened.GroupBy(f => f.Value.TitleId))
             {
+                var ordered = copies.OrderByDescending(f => f.Value.Version).ThenBy(f => f.Value.Path, StringComparer.OrdinalIgnoreCase).ToList();
+                var (key, folder) = ordered[0];
+                foreach (var (otherKey, other) in ordered)
+                    _gameFolders[otherKey] = other;
                 string detail = folder.Version > 0 ? $"game folder v{folder.Version}" : "game folder";
-                var row = new TitleRow(key, folder.Name, detail, folder.Bytes, [folder.Path]) { IsFolder = true, Icon = folder.Icon };
+                string[] copyNotes = ordered.Skip(1).Select(o => o.Value.Version == folder.Version
+                    ? $"Another copy of this game folder is in '{o.Value.Path}'"
+                    : $"An older game folder, v{o.Value.Version}, is in '{o.Value.Path}'").ToArray();
+                var row = new TitleRow(key, folder.Name, detail, folder.Bytes, [folder.Path]) { IsFolder = true, Icon = folder.Icon, Notes = copyNotes };
                 if (previous.TryGetValue(key, out var known))
-                    row = known with { Name = row.Name, Detail = row.Detail, InputBytes = row.InputBytes, Icon = row.Icon };
+                    row = known with { Name = row.Name, Detail = row.Detail, InputBytes = row.InputBytes, Icon = row.Icon, Notes = row.Notes };
                 _rows.Add(row);
                 _gameFolders[key] = folder;
             }
             if (_bestFirst)
                 _rows = BestFirst(_rows);
-            _issues = set.Problems.Concat(folderProblems).ToList();
+            _issues = Grouped(set.Problems.Concat(folderProblems));
             _titleNotes = set.Notes.ToList();
             _rows = _rows.OrderBy(r => r.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
             if (_bestFirst)

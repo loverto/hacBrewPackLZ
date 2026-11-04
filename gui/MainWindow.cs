@@ -14,6 +14,8 @@ internal sealed class MainWindow : AppWindow
     private readonly Button _chooseKeys;
     private readonly Button _analyze;
     private readonly Button _compress;
+    /// <summary>In sight beside Compress, as the games don't have to be compressed first: the Switch app does it as it installs them.</summary>
+    private readonly Button _send;
     private readonly Button _stop;
     private readonly Button _details;
     private readonly Button _showOutput;
@@ -45,7 +47,7 @@ internal sealed class MainWindow : AppWindow
         CreateTopLevel(AppInfo.Name, 1020, 640, null);
 
         _list = Add(new TitleList(row => _session.Toggle(row), all => _session.SelectAll(all), row => _session.Remove(row), issue => _session.Remove(issue), Explorer.Show,
-            ShowNotes, ShowCompressed));
+            ShowNotes, ShowHidden));
         _addFiles = Add(new Button("Add files", ButtonStyle.Secondary, AddFiles, Glyph.Add));
         _addFolder = Add(new Button("Add folder", ButtonStyle.Secondary, AddFolder, Glyph.Folder));
         _search = Add(new Button("Search a location", ButtonStyle.Secondary, OpenSearch, Glyph.Search));
@@ -56,6 +58,7 @@ internal sealed class MainWindow : AppWindow
         _details = Add(new Button("Details", ButtonStyle.Ghost, ToggleDetails, Glyph.Log));
         _analyze = Add(new Button("Analyze", ButtonStyle.Secondary, () => _session.Analyze()));
         _compress = Add(new Button("Compress", ButtonStyle.Primary, PressCompress) { Menu = OpenCompressMenu });
+        _send = Add(new Button("Send to Switch", ButtonStyle.Secondary, SendToSwitch, Glyph.Send));
         _stop = Add(new Button("Stop", ButtonStyle.Secondary, () => _session.Stop()));
         _showOutput = Add(new Button("Show in folder", ButtonStyle.Ghost, ShowLastOutput, Glyph.FolderOpen));
         _progress = Add(new ProgressLine());
@@ -143,7 +146,7 @@ internal sealed class MainWindow : AppWindow
         var items = new List<(string, char, Action)>
         {
             (repack ? "Repack" : "Compress", Glyph.Download, Compress),
-            ("Send to Switch", Glyph.FolderOpen, SendToSwitch),
+            ("Send to Switch", Glyph.Send, SendToSwitch),
         };
         if (_state.Rows.Any(r => r.Selected && !r.IsFolder && !r.IsDone(BatchMode.Extract)))
             items.Add(("Extract to folders", Glyph.Folder, () => _session.Extract()));
@@ -271,7 +274,7 @@ internal sealed class MainWindow : AppWindow
     {
         bool idle = !_state.IsBusy;
         _addFiles.Enabled = _addFolder.Enabled = _search.Enabled = _options.Enabled = _more.Enabled = _add.Enabled = idle;
-        _analyze.Enabled = idle;
+        _analyze.Enabled = _send.Enabled = idle;
         // The arrow still works when the big button has nothing to do.
         _compress.Enabled = idle && _state.Rows.Length > 0;
         _compress.MainEnabled = _sendNext || _state.Rows.Any(r => r.LeftToCompress(Compressing));
@@ -283,7 +286,7 @@ internal sealed class MainWindow : AppWindow
             return;
         bool paged = _page is not null;
         _back.Visible = paged && _page!.CanGoBack;
-        foreach (var widget in new Widget[] { _list, _add, _options, _more, _chooseKeys, _analyze, _compress, _stop, _details, _showOutput, _progress, _log, _addFiles, _addFolder, _search })
+        foreach (var widget in new Widget[] { _list, _add, _options, _more, _chooseKeys, _analyze, _compress, _send, _stop, _details, _showOutput, _progress, _log, _addFiles, _addFolder, _search })
             widget.Visible = !paged;
         if (paged)
         {
@@ -321,8 +324,12 @@ internal sealed class MainWindow : AppWindow
         _barShown = _state.Rows.Length + _state.Issues.Length > 0 || busy && _state.Activity != SessionActivity.Reading;
 
         bool listed = _state.Rows.Length > 0;
-        _stop.Visible = busy && _barShown;
+        // Reading games onto an empty list has no bar, so its Stop goes under what it says in the middle.
+        bool readingAlone = !_barShown && _state.Activity == SessionActivity.Reading;
+        _stop.Visible = busy && (_barShown || readingAlone);
         _compress.Visible = !busy && listed;
+        // Once Compress has become Send to Switch, it's said once.
+        _send.Visible = !busy && listed && !_sendNext;
         // Only while a ticked game can use it, rather than greyed out.
         _analyze.Visible = !busy && _state.Rows.Any(r => r.Selected && r.NeedsEstimate && !r.IsCompressed);
         _details.Visible = _barShown && (busy || _state.Log.Length > 0);
@@ -379,9 +386,14 @@ internal sealed class MainWindow : AppWindow
             _addFolder.Bounds = new Rect(_addFiles.Bounds.Right + S(8), y, widths[1], S(36));
             _search.Bounds = new Rect(_addFolder.Bounds.Right + S(8), y, widths[2], S(36));
         }
+        if (readingAlone)
+        {
+            int stopWidth = Math.Max(_stop.PreferredWidth(), S(120));
+            _stop.Bounds = new Rect(card.X + (card.W - stopWidth) / 2, card.Y + card.H / 2 + S(22), stopWidth, S(36));
+        }
 
         TestLayout.Write(this, ("add", _add), ("options", _options), ("more", _more), ("compress", _compress), ("analyze", _analyze),
-            ("stop", _stop), ("details", _details), ("show_output", _showOutput), ("add_files", _addFiles), ("add_folder", _addFolder), ("search", _search));
+            ("stop", _stop), ("send", _send), ("details", _details), ("show_output", _showOutput), ("add_files", _addFiles), ("add_folder", _addFolder), ("search", _search));
     }
 
     /// <summary>A page's card where the list goes, and the bar along the bottom with its buttons, the way the list has them.</summary>
@@ -408,9 +420,10 @@ internal sealed class MainWindow : AppWindow
     {
         _details.Text = compact ? "" : "Details";
         _showOutput.Text = compact ? "" : "Show in folder";
+        _send.Text = compact ? "" : "Send to Switch";
         int x = _bar.Right - S(16);
         int y = _bar.Y + (_bar.H - S(36)) / 2;
-        foreach (var button in new[] { _stop, _compress, _analyze, _details, _showOutput })
+        foreach (var button in new[] { _stop, _compress, _send, _analyze, _details, _showOutput })
         {
             if (!button.Visible)
                 continue;
@@ -434,8 +447,10 @@ internal sealed class MainWindow : AppWindow
         }
         else
         {
-            int titleWidth = TextWidth(AppInfo.Name, Fonts.Title);
-            g.Text(AppInfo.Name, new Rect(pad + S(4), S(16), titleWidth + S(4), S(34)), Fonts.Title, p.Text);
+            // The program's name, or the welcome, which says it.
+            string title = _page?.Title ?? AppInfo.Name;
+            int titleWidth = TextWidth(title, Fonts.Title);
+            g.Text(title, new Rect(pad + S(4), S(16), titleWidth + S(4), S(34)), Fonts.Title, p.Text);
             g.Text(AppInfo.Version, new Rect(pad + S(4) + titleWidth + S(10), S(21), S(60), S(30)), Fonts.Small, p.Faint);
         }
         if (_page is not null)
@@ -551,7 +566,8 @@ internal sealed class MainWindow : AppWindow
         return s.Rows.Length > 0
             ? (s.Rows.Count(r => r.Selected) is var ticked && ticked < s.Rows.Length
                 ? $"{ticked} of {s.Rows.Length} games ticked, {ProgressReporter.Format(s.Rows.Where(r => r.Selected).Sum(r => r.InputBytes))}"
-                : $"{s.Rows.Length} game{(s.Rows.Length == 1 ? "" : "s")}, {ProgressReporter.Format(s.Rows.Sum(r => r.InputBytes))}", p.Text, Fonts.Strong, $"Analyze shows how small they'd get, without writing anything.  {output}.")
+                : $"{s.Rows.Length} game{(s.Rows.Length == 1 ? "" : "s")}, {ProgressReporter.Format(s.Rows.Sum(r => r.InputBytes))}", p.Text, Fonts.Strong,
+                "Compress them here, or send them to the Switch as they are: " + OptionCatalog.SendAsTheyAre)
             : ("", p.Text, Fonts.Body, output + ".");
     }
 
@@ -601,11 +617,12 @@ internal sealed class MainWindow : AppWindow
         _ = new NotePopup(this, button, row.Notes);
     }
 
-    private void ShowCompressed(bool show)
+    /// <summary>What the list's notes say is hidden, compressed games or files that can't be used, shown or hidden again.</summary>
+    private void ShowHidden(string flag, bool show)
     {
-        _session.Settings.Set("--showcompressed", show ? "1" : "0");
+        _session.Settings.Set(flag, show ? "1" : "0");
         _session.Settings.Save();
-        _session.OptionChanged("--showcompressed");
+        _session.OptionChanged(flag);
     }
 
     private void AddFiles()
@@ -638,7 +655,14 @@ internal sealed class MainWindow : AppWindow
     {
         var store = new SettingsStore(_session);
         OpenPage(new FormPage(this, "Options", OptionCatalog.GeneralGroups, store, [new FormAction("Done", ButtonStyle.Primary, () => null)],
-            _ => _session.CheckForUpdates(), _ => _state.UpdateNote));
+            option =>
+            {
+                if (option == OptionCatalog.ShowWelcome)
+                    OpenPage(new WelcomePage(this, _session));
+                else
+                    _session.CheckForUpdates();
+            },
+            option => option == OptionCatalog.CheckForUpdates ? _state.UpdateNote : null));
     }
 
     private void OpenMore()

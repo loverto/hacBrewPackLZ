@@ -119,6 +119,7 @@ internal sealed class Options
                 case "--hidesmall": o.HideSmall = true; break;
                 case "--noautoupdate": break; // only means something to the home screen and the GUI
                 case "--showcompressed": break; // the same
+                case "--showunusable": break; // the same
                 case "--only": o.OnlyTitles.AddRange(ParseList(Value())); break;
                 case "--skip": o.SkipTitles.AddRange(ParseList(Value())); break;
                 default: throw new ToolException($"Unknown option {arg} (use --help)");

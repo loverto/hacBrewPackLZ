@@ -395,6 +395,8 @@ private:
     void quietenWorker();
     void stopAnalyst();
     void checkScanStop();
+    bool lookingThroughThisList() const;
+    void stopLooking();
     void startAnalyzing();
     void startWhatsDue();
     void startUpdateCheck(bool byHand);
@@ -684,6 +686,10 @@ private:
     bool _autoAnalyze[TabCount] = {true, true, false};
     /// A list coming up gives way to the one on the screen, without taking analyzing with it.
     std::atomic<bool> _scanStop{false};
+    /// B was pressed while the list on the screen was being looked through: what's been found stays, and it isn't looked through again until it's refreshed.
+    std::atomic<bool> _scanStoppedByHand{false};
+    /// For the screen to say so, as it can only be said from there.
+    std::atomic<bool> _sayStoppedLooking{false};
     std::atomic<bool> _scanned[TabCount] = {{false}, {false}, {true}};
     bool _scanWanted[TabCount] = {false, false, false};
     std::atomic<int> _scanningTab{-1};

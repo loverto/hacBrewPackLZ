@@ -3,7 +3,7 @@ namespace HacBrewPackLz;
 /// <summary>The list on the main window: a title per row, then anything that couldn't be used, and then how many are hidden. What there is to
 /// know about a title is behind the info button at the end of its row.</summary>
 internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll, Action<TitleRow> remove, Action<InputIssue> removeIssue, Action<string> showOutput,
-    Action<TitleRow, Rect> showNotes, Action<bool> showCompressed) : Widget
+    Action<TitleRow, Rect> showNotes, Action<string, bool> showHidden) : Widget
 {
     private const int TickColumn = 40;
     private const int TickSize = 18;
@@ -35,8 +35,8 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
     private InputIssue[] _issues = [];
     private string[] _notes = [];
     /// <summary>Which of the notes says how many compressed games are hidden or shown, with a link at its end to change that.</summary>
-    private int _hiddenNote = -1;
-    private string _hiddenLink = "";
+    /// <summary>The notes about what's hidden, by where they are among the notes: what the link says, and the setting it changes.</summary>
+    private readonly Dictionary<int, (string link, string flag, bool show)> _links = [];
     private bool _busy;
     /// <summary>What's being read, while files are, so an empty list says so rather than asking for files.</summary>
     private string? _reading;
@@ -63,24 +63,26 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
         _rows = state.Rows;
         _issues = state.Issues;
         _notes = state.Notes;
-        _hiddenNote = -1;
-        _hiddenLink = "";
+        _links.Clear();
         var hidden = new List<string>();
+        void Linked(string text, string link, string flag, bool show)
+        {
+            _links[_notes.Length + hidden.Count] = (link, flag, show);
+            hidden.Add(text);
+        }
         int compressed = state.HiddenCompressed > 0 ? state.HiddenCompressed : state.ShownCompressed;
         if (compressed > 0 && !state.IsBusy)
-        {
-            hidden.Add($"{compressed} already compressed {(compressed == 1 ? "game is" : "games are")} {(state.HiddenCompressed > 0 ? "hidden" : "shown")}. ");
-            _hiddenLink = state.HiddenCompressed > 0 ? "Show them" : "Hide them";
-        }
+            Linked($"{compressed} already compressed {(compressed == 1 ? "game is" : "games are")} {(state.HiddenCompressed > 0 ? "hidden" : "shown")}. ",
+                state.HiddenCompressed > 0 ? "Show them" : "Hide them", "--showcompressed", state.HiddenCompressed > 0);
+        int unusable = state.HiddenUnusable > 0 ? state.HiddenUnusable : state.ShownUnusable;
+        if (unusable > 0 && !state.IsBusy)
+            Linked($"{unusable} {(unusable == 1 ? "file" : "files")} found in folders can't be used, and {(unusable == 1 ? "is" : "are")} {(state.HiddenUnusable > 0 ? "hidden" : "shown")}. ",
+                state.HiddenUnusable > 0 ? "Show them" : "Hide them", "--showunusable", state.HiddenUnusable > 0);
         if (state.HiddenSmall > 0)
             hidden.Add($"{state.HiddenSmall} {(state.HiddenSmall == 1 ? "game" : "games")} under 1 MB {(state.HiddenSmall == 1 ? "is" : "are")} hidden, as Options says");
         // Said even when nothing else is listed, as a list with every game hidden would otherwise look as if nothing had been found.
         if (hidden.Count > 0)
-        {
-            if (_hiddenLink.Length > 0)
-                _hiddenNote = _notes.Length;
             _notes = [.. _notes, .. hidden];
-        }
         _busy = state.IsBusy;
         _reading = state.Activity == SessionActivity.Reading ? state.ReadingText : null;
         _send = state.Activity == SessionActivity.Sending ? state.Send : null;
@@ -287,7 +289,7 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
     private void PaintNote(Gfx g, int index, Rect r)
     {
         var p = Theme.P;
-        bool link = index - _rows.Length - _issues.Length == _hiddenNote;
+        bool link = _links.ContainsKey(index - _rows.Length - _issues.Length);
         g.Icon(Glyph.Info, new Rect(r.X + S(14), r.Y, S(20), r.H), 13, p.Faint);
         var text = new Rect(r.X + S(44), r.Y, r.W - S(60), r.H);
         g.Text(_notes[index - _rows.Length - _issues.Length], text, Fonts.Small, p.Faint);
@@ -296,7 +298,7 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
         // Only the link can be clicked, and it keeps its size under the mouse: it's underlined instead.
         var at = LinkArea(index, r);
         bool hovered = _hoverIndex == index && _hoverPart == Part.Hidden && !_busy;
-        g.Text(_hiddenLink, at, Fonts.Small, p.Accent);
+        g.Text(_links[index - _rows.Length - _issues.Length].link, at, Fonts.Small, p.Accent);
         if (hovered)
             g.Fill(new Rect(at.X, at.Y + at.H / 2 + S(8), at.W, 1), p.Accent);
     }
@@ -304,7 +306,8 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
     private Rect LinkArea(int index, Rect r)
     {
         int left = r.X + S(44) + Window.TextWidth(_notes[index - _rows.Length - _issues.Length], Fonts.Small);
-        return new Rect(left, r.Y, Window.TextWidth(_hiddenLink, Fonts.Small), r.H);
+        string link = _links.TryGetValue(index - _rows.Length - _issues.Length, out var found) ? found.link : "";
+        return new Rect(left, r.Y, Window.TextWidth(link, Fonts.Small), r.H);
     }
 
     private Rect TickBox(Rect row) => new(row.X + (S(TickColumn) + S(12) - S(TickSize)) / 2, row.Y + (row.H - S(TickSize)) / 2, S(TickSize), S(TickSize));
@@ -412,7 +415,7 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
                 return (i, Part.Output);
             if (i < _rows.Length && _rows[i].Notes.Length > 0 && InfoButton(row).Contains(x, y))
                 return (i, Part.Info);
-            if (i == _rows.Length + _issues.Length + _hiddenNote && _hiddenNote >= 0 && LinkArea(i, row).Contains(x, y))
+            if (_links.ContainsKey(i - _rows.Length - _issues.Length) && LinkArea(i, row).Contains(x, y))
                 return (i, Part.Hidden);
             if (i < _rows.Length && x < Bounds.X + S(TickColumn) + S(12))
                 return (i, Part.Tick);
@@ -494,7 +497,8 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
         }
         else if (part == Part.Hidden)
         {
-            showCompressed(_hiddenLink == "Show them");
+            if (_links.TryGetValue(index - _rows.Length - _issues.Length, out var clicked))
+                showHidden(clicked.flag, clicked.show);
         }
     }
 

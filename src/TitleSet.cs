@@ -12,7 +12,14 @@ internal enum SectionPlan
 }
 
 /// <summary>A file that can't be used, with the reason.</summary>
-internal sealed record InputIssue(string Path, string Message);
+internal sealed record InputIssue(string Path, string Message)
+{
+    /// <summary>The files it's about: just the one, or, for several in a folder with the same problem, all of them, which go together.</summary>
+    public string[] Paths { get; init; } = [Path];
+
+    /// <summary>Turned up by going through a folder rather than added by itself, so it's left off the list unless that's asked for.</summary>
+    public bool FoundInFolder { get; init; }
+}
 
 /// <summary>What's known of a title from the start of its file.</summary>
 internal sealed record TitleSummary(ulong TitleId, byte Type, uint Version, ulong LinkedId, long Bytes, bool HoldsOnlyPart, string? Name, string? DisplayVersion, byte[]? Icon);
@@ -153,11 +160,20 @@ internal sealed class TitleSet : IDisposable
     }
 
     /// <summary>Opens every file. <paramref name="opened"/> hears how many of how many have been, as they are, from any thread.</summary>
-    public static TitleSet Load(IEnumerable<string> inputs, Keyset keyset, Action<int, int>? opened = null)
+    public static TitleSet Load(IEnumerable<string> inputs, Keyset keyset, Action<int, int>? opened = null, CancellationToken token = default)
     {
         var set = new TitleSet(keyset);
-        set.AddFiles(Expand(inputs, set.Problems), opened);
-        set.Group();
+        try
+        {
+            set.AddFiles(Expand(inputs, set.Problems, null, token), opened);
+            set.Group();
+        }
+        catch
+        {
+            // Stopped, or worse: whatever was opened gets closed.
+            set.Dispose();
+            throw;
+        }
         return set;
     }
 
@@ -221,7 +237,7 @@ internal sealed class TitleSet : IDisposable
 
     /// <summary>Turns files and folders into a list of files, searching folders and subfolders for game files. Given somewhere to put them, game
     /// folders go there instead of being searched.</summary>
-    public static List<string> Expand(IEnumerable<string> inputs, List<InputIssue> problems, List<string>? gameFolders = null)
+    public static List<string> Expand(IEnumerable<string> inputs, List<InputIssue> problems, List<string>? gameFolders = null, CancellationToken token = default)
     {
         var files = new List<string>();
         var seen = new HashSet<string>(LocalNames.PathComparer);
@@ -235,14 +251,19 @@ internal sealed class TitleSet : IDisposable
         {
             if (Directory.Exists(input))
             {
-                var folders = gameFolders is null ? [] : GameFolder.FindIn(input);
+                var folders = gameFolders is null ? [] : GameFolder.FindIn(input, token);
                 foreach (string folder in folders)
                 {
                     if (!gameFolders!.Contains(folder, LocalNames.PathComparer))
                         gameFolders!.Add(folder);
                 }
                 var everywhere = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, MatchCasing = MatchCasing.CaseInsensitive, AttributesToSkip = 0 };
-                var found = Directory.EnumerateFiles(input, "*", everywhere).Where(GameArchive.IsGameFile)
+                var found = Directory.EnumerateFiles(input, "*", everywhere)
+                    .Where(p =>
+                    {
+                        token.ThrowIfCancellationRequested();
+                        return GameArchive.IsGameFile(p);
+                    })
                     .Where(p => !folders.Any(f => p.StartsWith(f + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)))
                     .OrderBy(p => p, StringComparer.OrdinalIgnoreCase).ToList();
                 // What this tool already made is read too: when it's as new as what it was made from, the title is done.
@@ -286,11 +307,21 @@ internal sealed class TitleSet : IDisposable
         var opened = new OpenedFile[paths.Count];
         int done = 0;
         progress?.Invoke(0, paths.Count);
-        Together(paths.Count, i =>
+        try
         {
-            opened[i] = OpenFile(paths[i]);
-            progress?.Invoke(Interlocked.Increment(ref done), paths.Count);
-        });
+            Together(paths.Count, i =>
+            {
+                opened[i] = OpenFile(paths[i]);
+                progress?.Invoke(Interlocked.Increment(ref done), paths.Count);
+            });
+        }
+        catch
+        {
+            // Stopped part way: what's open of it is closed, as it never got as far as the set.
+            foreach (var file in opened)
+                file?.Archive?.Dispose();
+            throw;
+        }
         foreach (var file in opened)
         {
             if (file.Archive is not null)

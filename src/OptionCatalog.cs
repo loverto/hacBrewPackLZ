@@ -109,6 +109,11 @@ internal static class OptionCatalog
             Default = "1", DefaultApplies = true,
             CommandHelp = "Leave out games under 1 MB with no update or DLC, like forwarders. On to begin with on the home screen and in the GUI",
         },
+        new("--showunusable", "Hide files that can't be used", OptionKind.Toggle, 0,
+            "Leaves off the list what going through folders turned up that can't be used, like files that aren't games or can't be read. The bottom of the list says how many are hidden. A file added by itself always says what's wrong with it.")
+        {
+            Inverted = true, CommandHelp = "On the home screen and in the GUI, list the files found in folders that can't be used",
+        },
         new("--showcompressed", "Hide compressed games", OptionKind.Toggle, 0,
             "Leaves games off the list when they're already compressed, as when the copy this tool made is beside the original. The bottom of the list says how many are hidden.")
         {
@@ -293,12 +298,19 @@ internal static class OptionCatalog
         Verb = "Check now",
     };
 
+    /// <summary>What came up the first time it opened, again, as on the Switch.</summary>
+    public static readonly OptionSpec ShowWelcome = new("show-welcome", "Welcome screen", OptionKind.Action, 0,
+        "Shows what came up the first time this was opened, with the most important settings all in one place.")
+    {
+        Verb = "Show it",
+    };
+
     /// <summary>
     /// The groups a list of titles uses, leaving out what only building from folders needs, with checking for updates
     /// beside the setting that does it by itself.
     /// </summary>
     public static readonly OptionGroup[] GeneralGroups =
-        [Compression, Worthwhile, Output, Keys, Versions, Updates with { Options = [.. Updates.Options, CheckForUpdates] }];
+        [Compression, Worthwhile, Output, Keys, Versions, Updates with { Title = "This app", Options = [.. Updates.Options, CheckForUpdates, ShowWelcome] }];
 
     public static IEnumerable<OptionSpec> AllOptions => Groups.SelectMany(g => g.Options);
 
@@ -313,7 +325,11 @@ internal static class OptionCatalog
 
     public const string WelcomeIntro =
         "It stores games compressed, in the form the firmware itself reads, so they take up less room and play just the same. " +
-        "Add games, tick the ones you want and compress them. Your own files are never changed.";
+        "Add games, tick the ones you want and compress them. Your own files are never changed. " +
+        "To put games on a Switch, there's no need to compress them first: send them as they are, and the Switch app compresses them as it installs them.";
+
+    /// <summary>What can be done with games on the list, said where the next step is, as Send to Switch is easy to miss.</summary>
+    public const string SendAsTheyAre = "the Switch app compresses them as it installs them.";
 
     public const string WelcomeWarning =
         "Games stored this way need firmware 12.0.0 or newer and sigpatches to start, and official updates won't install over them.";

@@ -83,13 +83,15 @@ internal sealed class GameFolder
     }
 
     /// <summary>Game folders in a folder and the folders in it, though not inside a game folder, which can hold anything.</summary>
-    public static List<string> FindIn(string root)
+    public static List<string> FindIn(string root, CancellationToken token = default)
     {
         var found = new List<string>();
         var pending = new Stack<string>();
         pending.Push(root);
         while (pending.Count > 0)
         {
+            // A whole drive can take a while, and being asked to stop shouldn't have to wait for the end of it.
+            token.ThrowIfCancellationRequested();
             string folder = pending.Pop();
             if (IsOne(folder))
             {

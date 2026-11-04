@@ -221,11 +221,23 @@ def main():
         console.press('down')
         console.press('enter')
         time.sleep(0.4)
-        report('a choice on the welcome is kept', 'welcomed=1' in open(settings, encoding='utf-8').read() and '--verify=1' in open(settings, encoding='utf-8').read(), open(settings, encoding='utf-8').read())
+        report('a choice on the welcome is kept', '--verify=1' in open(settings, encoding='utf-8').read(), open(settings, encoding='utf-8').read())
+        report('it waits for start before counting as seen', 'welcomed' not in open(settings, encoding='utf-8').read())
         console.press('enter')
         time.sleep(0.4)
         console.type('s')
         report('start leaves the welcome for the home screen', console.wait_for('Drop game files or folders'), ' / '.join(console.rows()))
+        time.sleep(0.4)
+        report('having been welcomed is kept', 'welcomed=1' in open(settings, encoding='utf-8').read())
+        # It can be had again, from the end of the options.
+        console.type('o')
+        time.sleep(0.4)
+        console.hold('down', 40)
+        time.sleep(0.4)
+        console.press('enter')
+        report('the options show the welcome again', console.wait_for('Welcome to hacBrewPackLZ', 5), ' / '.join(console.rows()))
+        console.type('s')
+        report('and start goes back to the list', console.wait_for('Drop game files or folders'), ' / '.join(console.rows()))
         time.sleep(2)
         report('stays open by itself', console.alive())
         check_layout(console, 'empty home screen', ['hacBrewPackLZ', 'Drop game files or folders', 'Options', 'More'])
@@ -233,6 +245,7 @@ def main():
 
         console.type(f'"{nsp}"')
         report('a dropped path is picked up', console.wait_for('Analyze'), ' / '.join(console.rows()))
+        report('it says games can go to the Switch as they are', console.wait_for('as they are', 5), ' / '.join(console.rows()))
         time.sleep(0.5)
         rows = console.rows()
         title_row = next((r for r in rows if 'base v' in r or 'DLC v' in r), '')
@@ -304,16 +317,15 @@ def main():
 
         console.type('o')
         report('options open', console.wait_for('Compression level'), ' / '.join(console.rows()))
-        for key, last in [('down', 'Check for updates'), ('up', 'Compress game data')]:
+        for key, last in [('down', 'Welcome screen'), ('up', 'Compress game data')]:
             console.hold(key, 40)
             time.sleep(1)
             rows = console.rows()
             report(f'holding {key} goes through every option to {last}', last in console.pointed() and not any("Couldn't find" in r for r in rows),
                    ' / '.join(r for r in rows if r))
             if key == 'down':
-                # Not pressed: it would ask the real site.
-                report('checking for updates is the last option, done with Enter', any('Enter Check now' in r for r in rows), ' / '.join(r for r in rows if r))
-                console.shot('options_check_for_updates')
+                report('the welcome screen is the last option, shown with Enter', any('Enter Show it' in r for r in rows), ' / '.join(r for r in rows if r))
+                console.shot('options_last')
         for width, height in [(900, 600), (560, 340)]:
             console.resize(width, height)
             rows = check_layout(console, 'options', ['hacBrewPackLZ'])

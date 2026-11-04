@@ -450,11 +450,26 @@ void App::startWhatsDue() {
         _scanWanted[tab] = true;
         _scanningTab = tab;
         runInBackground(JobKind::Scanning, [this, tab] {
+            _scanStoppedByHand = false;
             try {
                 if (tab == TabInstalled)
                     scanInstalled();
                 else
                     scanFiles();
+            } catch (const Cancelled&) {
+                // Having given way to another list, it picks up again afterwards. Stopped with B, what's been found is the list until it's refreshed.
+                if (!_scanStoppedByHand.exchange(false))
+                    throw;
+                std::vector<std::string> roots = tab == TabFiles ? fileRoots() : std::vector<std::string>();
+                {
+                    sys::Lock lock(_mutex);
+                    if (tab == TabFiles)
+                        showIndexRowsLocked(indexedPathsLocked(roots), true);
+                    sortRowsLocked();
+                    _dirty = true;
+                }
+                logLine(tab == TabInstalled ? "Stopped looking through the installed games" : "Stopped looking for game files");
+                _sayStoppedLooking = true;
             } catch (const std::exception& e) {
                 // Trying again straight away wouldn't change anything, so it counts as done.
                 logLine(std::string("Couldn't go through the list: ") + e.what());

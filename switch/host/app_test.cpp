@@ -2982,6 +2982,34 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         sys::removeFile(root + "/data/list.cache");
     }
 
+    // A list that's taking a while, as a big drive would, stops with B, rather than the app, and stays stopped until it's refreshed.
+    {
+        sys::makeDirectories(root + "/sd/many");
+        for (int i = 0; i < 1500; i++)
+            writeText(root + "/sd/many/" + format("nothing %d.nsp", i), "not a game");
+        auto console = freshConsole();
+        HostPlatform platform(root, keys, console.get());
+        App app(platform);
+        app.start();
+        Person person(app, shots);
+        person.waitUntilIdle();
+        person.press(ButtonR);
+        person.waitFor([&] { return app.snapshot().scanning; }, 5);
+        person.shot("real_files_looking");
+        person.press(ButtonB);
+        report("B while looking doesn't quit", !app.wantsToQuit());
+        person.waitFor([&] { return !app.snapshot().scanning && app.snapshot().toast.find("Stopped looking") == 0; }, 10);
+        report("it stops looking, and says so", !app.snapshot().scanning && app.snapshot().toast.find("Stopped looking") == 0, app.snapshot().toast);
+        person.shot("real_files_stopped");
+        person.waitUntilIdle();
+        std::string log = readText(root + "/data/log.txt");
+        report("and doesn't start again by itself", log.find("Stopped looking for game files") != std::string::npos && log.find("of them opened") == std::string::npos,
+               log.substr(log.size() > 300 ? log.size() - 300 : 0));
+        report("after which B quits as before", (person.press(ButtonB), app.wantsToQuit() || !app.snapshot().dialog.empty()));
+        sys::removeTree(root + "/sd/many");
+        sys::removeFile(root + "/data/list.cache");
+    }
+
     // Games that small with nothing else to them are hidden, unless that's turned off.
     {
         auto console = freshConsole();

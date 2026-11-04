@@ -300,6 +300,18 @@ void App::analyzeAgain() {
     showToast(count == 1 ? "Analyzing it again" : format("Analyzing %d games again", count));
 }
 
+/// Whether the list on the screen is being looked through right now, which B stops.
+bool App::lookingThroughThisList() const { return _jobKind == JobKind::Scanning && _scanningTab == _tab; }
+
+/// A big USB drive, or a PC sharing a lot, can take a while to go through. What's been found by then stays, ready to work with.
+void App::stopLooking() {
+    if (!lookingThroughThisList())
+        return;
+    _scanStoppedByHand = true;
+    _scanStop = true;
+    _dirty = true;
+}
+
 void App::refreshList() {
     quietenWorker();
     if (_tab == TabInstalled) {

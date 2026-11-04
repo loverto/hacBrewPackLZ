@@ -250,7 +250,8 @@ internal sealed class WelcomePage : Page
         _start = Add(new Button("Start", ButtonStyle.Primary, window.ClosePage));
     }
 
-    public override string Title => AppInfo.Name;
+    /// <summary>Said at the top of the window, where its name goes, so the card has room for everything without scrolling.</summary>
+    public override string Title => OptionCatalog.Welcome.Title;
     public override bool CanGoBack => false;
     public override (string name, Widget widget)[] Named => [("start", _start)];
 
@@ -271,7 +272,7 @@ internal sealed class WelcomePage : Page
     }
 
     private int IntroHeight() =>
-        S(20) + S(34) + S(6) + Window.TextHeight(OptionCatalog.WelcomeIntro, Fonts.Body, _width) + S(10)
+        S(20) + Window.TextHeight(OptionCatalog.WelcomeIntro, Fonts.Body, _width) + S(10)
         + Window.TextHeight(OptionCatalog.WelcomeWarning, Fonts.Body, _width) + S(18);
 
     public override void Layout(Rect card, Rect bar)
@@ -292,8 +293,6 @@ internal sealed class WelcomePage : Page
         g.FillRound(card, S(10), p.Surface);
         g.Clip(_view);
         int y = card.Y + S(20) - _scroll.Offset;
-        g.Text(OptionCatalog.Welcome.Title, new Rect(_left, y, _width, S(34)), Fonts.Heading, p.Text);
-        y += S(34) + S(6);
         int introHeight = Window.TextHeight(OptionCatalog.WelcomeIntro, Fonts.Body, _width);
         g.Text(OptionCatalog.WelcomeIntro, new Rect(_left, y, _width, introHeight), Fonts.Body, p.Text, TextFlags.WordBreak | TextFlags.EditControl | TextFlags.NoPrefix);
         y += introHeight + S(10);
@@ -326,6 +325,7 @@ internal sealed class SearchPage : Page
     private readonly List<FoundFile> _found = [];
     private CancellationTokenSource? _stop;
     private volatile bool _searching;
+    private bool _stopped;
     private int _refreshPending;
     private string _status = "";
 
@@ -335,7 +335,14 @@ internal sealed class SearchPage : Page
         _location = Add(new TextField("Folder or drive to search"));
         _location.Value = s_lastLocation ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
         _browse = Add(new Button("Browse", ButtonStyle.Secondary, Browse));
-        _go = Add(new Button("Search", ButtonStyle.Secondary, () => StartSearch()));
+        // Search, or Stop while it's searching, as a whole drive can take a while.
+        _go = Add(new Button("Search", ButtonStyle.Secondary, () =>
+        {
+            if (_searching)
+                StopSearch();
+            else
+                StartSearch();
+        }));
         _filter = Add(new TextField("Filter by name"));
         _filter.Changed = ApplyFilter;
         _list = Add(new FoundList(UpdateAddButton));
@@ -406,6 +413,7 @@ internal sealed class SearchPage : Page
     private void StartSearch()
     {
         _stop?.Cancel();
+        _stopped = false;
         string root = _location.Value.Trim().Trim('"');
         s_lastLocation = root;
         lock (_gate)
@@ -426,6 +434,14 @@ internal sealed class SearchPage : Page
         UpdateAddButton();
         var worker = new Thread(() => Search(root, stop.Token)) { IsBackground = true, Name = "Search" };
         worker.Start();
+    }
+
+    private void StopSearch()
+    {
+        _stop?.Cancel();
+        _searching = false;
+        _stopped = true;
+        UpdateAddButton();
     }
 
     private void Search(string root, CancellationToken token)
@@ -489,13 +505,14 @@ internal sealed class SearchPage : Page
 
     private void UpdateAddButton()
     {
+        _go.Text = _searching ? "Stop" : "Search";
         var visible = _list.Files;
         int chosen = visible.Count(f => f.Chosen);
         _addButton.Text = chosen == 1 ? "Add 1 file" : $"Add {chosen} files";
         _addButton.Enabled = chosen > 0;
         _selectAll.Text = visible.Count > 0 && chosen == visible.Count ? "Select none" : "Select all";
         long bytes = visible.Where(f => f.Chosen).Sum(f => f.Size);
-        _status = (_searching ? "Searching…  " : "") + $"{visible.Count} found" + (chosen > 0 ? $", {ProgressReporter.Format(bytes)} chosen" : "");
+        _status = (_searching ? "Searching…  " : _stopped ? "Stopped.  " : "") + $"{visible.Count} found" + (chosen > 0 ? $", {ProgressReporter.Format(bytes)} chosen" : "");
         Window.Relayout();
         Window.Invalidate();
     }

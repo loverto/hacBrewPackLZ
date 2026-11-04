@@ -510,9 +510,9 @@ public sealed class MainActivity : Activity
                 break;
             case TitleAdapter.Item.Note { Link.Length: > 0 } note:
                 bool show = note.Link == "Show them";
-                _session.Settings.Set("--showcompressed", show ? "1" : "0");
+                _session.Settings.Set(note.Flag, show ? "1" : "0");
                 _session.Settings.Save();
-                _session.OptionChanged("--showcompressed");
+                _session.OptionChanged(note.Flag);
                 break;
         }
     }

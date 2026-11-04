@@ -74,12 +74,9 @@ internal sealed class Tui
         _welcomeOptions = [.. OptionCatalog.Welcome.Options, StartSpec];
         _session.Changed += () => _dirty = true;
         // It only comes the once, however it's left: everything on it is under Options too.
+        // Only leaving it counts as having seen it: quitting from it brings it back next time, as in the GUI.
         if (!_session.Settings.Welcomed)
-        {
             _view = View.Welcome;
-            _session.Settings.Welcomed = true;
-            _session.Settings.Save();
-        }
     }
 
     public static int Run(IReadOnlyList<string> inputs)
@@ -186,6 +183,9 @@ internal sealed class Tui
     /// </summary>
     private static int KeepInView(int first, int selected, int visible, int count) =>
         Math.Clamp(Math.Clamp(first, selected - visible + 1, selected), 0, Math.Max(count - visible, 0));
+
+    private static string Unusable(int count) =>
+        $"{count} {(count == 1 ? "file" : "files")} found in folders can't be used, and {(count == 1 ? "is" : "are")} hidden. Options can show them";
 
     private static bool IsLongJob(SessionActivity activity) =>
         activity is SessionActivity.Compressing or SessionActivity.Extracting or SessionActivity.Verifying;
@@ -422,11 +422,13 @@ internal sealed class Tui
         message.Add(("Drop game files or folders on this window", Sgr.Strong));
         message.Add(("", ""));
         message.Add(("NSP, NSZ, XCI and XCZ. Your originals are never changed.", Sgr.Dim));
-        if (s.HiddenCompressed > 0 || s.HiddenSmall > 0)
+        if (s.HiddenCompressed > 0 || s.HiddenSmall > 0 || s.HiddenUnusable > 0)
         {
             message.Add(("", ""));
             if (s.HiddenCompressed > 0)
                 message.Add(($"{s.HiddenCompressed} already compressed {(s.HiddenCompressed == 1 ? "game is" : "games are")} hidden. Options can show them.", ""));
+            if (s.HiddenUnusable > 0)
+                message.Add((Unusable(s.HiddenUnusable) + ".", ""));
             if (s.HiddenSmall > 0)
                 message.Add(($"{s.HiddenSmall} {(s.HiddenSmall == 1 ? "game" : "games")} under 1 MB hidden, as Options says.", ""));
         }
@@ -502,6 +504,8 @@ internal sealed class Tui
             notes.AddRange(s.Rows[_selected].Notes);
         if (s.HiddenCompressed > 0)
             notes.Add($"{s.HiddenCompressed} already compressed {(s.HiddenCompressed == 1 ? "game is" : "games are")} hidden. Options can show them");
+        if (s.HiddenUnusable > 0)
+            notes.Add(Unusable(s.HiddenUnusable));
         if (s.HiddenSmall > 0)
             notes.Add($"{s.HiddenSmall} {(s.HiddenSmall == 1 ? "game" : "games")} under 1 MB hidden");
         if (notes.Count > 0 && rows.Count < bottom - 1)
@@ -632,7 +636,7 @@ internal sealed class Tui
             return (s.Rows.Count(r => r.Selected) is var ticked && ticked < s.Rows.Length
                 ? $"{ticked} of {s.Rows.Length} games ticked, {ProgressReporter.Format(s.Rows.Where(r => r.Selected).Sum(r => r.InputBytes))}"
                 : $"{s.Rows.Length} game{(s.Rows.Length == 1 ? "" : "s")}, {ProgressReporter.Format(s.Rows.Sum(r => r.InputBytes))}", Sgr.Strong,
-                $"A shows how small they'd get, without writing anything.  {output}.");
+                "C compresses them here, or S sends them to the Switch as they are: " + OptionCatalog.SendAsTheyAre);
         return ("", "", "");
     }
 
@@ -847,7 +851,7 @@ internal sealed class Tui
             OptionKind.Toggle => option.ToggleOn(value) != option.Inverted ? "On" : "Off",
             OptionKind.Slider or OptionKind.Choice => value.Length > 0 ? value : option.Default,
             // How checking went. Starting has nothing to say.
-            OptionKind.Action => option == StartSpec ? "" : _session.Snapshot().UpdateNote ?? "",
+            OptionKind.Action => option == OptionCatalog.CheckForUpdates ? _session.Snapshot().UpdateNote ?? "" : "",
             _ => value.Length > 0 ? value : option.Placeholder,
         };
     }
@@ -999,7 +1003,10 @@ internal sealed class Tui
             _input = "";
             _message = null;
             _session.AddInputs(found);
-            if (_view != View.Job)
+            // Games dropped on the welcome are as good as starting.
+            if (_view == View.Welcome)
+                LeaveOptions();
+            else if (_view != View.Job)
                 _view = View.Titles;
         }
         else if (_prompt == Prompt.Path)
@@ -1332,6 +1339,12 @@ internal sealed class Tui
                 {
                     LeaveOptions();
                 }
+                else if (option == OptionCatalog.ShowWelcome)
+                {
+                    _view = View.Welcome;
+                    _optionSelected = 0;
+                    _optionsFirst = 0;
+                }
                 else if (option.Kind == OptionKind.Action)
                 {
                     _session.CheckForUpdates();
@@ -1369,6 +1382,8 @@ internal sealed class Tui
         {
             _optionSelected = 0;
             _optionsFirst = 0;
+            _session.Settings.Welcomed = true;
+            _session.Settings.Save();
         }
         _view = View.Titles;
     }
