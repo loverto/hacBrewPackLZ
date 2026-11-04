@@ -301,14 +301,14 @@ internal sealed class Tui
         if (s.Rows.Length == 0)
             return [("P", "Type a path"), ("O", "Options"), ("M", "More"), ("Q", "Quit")];
         var hints = new List<(string key, string label)>();
-        if (s.Rows.Any(r => r.Selected && !r.IsDone(BatchMode.Convert)))
+        if (s.Rows.Any(r => r.LeftToCompress(Compressing)))
             hints.Add(("C", CompressLabel()));
         else if (SendNext(s))
             hints.Add(("S", "Send to Switch"));
         // Only while a ticked game can use it.
         if (s.Rows.Any(r => r.Selected && r.NeedsEstimate && !r.IsCompressed))
             hints.Add(("A", "Analyze"));
-        if (!s.Rows.Any(r => r.Selected && !r.IsDone(BatchMode.Convert)) && OutputToShow(s) is not null)
+        if (!s.Rows.Any(r => r.LeftToCompress(Compressing)) && OutputToShow(s) is not null)
             hints.Add(("F", "Show in folder"));
         hints.AddRange([("Space", "Tick"), ("O", "Options"), ("M", "More"), ("Q", "Quit")]);
         return hints.ToArray();
@@ -367,8 +367,10 @@ internal sealed class Tui
     }
 
     /// <summary>Everything ticked is compressed already, so what's left is putting it on the Switch.</summary>
-    private static bool SendNext(SessionSnapshot s) =>
-        !s.Rows.Any(r => r.Selected && !r.IsDone(BatchMode.Convert)) && s.Rows.Any(r => r.IsDone(BatchMode.Convert) || r.IsCompressed);
+    private bool SendNext(SessionSnapshot s) =>
+        !s.Rows.Any(r => r.LeftToCompress(Compressing)) && s.Rows.Any(r => r.Selected && (r.IsDone(BatchMode.Convert) || r.IsCompressed));
+
+    private bool Compressing => _session.Settings.Get("--nocompress") != "1";
 
     private string CompressLabel() => _session.Settings.Get("--nocompress") == "1" ? "Repack" : "Compress";
 
@@ -605,11 +607,13 @@ internal sealed class Tui
         if (s.Summary is not null)
             return (s.Summary, Sgr.For(s.SummaryLevel), output + ".");
         if (SendNext(s))
-            return ("Ready for the Switch", Sgr.Strong, "S shares the games with the Switch, which installs them from here. Space ticks a game to work on it again.");
+            return ("Ready for the Switch", Sgr.Strong, "S shares the games with the Switch, which installs them from here.");
         if (s.Rows.Length > 0 && !s.Rows.Any(r => r.Selected))
             return ("Nothing is ticked", Sgr.Strong, $"Space ticks the games to work on.  {output}.");
         if (s.Rows.Length > 0)
-            return ($"{s.Rows.Length} game{(s.Rows.Length == 1 ? "" : "s")}, {ProgressReporter.Format(s.Rows.Sum(r => r.InputBytes))}", Sgr.Strong,
+            return (s.Rows.Count(r => r.Selected) is var ticked && ticked < s.Rows.Length
+                ? $"{ticked} of {s.Rows.Length} games ticked, {ProgressReporter.Format(s.Rows.Where(r => r.Selected).Sum(r => r.InputBytes))}"
+                : $"{s.Rows.Length} game{(s.Rows.Length == 1 ? "" : "s")}, {ProgressReporter.Format(s.Rows.Sum(r => r.InputBytes))}", Sgr.Strong,
                 $"A shows how small they'd get, without writing anything.  {output}.");
         return ("", "", "");
     }

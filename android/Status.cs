@@ -84,8 +84,8 @@ internal static class Status
         }
 
         // Everything ticked is already compressed, so what's left is putting it on the Switch, which the big button then offers.
-        if (s.Rows.Length > 0 && !s.Rows.Any(r => r.Selected && !r.IsDone(BatchMode.Convert)) && s.Rows.Any(r => r.IsDone(BatchMode.Convert) || r.IsCompressed))
-            return ("Ready for the Switch", Tone.Normal, "Send to Switch shares the games over Wi-Fi, for the Switch to install. Tick a game to work on it again.");
+        if (!s.Rows.Any(r => r.LeftToCompress(!repack)) && s.Rows.Any(r => r.Selected && (r.IsDone(BatchMode.Convert) || r.IsCompressed)))
+            return ("Ready for the Switch", Tone.Normal, "Send to Switch shares the games over Wi-Fi, for the Switch to install.");
         if (s.Rows.Length > 0 && !s.Rows.Any(r => r.Selected))
             return ("Nothing is ticked", Tone.Normal, "Tick the games you want to work on.");
 
@@ -103,7 +103,9 @@ internal static class Status
         }
 
         return s.Rows.Length > 0
-            ? ($"{s.Rows.Length} game{(s.Rows.Length == 1 ? "" : "s")}, {ProgressReporter.Format(s.Rows.Sum(r => r.InputBytes))}", Tone.Normal,
+            ? (s.Rows.Count(r => r.Selected) is var ticked && ticked < s.Rows.Length
+                ? $"{ticked} of {s.Rows.Length} games ticked, {ProgressReporter.Format(s.Rows.Where(r => r.Selected).Sum(r => r.InputBytes))}"
+                : $"{s.Rows.Length} game{(s.Rows.Length == 1 ? "" : "s")}, {ProgressReporter.Format(s.Rows.Sum(r => r.InputBytes))}", Tone.Normal,
                 "Analyze shows how small they'd get, without writing anything.")
             : ("", Tone.Normal, output + ".");
     }

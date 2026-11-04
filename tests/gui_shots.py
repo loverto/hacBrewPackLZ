@@ -92,12 +92,38 @@ def client_size(hwnd):
     return rect.right, rect.bottom
 
 
+# The program the test started. Only its windows are looked for, so a copy someone has open is never touched.
+own_pid = None
+
+EnumWindowsProc = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+user32.EnumWindows.argtypes = [EnumWindowsProc, wt.LPARAM]
+user32.GetWindowThreadProcessId.argtypes = [wt.HWND, ctypes.POINTER(wt.DWORD)]
+user32.GetClassNameW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
+
+
 def find(cls, title, seconds=10):
+    """A window of the program the test started with this class and title, or of any program for Windows' own dialogs."""
     deadline = time.time() + seconds
     while time.time() < deadline:
-        hwnd = user32.FindWindowW(cls, title)
-        if hwnd:
-            return hwnd
+        found = []
+
+        def each(hwnd, _):
+            pid = wt.DWORD()
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            if own_pid is not None and pid.value != own_pid:
+                return True
+            name = ctypes.create_unicode_buffer(256)
+            user32.GetClassNameW(hwnd, name, 256)
+            text = ctypes.create_unicode_buffer(256)
+            user32.GetWindowTextW(hwnd, text, 256)
+            if name.value == cls and text.value == title:
+                found.append(hwnd)
+                return False
+            return True
+
+        user32.EnumWindows(EnumWindowsProc(each), 0)
+        if found:
+            return found[0]
         time.sleep(0.05)
     return None
 
@@ -138,13 +164,25 @@ class Layout:
                     for line in f:
                         parts = line.split()
                         if parts and parts[0] == name:
-                            x, y, w, h = map(int, parts[1:])
+                            x, y, w, h = map(int, parts[1:5])
                             return x, y, w, h
             except OSError:
                 pass
             if time.time() > deadline:
                 raise AssertionError(f'{name} is not on the window')
             time.sleep(0.1)
+
+    def text(self, name):
+        """What a button says, as the window last laid it out, or None while it isn't shown."""
+        try:
+            with open(layout_file, encoding='utf-8') as f:
+                for line in f:
+                    parts = line.rstrip('\n').split(' ', 5)
+                    if parts and parts[0] == name:
+                        return parts[5] if len(parts) > 5 else ''
+        except OSError:
+            pass
+        return None
 
     def middle(self, name):
         x, y, w, h = self.where(name)
@@ -196,7 +234,9 @@ def open_gui(tool, cwd, inputs, **env):
     if os.path.exists(layout_file):
         os.remove(layout_file)
     environment.update(env)
+    global own_pid
     process = subprocess.Popen([tool, *inputs], cwd=cwd, env=environment)
+    own_pid = process.pid
     window = find(WINDOW_CLASS, 'hacBrewPackLZ')
     return process, window
 
@@ -533,6 +573,50 @@ def walk_dialog(tool, keys, nsp):
     report('closes after the picker', finish(process, window))
 
 
+def walk_pick_compressed(tool, keys, work):
+    """
+    Someone picks only a game that's already compressed with Add files. It has to show up, ticked, with Send to Switch
+    to do next, rather than being hidden as a compressed copy beside its original would be, which looks like nothing
+    was picked at all.
+    """
+    made = [f for f in os.listdir(work) if '[LZ4]' in f and f.endswith('.nsp')]
+    if not made:
+        report('a compressed game to pick', False, 'compressing made none')
+        return
+    alone = os.path.join(work, 'picked')
+    os.makedirs(alone, exist_ok=True)
+    compressed = os.path.join(alone, made[0])
+    shutil.copyfile(os.path.join(work, made[0]), compressed)
+
+    process, window = open_gui(tool, keys, [])
+    if not window:
+        return
+    time.sleep(0.8)
+    click(window, *Layout(window).add_files())
+    dialog = find('#32770', 'Add game files', 5)
+    report('the picker opens for a compressed game', bool(dialog))
+    if dialog:
+        edit = dialog
+        for cls in ('ComboBoxEx32', 'ComboBox', 'Edit'):
+            edit = user32.FindWindowExW(edit, None, cls, None) if edit else None
+        if edit and type_name(edit, compressed):
+            user32.PostMessageW(dialog, WM_COMMAND, IDOK, 0)
+        deadline = time.time() + 15
+        while user32.IsWindow(dialog) and time.time() < deadline:
+            time.sleep(0.05)
+        if user32.IsWindow(dialog):
+            user32.PostMessageW(dialog, WM_COMMAND, IDCANCEL, 0)
+        layout = Layout(window)
+        deadline = time.time() + 15
+        while layout.text('compress') is None and time.time() < deadline:
+            time.sleep(0.2)
+        time.sleep(0.5)
+        shot(window, 'picked_compressed')
+        report('a compressed game picked on its own is listed, ready to send', layout.text('compress') == 'Send to Switch', str(layout.text('compress')))
+    report('closes after picking a compressed game', finish(process, window))
+    shutil.rmtree(alone, ignore_errors=True)
+
+
 def walk_no_keys(tool, nsp, work):
     write_settings('--keyset=' + os.path.join(work, 'no such file.keys'))
     process, window = open_gui(tool, work, [nsp])
@@ -587,6 +671,7 @@ def main():
         walk_no_keys(tool, nsp, work)
         walk_titles(tool, keys, nsp, extra)
         walk_compress(tool, keys, nsp)
+        walk_pick_compressed(tool, keys, work)
         walk_minimum(tool, keys, nsp)
         walk_themes(tool, keys, nsp)
         walk_stop(tool, keys, large, work)

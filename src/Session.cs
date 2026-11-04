@@ -65,6 +65,12 @@ internal sealed record TitleRow(string Key, string Name, string Detail, long Inp
 
     public bool IsDone(BatchMode mode) => State == RowState.Done && DoneAs == mode;
 
+    /// <summary>
+    /// Ticked, and compressing would still do something with it: it isn't done, and isn't compressed already. With
+    /// compression off, a compressed game is repacked like any other.
+    /// </summary>
+    public bool LeftToCompress(bool compressing) => Selected && !IsDone(BatchMode.Convert) && !(compressing && IsCompressed);
+
     public bool NeedsEstimate => Estimate is null && !IsDone(BatchMode.Convert);
 
     /// <summary>What kind of title this is and, once it's known, how far its game data compresses.</summary>
@@ -116,6 +122,8 @@ internal sealed class Session : IUiSink, IDisposable
     private readonly List<string> _folders = [];
     private readonly Dictionary<string, GameFolder> _gameFolders = [];
     private readonly List<string> _queued = [];
+    /// <summary>Game files chosen one by one, rather than found in a folder. They're listed even when compressed games are hidden.</summary>
+    private readonly HashSet<string> _picked = new(LocalNames.PathComparer);
     private readonly List<InputIssue> _expansionIssues = [];
     private readonly List<string> _notes = [];
     private readonly List<LogLine> _log = [];
@@ -205,7 +213,8 @@ internal sealed class Session : IUiSink, IDisposable
     {
         if (Settings.Get("--showcompressed") == "1" || _activity == SessionActivity.Sending)
             return _rows.ToList();
-        return _rows.Where(r => !r.IsCompressed || r.State == RowState.Done).ToList();
+        // Hiding is for the compressed copy found beside its original. One that was chosen on its own is what was asked for.
+        return _rows.Where(r => !r.IsCompressed || r.State == RowState.Done || r.Files.Any(f => _picked.Contains(Path.GetFullPath(f)))).ToList();
     }
 
     public void AddInputs(IEnumerable<string> paths)
@@ -224,6 +233,8 @@ internal sealed class Session : IUiSink, IDisposable
                 else
                 {
                     _queued.Add(path);
+                    if (File.Exists(path))
+                        _picked.Add(Path.GetFullPath(path));
                 }
             }
         }
@@ -266,6 +277,7 @@ internal sealed class Session : IUiSink, IDisposable
                 return;
             _files.Clear();
             _folders.Clear();
+            _picked.Clear();
             _gameFolders.Clear();
             _rows.Clear();
             _issues.Clear();
@@ -912,7 +924,10 @@ internal sealed class Session : IUiSink, IDisposable
                     Icon = jobs.Select(j => j.Icon).FirstOrDefault(i => i is not null),
                     Notes = rowNotes,
                     AlreadyCompressed = compressed,
-                    Selected = !compressed,
+                    // A compressed game starts unticked, as there's nothing for compressing to do, unless it was chosen on
+                    // its own: then it's ticked, ready to send to the Switch.
+                    Selected = !compressed || paths.Any(f => _picked.Contains(Path.GetFullPath(f))),
+                    ChosenByHand = compressed && paths.Any(f => _picked.Contains(Path.GetFullPath(f))),
                 };
                 if (previous.TryGetValue(key, out var known))
                     row = known with { Name = row.Name, Detail = row.Detail, InputBytes = row.InputBytes, Files = paths, Icon = row.Icon, Notes = rowNotes, AlreadyCompressed = compressed };

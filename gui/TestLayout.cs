@@ -13,7 +13,7 @@ internal static class TestLayout
         if (FilePath is null)
             return;
         var lines = widgets.Where(w => w.widget.Visible)
-            .Select(w => $"{w.name} {w.widget.Bounds.X} {w.widget.Bounds.Y} {w.widget.Bounds.W} {w.widget.Bounds.H}");
+            .Select(w => $"{w.name} {w.widget.Bounds.X} {w.widget.Bounds.Y} {w.widget.Bounds.W} {w.widget.Bounds.H} {(w.widget as Button)?.Text}");
         try
         {
             File.WriteAllLines(FilePath, lines);

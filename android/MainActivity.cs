@@ -320,8 +320,9 @@ public sealed class MainActivity : Activity
             Look.Enable(button, !busy);
 
         // What comes next goes on the big button: compressing while anything ticked is left to do, and then sending it to the Switch.
-        bool canCompress = s.Rows.Any(r => r.Selected && !r.IsDone(BatchMode.Convert));
-        _sendNext = !canCompress && s.Rows.Any(r => r.IsDone(BatchMode.Convert) || r.IsCompressed);
+        bool canCompress = s.Rows.Any(r => r.LeftToCompress(!repack));
+        // Whatever's ticked is compressed already, so it's ready for the Switch.
+        _sendNext = !canCompress && s.Rows.Any(r => r.Selected && (r.IsDone(BatchMode.Convert) || r.IsCompressed));
         Look.Label(_compress, _sendNext ? "Send to Switch" : (repack ? "Repack" : "Compress") + (ticked < games && ticked > 0 ? $" {ticked}" : ""),
             _sendNext ? Resource.Drawable.ic_send : 0);
         bool listed = games > 0;
@@ -347,7 +348,8 @@ public sealed class MainActivity : Activity
         _statusSecond.Text = second;
         Show(_statusSecond, second.Length > 0);
         // With nothing listed and nothing going on, the empty list says it all.
-        bool panel = !empty || busy || s.Summary is not null;
+        // Only with something on the list to act on: a list with every game hidden just says so, with a way to show them.
+        bool panel = s.Rows.Length + s.Issues.Length > 0 || busy || s.Summary is not null;
         if (panel != (_panel.Visibility == ViewStates.Visible))
         {
             Show(_panel, panel);
@@ -643,7 +645,7 @@ public sealed class MainActivity : Activity
             _session.SendToSwitch();
             return;
         }
-        if (!_state.Rows.Any(r => r.Selected && !r.IsDone(BatchMode.Convert)))
+        if (!_state.Rows.Any(r => r.LeftToCompress(_session.Settings.Get("--nocompress") != "1")))
             return;
         var names = _session.TickedWithoutUpdate();
         if (names.Length == 0)

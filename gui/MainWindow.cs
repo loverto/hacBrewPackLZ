@@ -112,6 +112,8 @@ internal sealed class MainWindow : AppWindow
     }
 
     /// <summary>What the big button does: compress while anything ticked is left to do, and then send it to the Switch.</summary>
+    private bool Compressing => _session.Settings.Get("--nocompress") != "1";
+
     private void PressCompress()
     {
         if (_sendNext)
@@ -124,7 +126,7 @@ internal sealed class MainWindow : AppWindow
 
     private void Compress()
     {
-        if (!_state.Rows.Any(r => r.Selected && !r.IsDone(BatchMode.Convert)))
+        if (!_state.Rows.Any(r => r.LeftToCompress(Compressing)))
             return;
         var names = _session.TickedWithoutUpdate();
         if (names.Length > 0)
@@ -171,8 +173,9 @@ internal sealed class MainWindow : AppWindow
     {
         var state = _session.Snapshot();
         int ticked = state.Rows.Count(r => r.Selected);
-        bool canCompress = state.Rows.Any(r => r.Selected && !r.IsDone(BatchMode.Convert));
-        bool sendNext = !canCompress && state.Rows.Any(r => r.IsDone(BatchMode.Convert) || r.IsCompressed);
+        bool canCompress = state.Rows.Any(r => r.LeftToCompress(Compressing));
+        // Whatever's ticked is compressed already, so it's ready for the Switch.
+        bool sendNext = !canCompress && state.Rows.Any(r => r.Selected && (r.IsDone(BatchMode.Convert) || r.IsCompressed));
         string compressLabel = sendNext ? "Send to Switch"
             : (_session.Settings.Get("--nocompress") == "1" ? "Repack" : "Compress") + (ticked < state.Rows.Length && ticked > 0 ? $" {ticked}" : "");
         bool analyzable = state.Rows.Any(r => r.Selected && r.NeedsEstimate && !r.IsCompressed);
@@ -224,7 +227,7 @@ internal sealed class MainWindow : AppWindow
         _analyze.Enabled = idle;
         // The arrow still works when the big button has nothing to do.
         _compress.Enabled = idle && _state.Rows.Length > 0;
-        _compress.MainEnabled = _sendNext || _state.Rows.Any(r => r.Selected && !r.IsDone(BatchMode.Convert));
+        _compress.MainEnabled = _sendNext || _state.Rows.Any(r => r.LeftToCompress(Compressing));
     }
 
     protected override void Layout(int width, int height)
@@ -258,7 +261,8 @@ internal sealed class MainWindow : AppWindow
         // An empty list is a drop area with the ways to add right in it, and needs nothing else.
         bool empty = _list.IsEmpty;
         _add.Visible = !empty;
-        _barShown = !empty || busy && _state.Activity != SessionActivity.Reading;
+        // Only with something on the list to act on: a list with every game hidden just says so, with a way to show them.
+        _barShown = _state.Rows.Length + _state.Issues.Length > 0 || busy && _state.Activity != SessionActivity.Reading;
 
         bool listed = _state.Rows.Length > 0;
         _stop.Visible = busy && _barShown;
@@ -438,7 +442,7 @@ internal sealed class MainWindow : AppWindow
 
         // Everything ticked is compressed already, so what's left is putting it on the Switch, which the big button then offers.
         if (_sendNext)
-            return ("Ready for the Switch", p.Text, Fonts.Strong, "Send to Switch shares the games with the Switch, which installs them from here. Tick a game to work on it again.");
+            return ("Ready for the Switch", p.Text, Fonts.Strong, "Send to Switch shares the games with the Switch, which installs them from here.");
         if (s.Rows.Length > 0 && !s.Rows.Any(r => r.Selected))
             return ("Nothing is ticked", p.Text, Fonts.Strong, $"Tick the games you want to work on.  {output}.");
 
@@ -456,7 +460,9 @@ internal sealed class MainWindow : AppWindow
         }
 
         return s.Rows.Length > 0
-            ? ($"{s.Rows.Length} game{(s.Rows.Length == 1 ? "" : "s")}, {ProgressReporter.Format(s.Rows.Sum(r => r.InputBytes))}", p.Text, Fonts.Strong, $"Analyze shows how small they'd get, without writing anything.  {output}.")
+            ? (s.Rows.Count(r => r.Selected) is var ticked && ticked < s.Rows.Length
+                ? $"{ticked} of {s.Rows.Length} games ticked, {ProgressReporter.Format(s.Rows.Where(r => r.Selected).Sum(r => r.InputBytes))}"
+                : $"{s.Rows.Length} game{(s.Rows.Length == 1 ? "" : "s")}, {ProgressReporter.Format(s.Rows.Sum(r => r.InputBytes))}", p.Text, Fonts.Strong, $"Analyze shows how small they'd get, without writing anything.  {output}.")
             : ("", p.Text, Fonts.Body, output + ".");
     }
 
