@@ -329,6 +329,19 @@ App::FoundGames App::lookForGames(const std::vector<std::string>& roots) {
         _pcsLookedIn = std::move(pcs);
     }
     std::vector<std::string> skip = _platform.foldersToSkip();
+    // Folders chosen to look in are looked through all the way down, as that's where the games were said to be.
+    std::vector<std::string> apps = _settings.filesFolder.empty() ? _platform.appFolders() : std::vector<std::string>();
+    auto deepInAnApp = [&](const std::string& path) {
+        for (auto& app : apps) {
+            if (!startsWithNoCase(path, app + "/"))
+                continue;
+            // The app's own folder and what's straight inside it are looked at, as a folder of games can be kept there, but nothing deeper.
+            std::string within = path.substr(app.size() + 1);
+            return std::count(within.begin(), within.end(), '/') >= 2;
+        }
+        return false;
+    };
+    int left = 0;
     std::vector<std::string> level;
     for (auto& root : roots) {
         if (sys::isDirectory(root) && std::find(level.begin(), level.end(), root) == level.end())
@@ -369,8 +382,14 @@ App::FoundGames App::lookForGames(const std::vector<std::string>& roots) {
                     // A game's own files, even with the rest of it missing, can be thousands of folders of what isn't game files.
                     if (equalsNoCase(entry.name, "romfs") || equalsNoCase(entry.name, "exefs"))
                         continue;
-                    if (std::none_of(skip.begin(), skip.end(), [&](const std::string& s) { return equalsNoCase(inside, s); }))
+                    // Hidden folders are an app's or a computer's own, as with .packages or .Trashes.
+                    bool leftOut = entry.name[0] == '.' || deepInAnApp(inside) || std::any_of(skip.begin(), skip.end(), [&](const std::string& s) { return equalsNoCase(inside, s); });
+                    if (leftOut) {
+                        sys::Lock lock(collecting);
+                        left++;
+                    } else {
                         within.push_back(std::move(inside));
+                    }
                 } else if (FileArchive::isGameFile(inside)) {
                     games.emplace_back(inside, entry.size >= 0 ? entry.size : sys::fileSize(inside));
                 }
@@ -389,7 +408,8 @@ App::FoundGames App::lookForGames(const std::vector<std::string>& roots) {
     auto byName = [](const std::pair<std::string, i64>& a, const std::pair<std::string, i64>& b) { return lessNoCase(a.first, b.first); };
     std::sort(found.files.begin(), found.files.end(), byName);
     std::sort(found.extracted.begin(), found.extracted.end(), byName);
-    logLine(format("Went through %d folders, and found %d game files and %d extracted games", folders, (int)found.files.size(), (int)found.extracted.size()));
+    logLine(format("Went through %d folders, left out %d that only apps keep their own things in, and found %d game files and %d extracted games", folders, left,
+                   (int)found.files.size(), (int)found.extracted.size()));
     return found;
 }
 

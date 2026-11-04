@@ -352,6 +352,9 @@ void App::doWhenFree(std::function<void()> action) {
     bool ready = canActNow();
     if (_jobKind == JobKind::Scanning && (ready || _scanningTab != _tab))
         _scanStop = true;
+    // Analysis that was going on by itself only gives way, and goes on again afterwards.
+    if (_autoAnalyze[_tab] && (_analystRunning || toAnalyze || !_scanned[_tab]))
+        _analysisPausedTab = _tab;
     if (_analystRunning)
         stopAnalyzing();
     else if (toAnalyze || !_scanned[_tab])

@@ -427,6 +427,11 @@ void App::startAnalyzing() {
 void App::startWhatsDue() {
     if ((_screen != Screen::Main && _screen != Screen::Welcome) || _dialog || _menu)
         return;
+    // What X asked for has been answered, backed out of, or done, so analysis that gave way to it goes on.
+    if (_analysisPausedTab >= 0 && !_afterWork && !(_workerRunning && _jobKind != JobKind::Scanning)) {
+        _autoAnalyze[_analysisPausedTab] = true;
+        _analysisPausedTab = -1;
+    }
     // Asked to stop, it first has to have stopped.
     if (_workerRunning) {
         if (_jobKind == JobKind::Scanning && !_analystRunning && !_sink->stop && !_afterWork)

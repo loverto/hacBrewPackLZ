@@ -125,6 +125,12 @@ inline std::string withoutExtension(const std::string& name) {
 
 inline std::string joinPath(const std::string& folder, const std::string& name) { return folder + (!folder.empty() && folder.back() == '/' ? "" : "/") + name; }
 
+/// A game that couldn't be read for want of a key or a ticket, which another set of keys, or a ticket installed since, can change.
+inline bool wantsKeys(const std::string& failure) {
+    return failure.find("not in your keys") != std::string::npos || failure.find("needs a title key") != std::string::npos ||
+           failure.find("personalized ticket") != std::string::npos;
+}
+
 inline bool startsWithNoCase(const std::string& text, const std::string& start) { return text.size() >= start.size() && equalsNoCase(text.substr(0, start.size()), start); }
 
 inline bool isWithin(const std::string& path, const std::string& folder) {

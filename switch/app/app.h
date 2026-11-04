@@ -66,6 +66,9 @@ public:
     virtual bool drivesChanged() = 0;
     /// Folders that are the system's own, and not looked through for game files.
     virtual std::vector<std::string> foldersToSkip() = 0;
+    /// Where homebrew apps each have a folder of their own, which is only looked through near the top: what's deeper down is their own data,
+    /// caches and scripts, thousands of folders of it on a card with a few apps, and never game files.
+    virtual std::vector<std::string> appFolders() = 0;
     virtual std::vector<std::string> keyLocations() = 0;
     /// Nothing should sleep or dim while something's being done.
     virtual void setWorking(bool working, bool boost) = 0;
@@ -236,7 +239,8 @@ private:
         /// The settings that rarely need changing are showing.
         bool moreSettings = false;
         /// Only when it's wanted, as it takes writing to the card.
-        bool writeLog = false;
+        /// On to begin with, so that whatever goes wrong comes with what led up to it.
+        bool writeLog = true;
         /// Empty means the usual place.
         std::string nspFolder;
         std::string extractFolder;
@@ -694,6 +698,8 @@ private:
     int _analysisCount = 0;
     std::string _analysisTitle;
     bool _autoAnalyze[TabCount] = {true, true};
+    /// The list whose analysis gave way to what X asked for, to go on by itself once that's been answered or done. -1 if none did.
+    int _analysisPausedTab = -1;
     /// A list coming up gives way to the one on the screen, without taking analyzing with it.
     std::atomic<bool> _scanStop{false};
     /// B was pressed while the list on the screen was being looked through: what's been found stays, and it isn't looked through again until it's refreshed.

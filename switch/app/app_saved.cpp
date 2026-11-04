@@ -321,7 +321,13 @@ void App::loadCache() {
         if (tab == std::string::npos)
             return;
         if (line.rfind(AnswerGeneration, 0) == 0) {
-            _cache[line.substr(0, tab)] = line.substr(tab + 1);
+            // Remembered by an earlier version, a game that wanted keys gets another go, as they may have been dumped again since.
+            std::string answer = line.substr(tab + 1);
+            if (answer.rfind(RememberedFailure, 0) == 0 && wantsKeys(answer)) {
+                _cacheChanged = true;
+                return;
+            }
+            _cache[line.substr(0, tab)] = answer;
             return;
         }
         if (line.rfind(PreviousGeneration, 0) != 0)

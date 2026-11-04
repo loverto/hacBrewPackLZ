@@ -212,6 +212,7 @@ public:
     }
     bool drivesChanged() override { return usbChanged.exchange(false); }
     std::vector<std::string> foldersToSkip() override { return {_folder + "/sd/Nintendo"}; }
+    std::vector<std::string> appFolders() override { return {_folder + "/sd/switch"}; }
     std::vector<std::string> keyLocations() override { return {_keys}; }
     void setWorking(bool isWorking, bool isBoosted) override {
         working = isWorking;
@@ -861,6 +862,49 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
     std::string root = folder + "/real";
     sys::removeTree(root);
     sys::makeDirectories(root + "/sd/games");
+
+    // What a keys file without the keys each master key leads to has worked out for it is the same as what Lockpick would have written.
+    // Only compared, never shown.
+    {
+        std::string kept;
+        int left = 0;
+        std::string text = readText(keys);
+        for (size_t start = 0; start < text.size();) {
+            size_t end = text.find('\n', start);
+            if (end == std::string::npos)
+                end = text.size();
+            std::string line = text.substr(start, end - start);
+            start = end + 1;
+            std::string name = line.substr(0, line.find('='));
+            bool derived = (name.rfind("key_area_key_", 0) == 0 || name.rfind("titlekek_", 0) == 0) && name.find("source") == std::string::npos;
+            if (derived)
+                left++;
+            else
+                kept += line + "\n";
+        }
+        sys::makeDirectories(root + "/fewer_keys");
+        writeText(root + "/fewer_keys/prod.keys", kept);
+        Keyset fewer;
+        fewer.load(root + "/fewer_keys/prod.keys");
+        int compared = 0, same = 0;
+        for (int generation = 0; generation < 0x40; generation++) {
+            for (int kind = 0; kind < 3; kind++) {
+                const u8* full = keyset.keyAreaKey(kind, generation);
+                if (!full)
+                    continue;
+                compared++;
+                const u8* worked = fewer.keyAreaKey(kind, generation);
+                same += worked && memcmp(full, worked, 16) == 0 ? 1 : 0;
+            }
+            if (const u8* full = keyset.titleKek(generation)) {
+                compared++;
+                const u8* worked = fewer.titleKek(generation);
+                same += worked && memcmp(full, worked, 16) == 0 ? 1 : 0;
+            }
+        }
+        report("keys left out of the file are worked out from the master keys, the same as Lockpick's", left > 0 && compared > 0 && same == compared, format("%d of %d, %d lines left out", same, compared, left));
+        sys::removeTree(root + "/fewer_keys");
+    }
     std::string consoleFolder = root + "/console";
 
     auto appearance = [&](SimConsole& console) {
@@ -1520,7 +1564,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         openSettings(person, app);
         person.shot("real_options_short");
         size_t few = app.snapshot().options.size();
-        report("there's no log to begin with", !sys::exists(root + "/data/log.txt"));
+        report("there's a log to begin with", sys::exists(root + "/data/log.txt"));
         report("the settings are short to begin with", few <= 8 && optionValue(app, "Compression level") == "(no such option)", format("%d", (int)few));
         goToOption(person, app, "More settings");
         person.press(ButtonA);
@@ -1605,7 +1649,15 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         person.shot("real_x_while_analyzing");
         person.press(ButtonB);
         person.settle();
-        report("saying no leaves the analysis stopped", !app.busy());
+        // Saying no means X wasn't wanted after all, so the analysis goes on, or has got to the end by now.
+        bool goesOn = person.waitFor([&] {
+            App::Snapshot now = app.snapshot();
+            bool allKnown = !now.rows.empty();
+            for (auto& row : now.rows)
+                allKnown = allKnown && row.hasEstimate;
+            return now.analyzing || allKnown;
+        }, 30);
+        report("saying no lets the analysis go on", goesOn);
     }
 
     // The firmware refuses: everything stays.
@@ -2759,6 +2811,40 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         sys::removeTree(root + "/sd/slow");
     }
 
+    // X while it's still analyzing, backing out of it, and X again: the question comes up from one press each time, and analysis isn't left stopped.
+    {
+        auto console = freshConsole();
+        sys::makeDirectories(root + "/sd/slow/1/2/3/4/5/6");
+        _putenv_s("HBP_TEST_SLOW_LIST_MS", "2000");
+        {
+            HostPlatform platform(root, keys, console.get());
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            bool analyzing = person.waitFor([&] { return app.snapshot().analyzing; }, 20);
+            person.press(ButtonX);
+            person.waitFor([&] { return !app.snapshot().dialog.empty(); }, 30);
+            report("X while analyzing asks to compress", analyzing && app.snapshot().dialog.find("Compress") == 0, app.snapshot().dialog);
+            person.press(ButtonB);
+            person.settle();
+            // Backed out of, what was going on goes on by itself, as if X hadn't been pressed.
+            bool goesOn = person.waitFor([&] { return app.snapshot().analyzing; }, 10);
+            report("backing out lets analysis go on by itself", goesOn, app.snapshot().screen);
+            if (!goesOn && goToMenuRow(person, app, "Go on analyzing")) {
+                person.press(ButtonA);
+                person.waitFor([&] { return app.snapshot().analyzing; }, 10);
+            }
+            bool stillAnalyzing = app.snapshot().analyzing;
+            person.press(ButtonX);
+            person.waitFor([&] { return !app.snapshot().dialog.empty(); }, 30);
+            report("X again asks from one press", app.snapshot().dialog.find("Compress") == 0, format("%s, %s", app.snapshot().dialog.c_str(), stillAnalyzing ? "while analyzing" : "after analyzing"));
+            person.shot("real_x_again");
+            person.press(ButtonB);
+        }
+        _putenv_s("HBP_TEST_SLOW_LIST_MS", "");
+        sys::removeTree(root + "/sd/slow");
+    }
+
     waitingOnPc();
 
     // The same on the list of game files itself, while it comes up again with what was there last time.
@@ -2983,9 +3069,58 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
                 allKnown = allKnown && row.hasEstimate && row.note != "It didn't work for some reason";
             report("until it's asked to", allKnown);
         }
+        // One that wanted keys gets another go each time, as they may have been dumped again since.
+        {
+            std::string answers = readText(root + "/data/analysis.txt");
+            size_t tab = answers.find('\t');
+            size_t end = answers.find('\n', tab);
+            writeText(root + "/data/analysis.txt", answers.substr(0, tab + 1) + "failed The key area key for generation 0b is not in your keys, it is needed for x.nca" + answers.substr(end));
+            HostPlatform platform(root, keys, console.get());
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            person.waitUntilIdle();
+            bool allKnown = true;
+            for (auto& row : app.snapshot().rows)
+                allKnown = allKnown && row.hasEstimate && row.note.find("not in your keys") == std::string::npos;
+            report("a game that wanted keys is tried again by itself", allKnown);
+            report("and that isn't kept", readText(root + "/data/analysis.txt").find("not in your keys") == std::string::npos);
+        }
         startOver(root);
         sys::removeFile(root + "/data/list.cache");
         sys::removeTree(root + "/sd/games");
+    }
+
+    // Where apps keep their own things is only looked through near the top, and hidden folders not at all, as that's where thousands of
+    // folders with no games in them are.
+    {
+        const std::string& alone = nsps.size() > 2 ? nsps[2] : nsps[0];
+        Bytes bytes = readWhole(alone);
+        auto put = [&](const std::string& folder) {
+            sys::makeDirectories(folder);
+            sys::File out(folder + "/alone.nsp", sys::File::Mode::Create);
+            out.write(0, bytes.data(), bytes.size());
+        };
+        auto console = freshConsole();
+        sys::removeTree(root + "/sd/games");
+        put(root + "/sd/switch/someapp/games");
+        put(root + "/sd/switch/someapp/cache/deep");
+        put(root + "/sd/.hidden");
+        {
+            HostPlatform platform(root, keys, console.get());
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            goToTab(person, app, 1);
+            person.waitUntilIdle();
+            std::string log = readText(root + "/data/log.txt");
+            size_t at = log.find("Went through");
+            std::string said = at == std::string::npos ? "" : log.substr(at, log.find('\n', at) - at);
+            report("a game file just inside an app's folder is found, and not those deeper down or in hidden folders", said.find("found 1 game files") != std::string::npos, said);
+            report("and what's left out is said", said.find("left out 2 ") != std::string::npos, said);
+        }
+        sys::removeTree(root + "/sd/switch");
+        sys::removeTree(root + "/sd/.hidden");
     }
 
     // The list on the screen comes first.

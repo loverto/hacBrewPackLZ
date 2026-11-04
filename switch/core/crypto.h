@@ -74,6 +74,8 @@ public:
     bool empty() const { return _keys.empty(); }
 
 private:
+    void deriveMissing();
+
     std::map<std::string, Bytes> _keys;
     std::map<std::string, Bytes> _titleKeys;
 };

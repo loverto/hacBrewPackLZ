@@ -42,20 +42,20 @@ void closeOpeningNotes() {
 /// How far opening has got, for when it doesn't get as far as its log. It's written as it goes, so that what's in there says where it stopped.
 void noteOpening(const char* format, ...) {
     static bool first = true;
-    // Only with Keep a log on, which has to be read straight from the settings, as nothing else is going yet.
+    // Only with Keep a log on, as it is to begin with, which has to be read straight from the settings, as nothing else is going yet.
     static const bool wanted = [] {
         for (const char* path : {"sdmc:/switch/hacBrewPackLZ/settings.txt", "sdmc:/config/hacBrewPackLZ/settings.txt"}) {
             FILE* settings = fopen(path, "r");
             if (!settings)
                 continue;
             char line[512];
-            bool on = false;
+            bool off = false;
             while (fgets(line, sizeof(line), settings))
-                on = on || strncmp(line, "writelog=1", 10) == 0;
+                off = off || strncmp(line, "writelog=0", 10) == 0;
             fclose(settings);
-            return on;
+            return !off;
         }
-        return false;
+        return true;
     }();
     if (!wanted) {
         if (first)
@@ -208,7 +208,11 @@ public:
         return event && R_SUCCEEDED(waitSingle(waiterForUEvent(event), 0));
     }
 
-    std::vector<std::string> foldersToSkip() override { return {"sdmc:/Nintendo", "sdmc:/emuMMC", "sdmc:/atmosphere", "sdmc:/bootloader", "sdmc:/config", "sdmc:/switch/hacBrewPackLZ"}; }
+    std::vector<std::string> foldersToSkip() override {
+        // SaltySD holds plugins and their patches, a folder for every game's every version with FPSLocker.
+        return {"sdmc:/Nintendo", "sdmc:/emuMMC", "sdmc:/atmosphere", "sdmc:/bootloader", "sdmc:/config", "sdmc:/SaltySD", "sdmc:/switch/hacBrewPackLZ"};
+    }
+    std::vector<std::string> appFolders() override { return {"sdmc:/switch"}; }
     std::vector<std::string> keyLocations() override { return {"sdmc:/switch/prod.keys", "sdmc:/prod.keys"}; }
 
     void setWorking(bool working, bool boost) override {

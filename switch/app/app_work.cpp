@@ -217,7 +217,8 @@ void App::analyze(const std::vector<std::string>& keys) {
         } catch (const ToolError& e) {
             failure = e.what();
             // A drive that's been taken out can come back, where a game with no key for it will still have none.
-            mayWorkNextTime = failure.find("Couldn't read") != std::string::npos || failure.find("being looked through") != std::string::npos;
+            // Keys dumped again, or a ticket installed since, can change it too, and a game that can't be read for that is turned down straight away.
+            mayWorkNextTime = failure.find("Couldn't read") != std::string::npos || failure.find("being looked through") != std::string::npos || wantsKeys(failure);
             logLine(copy.name + ": " + failure);
         } catch (const std::bad_alloc&) {
             failure = NotEnoughMemory;
