@@ -3,6 +3,8 @@
 #include <algorithm>
 
 #include "lz4.h"
+#include "ncaout.h"
+#include "sys.h"
 
 namespace hbp {
 
@@ -344,6 +346,16 @@ public:
             out += n;
             count -= n;
         }
+    }
+
+    /// Where each part read from the base game starts.
+    std::vector<i64> fromOriginal() const {
+        std::vector<i64> starts;
+        for (size_t i = 0; i < _virtual.size(); i++) {
+            if (!_fromPatch[i])
+                starts.push_back(_virtual[i]);
+        }
+        return starts;
     }
 
 private:
@@ -691,11 +703,49 @@ SourcePtr NcaFile::openLogical(const NcaFsSection& section, NcaFile* baseNca) {
     if (!section.hasIndirect())
         return physical;
 
-    SourcePtr original;
-    if (baseNca && baseNca->section(section.index))
-        original = baseNca->openPhysical(*baseNca->section(section.index));
     Bytes table = readMetaTable(section, section.indirectOffset(), section.indirectSize());
+    SourcePtr original;
+    if (baseNca && baseNca->section(section.index)) {
+        const NcaFsSection& baseSection = *baseNca->section(section.index);
+        original = baseNca->openAsOriginal(baseSection);
+        // A copy this compressed is read as the original was, which is what an update made for the original reads. An update made for
+        // the copy itself, as stored, reads it as it is: whichever its own hashes say it is, worked out once.
+        if (baseNca->isRebuiltCompressed(baseSection) && baseNca->keptOriginal.empty()) {
+            sys::Lock lock(_choiceMutex);
+            auto known = _readsStored.find(section.index);
+            bool stored;
+            if (known != _readsStored.end()) {
+                stored = known->second;
+            } else {
+                stored = !fits(section, std::make_shared<IndirectSource>(original, physical, table, section.indirectHeader(), _name)) &&
+                         fits(section, std::make_shared<IndirectSource>(baseNca->openPhysical(baseSection), physical, table, section.indirectHeader(), _name));
+                _readsStored[section.index] = stored;
+            }
+            if (stored)
+                original = baseNca->openPhysical(baseSection);
+        }
+    }
     return std::make_shared<IndirectSource>(original, physical, table, section.indirectHeader(), _name);
+}
+
+bool NcaFile::fits(const NcaFsSection& section, const std::shared_ptr<DataSource>& logical) {
+    if (section.fsType() != NcaFsSection::FsRomFs)
+        return true;
+    try {
+        SourcePtr data = openIntegrityData(section, logical, format("%s section %d", _name.c_str(), section.index), "", true);
+        i64 start = section.dataLevelOffset();
+        std::vector<i64> fromBase;
+        for (i64 v : static_cast<IndirectSource*>(logical.get())->fromOriginal()) {
+            if (v >= start && v - start < data->length())
+                fromBase.push_back(v);
+        }
+        u8 one;
+        for (size_t i = 0; i < 8 && !fromBase.empty(); i++)
+            data->read(fromBase[fromBase.size() * i / 8] - start, &one, 1);
+        return true;
+    } catch (const ToolError&) {
+        return false;
+    }
 }
 
 SourcePtr NcaFile::openRomFsImage(const NcaFsSection& section, NcaFile* baseNca, bool verify) {
@@ -716,6 +766,201 @@ std::unique_ptr<Pfs0Archive> NcaFile::openPfs0(const NcaFsSection& section, NcaF
     if (logical->length() <= keepInMemory)
         logical = std::make_shared<WholeInMemory>(logical);
     return Pfs0Archive::open(logical, section, format("%s section %d", _name.c_str(), section.index), verify);
+}
+
+namespace {
+
+/// A RomFS section as an uncompressed game has it, laid out as Sections::romFs writes it and as the original was: the hash levels,
+/// then the image and its padding. The hash levels take a pass over the whole image, so they're only worked out if something reads them.
+class UncompressedRomFsSource : public DataSource {
+public:
+    explicit UncompressedRomFsSource(SourcePtr image) : _image(std::move(image)) {
+        _dataSize = _image->length() + IvfcBuilder::padSize(_image->length());
+        _levelsSize = IvfcBuilder::hashLevelsSize(_dataSize);
+    }
+
+    i64 length() const override { return _levelsSize + _dataSize; }
+    bool readsAtOnce() const override { return _image->readsAtOnce(); }
+
+    void read(i64 offset, void* buffer, size_t count) override {
+        u8* out = (u8*)buffer;
+        while (count > 0) {
+            size_t n;
+            if (offset < _levelsSize) {
+                n = (size_t)std::min<i64>((i64)count, _levelsSize - offset);
+                const Bytes& levels = this->levels();
+                memcpy(out, levels.data() + offset, n);
+            } else if (offset - _levelsSize < _image->length()) {
+                n = (size_t)std::min<i64>((i64)count, _image->length() - (offset - _levelsSize));
+                _image->read(offset - _levelsSize, out, n);
+            } else {
+                n = count;
+                memset(out, 0, n);
+            }
+            offset += (i64)n;
+            out += n;
+            count -= n;
+        }
+    }
+
+    void release() override { _image->release(); }
+
+private:
+    const Bytes& levels() {
+        sys::Lock lock(_mutex);
+        if (_ready)
+            return _levels;
+        IvfcBuilder ivfc;
+        Bytes buffer((size_t)IvfcBuilder::BlockSize * 512);
+        for (i64 position = 0; position < _dataSize;) {
+            size_t n = (size_t)std::min<i64>(_dataSize - position, (i64)buffer.size());
+            size_t fromImage = (size_t)std::min<i64>((i64)n, std::max<i64>(_image->length() - position, 0));
+            _image->read(position, buffer.data(), fromImage);
+            memset(buffer.data() + fromImage, 0, n - fromImage);
+            ivfc.add(buffer.data(), n);
+            position += (i64)n;
+        }
+        _levels = ivfc.finish(_image->length()).hashLevels;
+        _ready = true;
+        return _levels;
+    }
+
+    SourcePtr _image;
+    i64 _dataSize = 0;
+    i64 _levelsSize = 0;
+    sys::Mutex _mutex;
+    bool _ready = false;
+    Bytes _levels;
+};
+
+/// The original game's section as an update reads it, from a copy that has an earlier update in it: each part the earlier update kept
+/// is where it put it, in the copy's game data. A part it didn't keep isn't there, and says so.
+class KeptOriginalSource : public DataSource {
+public:
+    KeptOriginalSource(SourcePtr image, const KeptSection& kept, std::string name) : _image(std::move(image)), _kept(kept), _name(std::move(name)) {
+        std::stable_sort(_kept.ranges.begin(), _kept.ranges.end(), [](const KeptRange& a, const KeptRange& b) { return a.original < b.original; });
+        for (auto& range : _kept.ranges)
+            _length = std::max(_length, range.original + range.length);
+    }
+
+    i64 length() const override { return _length; }
+    bool readsAtOnce() const override { return _image->readsAtOnce(); }
+
+    void read(i64 offset, void* buffer, size_t count) override {
+        u8* out = (u8*)buffer;
+        auto& ranges = _kept.ranges;
+        while (count > 0) {
+            auto after = std::upper_bound(ranges.begin(), ranges.end(), offset, [](i64 value, const KeptRange& r) { return value < r.original; });
+            // Of the parts starting at or before it, one that reaches it: parts can overlap, as an update can take one part twice.
+            const KeptRange* found = nullptr;
+            for (auto it = after; it != ranges.begin() && !found;) {
+                --it;
+                if (offset < it->original + it->length)
+                    found = &*it;
+            }
+            if (!found)
+                throw ToolError(_name + ": the update needs a part of the original game that the compressed copy doesn't have");
+            size_t n = (size_t)std::min<i64>((i64)count, found->original + found->length - offset);
+            _image->read(found->image + (offset - found->original), out, n);
+            offset += (i64)n;
+            out += n;
+            count -= n;
+        }
+    }
+
+    void release() override { _image->release(); }
+
+private:
+    SourcePtr _image;
+    KeptSection _kept;
+    std::string _name;
+    i64 _length = 0;
+};
+
+}  // namespace
+
+SourcePtr NcaFile::openAsOriginal(const NcaFsSection& section) {
+    for (auto& kept : keptOriginal) {
+        if (kept.index == section.index)
+            return std::make_shared<KeptOriginalSource>(openRomFsImage(section, nullptr), kept, _name);
+    }
+    if (isRebuiltCompressed(section))
+        return std::make_shared<UncompressedRomFsSource>(openRomFsImage(section, nullptr));
+    return openPhysical(section);
+}
+
+bool NcaFile::isRebuiltCompressed(const NcaFsSection& section) const {
+    return section.fsType() == NcaFsSection::FsRomFs && section.hasCompression() && !section.hasSparse() && generationIndex() == 0;
+}
+
+std::vector<KeptRange> NcaFile::keptInImage(const NcaFsSection& section, NcaFile* baseNca) {
+    // The parts kept, by where they are in the section, as (where, original, length).
+    struct Kept {
+        i64 at, original, length;
+    };
+    std::vector<Kept> kept;
+    {
+        Bytes table = readMetaTable(section, section.indirectOffset(), section.indirectSize());
+        int count = BucketTree::readHeader(section.indirectHeader(), _name);
+        std::vector<i64> virt((size_t)count), phys((size_t)count);
+        std::vector<char> fromPatch((size_t)count);
+        i64 end = BucketTree::enumerateEntries(table, 0x14, count, _name, [&](int i, const u8* e) {
+            virt[(size_t)i] = rdi64(e);
+            phys[(size_t)i] = rdi64(e + 8);
+            fromPatch[(size_t)i] = rdi32(e + 0x10) != 0;
+        });
+        i64 data = section.dataLevelOffset();
+        for (size_t i = 0; i < (size_t)count; i++) {
+            if (fromPatch[i])
+                continue;
+            i64 length = (i + 1 < (size_t)count ? virt[i + 1] : end) - virt[i];
+            i64 skip = std::max<i64>(data - virt[i], 0);
+            if (skip < length)
+                kept.push_back(Kept{virt[i] + skip - data, phys[i] + skip, length - skip});
+        }
+    }
+    std::vector<KeptRange> ranges;
+    if (!section.hasCompression()) {
+        for (auto& k : kept)
+            ranges.push_back(KeptRange{k.original, k.at, k.length});
+        return ranges;
+    }
+
+    // The compression table is new data of the update's own, at the end of its data level.
+    SourcePtr stream = std::make_shared<SubSource>(openLogical(section, baseNca), section.dataLevelOffset(), section.dataLevelSize());
+    i64 offset = section.compressionOffset(), size = section.compressionSize();
+    if (offset < 0 || size <= 0 || offset + size > stream->length() || size > INT32_MAX)
+        throw ToolError(format("%s section %d has a compression table outside its data", _name.c_str(), section.index));
+    Bytes table((size_t)size);
+    stream->read(offset, table.data(), table.size());
+    int count = BucketTree::readHeader(section.compressionHeader(), _name);
+    std::vector<i64> virt((size_t)count), phys((size_t)count);
+    std::vector<u8> types((size_t)count);
+    i64 end = BucketTree::enumerateEntries(table, 0x18, count, _name, [&](int i, const u8* e) {
+        virt[(size_t)i] = rdi64(e);
+        phys[(size_t)i] = rdi64(e + 8);
+        types[(size_t)i] = e[0x10];
+    });
+    struct Stored {
+        i64 phys, length, virt;
+    };
+    std::vector<Stored> stored;
+    for (size_t i = 0; i < (size_t)count; i++) {
+        if (types[i] == 0)
+            stored.push_back(Stored{phys[i], (i + 1 < (size_t)count ? virt[i + 1] : end) - virt[i], virt[i]});
+    }
+    std::stable_sort(stored.begin(), stored.end(), [](const Stored& a, const Stored& b) { return a.phys < b.phys; });
+    for (auto& k : kept) {
+        auto it = std::upper_bound(stored.begin(), stored.end(), k.at, [](i64 value, const Stored& s) { return value < s.phys; });
+        if (it != stored.begin())
+            --it;
+        for (; it != stored.end() && it->phys < k.at + k.length; ++it) {
+            i64 s = std::max(k.at, it->phys), e = std::min(k.at + k.length, it->phys + it->length);
+            if (e > s)
+                ranges.push_back(KeptRange{k.original + (s - k.at), it->virt + (s - it->phys), e - s});
+        }
+    }
+    return ranges;
 }
 
 /// The update tables always use plain AES-CTR with the section's own counter value.
@@ -744,35 +989,45 @@ SourcePtr NcaFile::openIntegrityData(const NcaFsSection& section, SourcePtr logi
     if (wantVerify && !verify)
         sink().warning(what + " uses a SHA-3 hash tree, so its data can't be checked");
 
-    Bytes hashes(h + 0xC8, h + 0xE8);
     int levels = layers - 1;
+    std::vector<i64> offsets((size_t)levels), sizes((size_t)levels);
+    std::vector<int> orders((size_t)levels);
     for (int level = 0; level < levels; level++) {
         const u8* info = h + 0x18 + level * 0x18;
-        i64 offset = rdi64(info);
-        i64 size = rdi64(info + 8);
-        int order = rdi32(info + 0x10);
-        if (offset < 0 || size < 0 || offset + size > logical->length() || order < 9 || order > 24)
+        offsets[(size_t)level] = rdi64(info);
+        sizes[(size_t)level] = rdi64(info + 8);
+        orders[(size_t)level] = rdi32(info + 0x10);
+        if (offsets[(size_t)level] < 0 || sizes[(size_t)level] < 0 || offsets[(size_t)level] + sizes[(size_t)level] > logical->length() ||
+            orders[(size_t)level] < 9 || orders[(size_t)level] > 24)
             throw ToolError(format("%s has an invalid IVFC level %d", what.c_str(), level));
+    }
 
-        if (level == levels - 1) {
-            SourcePtr data = std::make_shared<SubSource>(logical, offset, size);
-            if (!verify)
-                return data;
-            return std::make_shared<VerifiedSource>(data, std::move(hashes), 1 << order, what, hint);
-        }
-        if (!verify)
-            continue;
+    SourcePtr data = std::make_shared<SubSource>(logical, offsets[(size_t)levels - 1], sizes[(size_t)levels - 1]);
+    if (!verify)
+        return data;
 
-        int blockSize = 1 << order;
-        Bytes bytes((size_t)size);
-        logical->read(offset, bytes.data(), bytes.size());
+    // Of each hash level, only the blocks the data under it uses are checked, as those are all the console ever reads: a section its developer
+    // compressed has hash levels made for its game data uncompressed, which can end in blocks nothing uses, and those don't hold what their
+    // hashes say. Monument Valley's did, and it was taken as damaged.
+    auto blocksOf = [&](i64 bytes, int level) { return (bytes + (1LL << orders[(size_t)level]) - 1) >> orders[(size_t)level]; };
+    std::vector<i64> used((size_t)levels);
+    used[(size_t)levels - 1] = blocksOf(sizes[(size_t)levels - 1], levels - 1);
+    for (int level = levels - 2; level >= 0; level--)
+        used[(size_t)level] = std::min(blocksOf(sizes[(size_t)level], level), blocksOf(used[(size_t)level + 1] * HashSize, level));
+
+    Bytes hashes(h + 0xC8, h + 0xE8);
+    for (int level = 0; level < levels - 1; level++) {
+        int blockSize = 1 << orders[(size_t)level];
+        Bytes bytes((size_t)sizes[(size_t)level]);
+        logical->read(offsets[(size_t)level], bytes.data(), bytes.size());
         // Checked in a copy, so the padding a short last block gets doesn't end up in the hashes of the next level down.
-        Bytes padded((size_t)((size + blockSize - 1) / blockSize * blockSize));
-        memcpy(padded.data(), bytes.data(), bytes.size());
-        checkBlocks(padded.data(), padded.size(), bytes.size(), 0, hashes, blockSize, what, hint);
+        size_t checked = (size_t)std::min(sizes[(size_t)level], used[(size_t)level] * blockSize);
+        Bytes padded((checked + (size_t)blockSize - 1) / (size_t)blockSize * (size_t)blockSize);
+        memcpy(padded.data(), bytes.data(), checked);
+        checkBlocks(padded.data(), padded.size(), checked, 0, hashes, blockSize, what, hint);
         hashes = std::move(bytes);
     }
-    throw ToolError("Internal error: no IVFC data level");
+    return std::make_shared<VerifiedSource>(data, std::move(hashes), 1 << orders[(size_t)levels - 1], what, hint);
 }
 
 SourcePtr NcaFile::openCompressed(const NcaFsSection& section, SourcePtr data) {

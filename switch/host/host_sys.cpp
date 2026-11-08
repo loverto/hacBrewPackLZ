@@ -34,6 +34,16 @@ void randomBytes(void* out, size_t size) {
 
 static fs::path toPath(const std::string& path) { return fs::u8path(path); }
 
+/// For the tests: the system turning down every request about these files, '|' between them, while HBP_TEST_REFUSE names them, as a real
+/// console has been seen to with files in the app's own folder at start-up. As there, a file that isn't there is said not to be.
+static bool refusedForTest(const std::string& path) {
+    const char* refused = getenv("HBP_TEST_REFUSE");
+    if (!refused || !*refused || (std::string("|") + refused + "|").find("|" + path + "|") == std::string::npos)
+        return false;
+    std::error_code error;
+    return fs::exists(toPath(path), error);
+}
+
 struct File::Impl {
     std::shared_ptr<remote::RemoteFile> remote;
     std::mutex lock;
@@ -48,6 +58,11 @@ File::File(const std::string& path, Mode mode, i64) : _impl(new Impl) {
         _impl->path = path;
         _impl->remote = remote::open(path);
         return;
+    }
+    if (refusedForTest(path)) {
+        delete _impl;
+        _impl = nullptr;
+        throw ToolError(format("Couldn't open '%s' (2001-0106)", path.c_str()));
     }
     _impl->path = path;
 #ifdef _WIN32
@@ -147,23 +162,34 @@ void File::close() {
     _impl = nullptr;
 }
 
-bool exists(const std::string& path) {
+Presence presence(const std::string& path) {
     if (remote::isRemote(path))
-        return remote::isDirectory(path) || remote::fileSize(path) >= 0;
+        return remote::isDirectory(path) || remote::fileSize(path) >= 0 ? Presence::There : Presence::Missing;
+    if (refusedForTest(path))
+        return Presence::CantTell;
     std::error_code error;
-    return fs::exists(toPath(path), error);
+    return fs::exists(toPath(path), error) ? Presence::There : Presence::Missing;
 }
+
+bool exists(const std::string& path) { return presence(path) != Presence::Missing; }
 
 bool isDirectory(const std::string& path) {
     if (remote::isRemote(path))
         return remote::isDirectory(path);
+    if (refusedForTest(path))
+        return false;
     std::error_code error;
     return fs::is_directory(toPath(path), error);
 }
 
-std::vector<DirEntry> list(const std::string& path, bool sizes) {
+std::vector<DirEntry> list(const std::string& path, bool sizes, bool* refused) {
     if (remote::isRemote(path))
         return remote::list(path);
+    if (refusedForTest(path)) {
+        if (refused)
+            *refused = true;
+        return {};
+    }
     // For the tests: a folder with "slow" in its path takes this long to list, as one on a slow card or drive can.
     const char* slow = getenv("HBP_TEST_SLOW_LIST_MS");
     if (slow && *slow && path.find("slow") != std::string::npos)
@@ -183,6 +209,8 @@ std::vector<DirEntry> list(const std::string& path, bool sizes) {
 i64 fileSize(const std::string& path) {
     if (remote::isRemote(path))
         return remote::fileSize(path);
+    if (refusedForTest(path))
+        return -1;
     std::error_code error;
     auto size = fs::file_size(toPath(path), error);
     return error ? -1 : (i64)size;
@@ -203,6 +231,8 @@ void makeDirectory(const std::string& path) {
 }
 
 bool removeFile(const std::string& path) {
+    if (refusedForTest(path))
+        return false;
     std::error_code error;
     return fs::remove(toPath(path), error);
 }
@@ -260,6 +290,7 @@ Mutex::Mutex() : _impl(new Impl) {}
 Mutex::~Mutex() { delete _impl; }
 void Mutex::lock() { _impl->value.lock(); }
 void Mutex::unlock() { _impl->value.unlock(); }
+bool Mutex::tryLock() { return _impl->value.try_lock(); }
 
 struct CondVar::Impl {
     std::condition_variable_any value;

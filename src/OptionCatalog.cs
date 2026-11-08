@@ -107,6 +107,13 @@ internal static class OptionCatalog
             Choices = ["Off", "5%", "10%", "15%", "20%", "25%", "30%", "40%", "50%"], Default = "5%", DefaultApplies = true,
             CommandHelp = "Skip titles that would save less than this percentage. Each one is analyzed first. Default off",
         },
+        new("--measure", "Thorough analysis", OptionKind.Toggle, OptionUse.Convert,
+            "On, analyzing goes on after its quick first look at each game to read every game in full, writing nothing, the ones it could change the answer for first, so every figure is exact and the ones worth it are ticked. The list can be used meanwhile, and compressing or anything else stops it. Off, games a first look can't vouch for stay unticked.")
+        {
+            Default = "1", DefaultApplies = true,
+            Brief = "Reads every game in full for exact figures",
+            CommandHelp = "Read in full, writing nothing, the titles a first look can't vouch for, so analyze says what they save and convert compresses those worth it. Otherwise convert leaves them out",
+        },
         new("--hidesmall", "Hide games under 1 MB", OptionKind.Toggle, OptionUse.Convert | OptionUse.Extract,
             "Leaves out games that small with no update or DLC, like forwarders, which aren't worth listing.")
         {
@@ -114,12 +121,12 @@ internal static class OptionCatalog
             CommandHelp = "Leave out games under 1 MB with no update or DLC, like forwarders. On to begin with on the home screen and in the GUI",
         },
         new("--showunusable", "Hide files that can't be used", OptionKind.Toggle, 0,
-            "Leaves off the list what going through folders turned up that can't be used, like files that aren't games or can't be read. The bottom of the list says how many are hidden. A file added by itself always says what's wrong with it.")
+            "Leaves off what's to do what going through folders turned up that can't be used, like files that aren't games or can't be read. Everything, at the top of the list, still has them. A file added by itself always says what's wrong with it.")
         {
             Inverted = true, CommandHelp = "On the home screen and in the GUI, list the files found in folders that can't be used",
         },
         new("--showcompressed", "Hide compressed games", OptionKind.Toggle, 0,
-            "Leaves games off the list when they're already compressed, as when the copy this tool made is beside the original. The bottom of the list says how many are hidden.")
+            "Starts the list on what's still to do, leaving games that are already compressed, as when the copy this tool made is beside the original, under Done at the top of the list. Off, it starts on everything.")
         {
             Inverted = true, CommandHelp = "On the home screen and in the GUI, list games that are already compressed too",
         },
@@ -296,6 +303,12 @@ internal static class OptionCatalog
             Inverted = true, CommandHelp = "On the home screen and in the GUI, don't look for a newer version when opening",
             Brief = "Updates this app when it opens",
         },
+        new(ProblemReports.Flag, "Send problem reports", OptionKind.Toggle, 0,
+            "When something goes wrong, a report goes to the developer by itself, so it can be fixed. Your keys are never in it.")
+        {
+            CommandHelp = "When a game can't be done, send a report of it to the developer, with no keys in it, once a version for each problem",
+            Brief = "Sends a report when something goes wrong",
+        },
     ]);
 
     public static readonly OptionGroup[] Groups = [Compression, Worthwhile, Output, Keys, Versions, BuildFolders, BuildTitle, Updates];
@@ -345,7 +358,7 @@ internal static class OptionCatalog
     /// of this again, is under Options.
     /// </summary>
     public static readonly OptionGroup Welcome = new("Welcome to hacBrewPackLZ",
-        [Find("--nspdir"), Find("--verify"), Find("--minsaving"), Find("--noautoupdate")]);
+        [Find("--nspdir"), Find("--verify"), Find("--minsaving"), Find("--noautoupdate"), Find(ProblemReports.Flag)]);
 
     /// <summary>What it is, in a sentence. The welcome says this, then what most people don't know, then what to watch out for.</summary>
     public const string WelcomeIntro =
@@ -358,6 +371,14 @@ internal static class OptionCatalog
         "Compressed games need firmware 12.0.0 or newer and sigpatches, and official updates won't install over them.";
 
     public const string WelcomeLater = "All of this can be changed later, under Options.";
+
+    /// <summary>Asked the once, of whoever had the welcome before sending problems was on it.</summary>
+    public const string ProblemsQuestion = "Send problem reports?";
+
+    public const string ProblemsExplained = "When something goes wrong, a report can go to the developer by itself, so it can be fixed. Your keys are never in it. It can be changed later, under Options.";
+
+    /// <summary>What a report has in it, said where one is sent from.</summary>
+    public const string ReportHolds = "the version, your settings and the games on the list, with no keys, all shown below";
 }
 
 /// <summary>A wrapped help text, laid out for whatever width the window has right now.</summary>
@@ -406,6 +427,7 @@ internal static class HelpText
         Command("hacbrewpacklz send <file or folder>...", "Share NSP, NSZ, XCI or XCZ files, or folders of games, with hacBrewPackLZ on a Switch, over the network or a USB cable, so it can install them. Takes no options. Runs until Ctrl+C.");
         Command("hacbrewpacklz menu", "Open the home screen. Running it with nothing after it does too.");
         Command("hacbrewpacklz update", "Install the latest version, if it's newer than this one.");
+        Command("hacbrewpacklz report [what you were doing]", "Send a report to the developer: the version, the system and the settings, with what you say and no keys. If it can't be sent, it's saved on your desktop instead.");
 
         Heading("About");
         Paragraph("Builds an installable NSP like hacBrewPack, with the RomFS section of the Program NCA stored LZ4 compressed through the NCA compression layer. Input files and folders are never modified.");
@@ -449,6 +471,9 @@ internal sealed class Settings
         Environment.GetEnvironmentVariable("HACBREWPACKLZ_SETTINGS")
         ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), AppInfo.Name, "settings.txt");
 
+    /// <summary>Where the settings are kept, which is where anything else this keeps for itself goes too.</summary>
+    public static string Folder => Path.GetDirectoryName(Path.GetFullPath(FilePath))!;
+
     public static Settings Load()
     {
         var settings = new Settings();
@@ -460,7 +485,7 @@ internal sealed class Settings
                 string flag = eq > 0 ? line[..eq] : line;
                 string value = eq > 0 ? line[(eq + 1)..] : "1";
                 // What only the command line goes by is dropped, should an earlier version have saved it.
-                if (flag == WelcomedKey || (OptionCatalog.AllOptions.Any(o => o.Flag == flag) && !OptionCatalog.CommandLineOnly.Contains(flag)))
+                if (flag is WelcomedKey or ProblemsAskedKey || (OptionCatalog.AllOptions.Any(o => o.Flag == flag) && !OptionCatalog.CommandLineOnly.Contains(flag)))
                     settings._values[flag] = value;
             }
         }
@@ -490,20 +515,54 @@ internal sealed class Settings
     /// <summary>What's set, as it's saved.</summary>
     public IEnumerable<string> Lines() => _values.Select(v => $"{v.Key}={v.Value}");
 
-    /// <summary>The welcome has been and gone. Kept beside the options, though it isn't one and never goes to a job.</summary>
+    /// <summary>The welcome has been and gone. Kept beside the options, though it isn't one and never goes to a job. As sending problems to
+    /// the developer is on the welcome, having been through it counts as having been asked about that too.</summary>
     public bool Welcomed
     {
         get => _values.ContainsKey(WelcomedKey);
         set
         {
             if (value)
+            {
                 _values[WelcomedKey] = "1";
+                _values[ProblemsAskedKey] = "1";
+            }
             else
+            {
                 _values.Remove(WelcomedKey);
+            }
         }
     }
 
+    /// <summary>
+    /// Sending problems to the developer has been asked about: on the welcome, or the once, for whoever had the welcome before that was on
+    /// it. Asked only if the welcome has been, as the welcome asks it itself.
+    /// </summary>
+    public bool ProblemsAsked
+    {
+        get => _values.ContainsKey(ProblemsAskedKey);
+        set
+        {
+            if (value)
+                _values[ProblemsAskedKey] = "1";
+            else
+                _values.Remove(ProblemsAskedKey);
+        }
+    }
+
+    public bool AskAboutProblems => Welcomed && !ProblemsAsked;
+
     private const string WelcomedKey = "welcomed";
+    private const string ProblemsAskedKey = "problemsasked";
+
+    /// <summary>The answer to the question asked the once: sending them, or not, and not asking again.</summary>
+    public void AnswerAboutProblems(bool send)
+    {
+        if (send)
+            Set(ProblemReports.Flag, "1");
+        ProblemsAsked = true;
+        Save();
+    }
 
     public void Set(string flag, string value)
     {

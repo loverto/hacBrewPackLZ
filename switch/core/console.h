@@ -49,6 +49,9 @@ struct InstalledGame {
     std::vector<InstalledMeta> metas;
     /// Why this game can't be touched just now, if it can't.
     std::string blocked;
+    /// An official update newer than a copy this tool rebuilt went in over it, which stops it starting until compressing makes the two one.
+    /// What's installed doesn't say so: the app works it out, as it does some of what's blocked.
+    bool updateOverCopy = false;
 
     i64 totalBytes() const;
 };

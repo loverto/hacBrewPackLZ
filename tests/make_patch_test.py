@@ -4,11 +4,18 @@
 The update uses what retail ones do: a ticket and title key, AES-CTR-Ex regions with their own counters, and an indirect
 table that takes unchanged 16 KiB blocks from the base. usage: make_patch_test.py keys tool title_dir out_dir variant
 Variants: plain, compressed_update, compressed_both. Writes base.nsp, update.nsp, dlc.nsp, romfs_new/ and exefs_new/.
+A fourth, shared, is a game of its own (0100ABCD9ABC0000, "Shared Pieces Test") with a RomFS of its own, small enough to be analyzed whole,
+whose update holds data/incompressible.bin twice more, read from the base each time, as updates often read the same part of the original game
+from more than one place. Its blocks come from wherever the base holds them, not only from the same place. A fifth, repeats (0100ABCD9ABE0000,
+"Repeats Test"), is the same with a game that also holds some of its own data again, which compressing finds as it reads. A sixth, copies
+(0100ABCD9AC00000, "File Copies Test"), holds copies of its own files, which the estimate sees from the file table: a whole copy under another
+name, and a pack with the same name and the same parts in another order. It also has files the estimate mustn't take for copies: versions of a
+menu for three languages, which end the same but differ in size, two unrelated files with the same name, and two files the same size.
 
 Two more kinds of file retail games come as: base_sparse.nsp, a base game cut down to what update.nsp still reads from it, with the same version
 as that update, and update_same.nsp, an update that changes nothing in the game data, which has no data of its own and an empty AES-CTR-Ex table.
 """
-import hashlib, os, shutil, struct, subprocess, sys
+import hashlib, os, random, shutil, struct, subprocess, sys
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 KEYS_PATH, TOOL, TITLE, OUT, VARIANT = sys.argv[1:6]
@@ -130,8 +137,36 @@ def bktr(entries, entry_size, end):
     return table, struct.pack('<4sIii', b'BKTR', 1, len(entries), 0)
 
 
-def patch_section(new, old, file_offset, new_fs):
-    """Takes every 16 KiB block of the new section that the old one holds from there, the rest from the update's own data."""
+def romfs_files(section, fs):
+    """Where each file's data is in a RomFS section, by its path: (offset in the section, size)."""
+    image = struct.unpack_from('<Q', fs, 0x90)[0]
+    _, _, _, dir_meta, _, _, _, file_meta, _, data = struct.unpack_from('<10Q', section, image)
+    files = {}
+
+    def name_at(entry, length):
+        size = struct.unpack_from('<I', section, entry + length - 4)[0]
+        return section[entry + length:entry + length + size].decode()
+
+    def walk(directory, path):
+        _, _, child, file, _, _ = struct.unpack_from('<6I', section, image + dir_meta + directory)
+        while file != 0xFFFFFFFF:
+            entry = image + file_meta + file
+            _, sibling, offset, size, _, _ = struct.unpack_from('<IIQQII', section, entry)
+            files[path + name_at(entry, 0x20)] = (image + data + offset, size)
+            file = sibling
+        while child != 0xFFFFFFFF:
+            entry = image + dir_meta + child
+            sibling = struct.unpack_from('<I', section, entry + 4)[0]
+            walk(child, path + name_at(entry, 0x18) + '/')
+            child = sibling
+
+    walk(0, '')
+    return files
+
+
+def patch_section(new, old, file_offset, new_fs, moved=()):
+    """Takes every 16 KiB block of the new section that the old one holds from there, the rest from the update's own data. moved says where
+    else the old one may hold a block: (start, end, how far from there) for each file of the new one."""
     known = {}
     for offset in range(0, len(old) - CHUNK + 1, CHUNK):
         known.setdefault(old[offset:offset + CHUNK], offset)
@@ -142,6 +177,10 @@ def patch_section(new, old, file_offset, new_fs):
     for virtual in range(0, len(new), CHUNK):
         chunk = new[virtual:virtual + CHUNK]
         source = known.get(chunk) if len(chunk) == CHUNK else None
+        for start, end, shift in moved if source is None and len(chunk) == CHUNK else ():
+            if start <= virtual < end and virtual + shift >= 0 and old[virtual + shift:virtual + shift + CHUNK] == chunk:
+                source = virtual + shift
+                break
         if source is None:
             kind, physical = 1, len(own)
             own += chunk
@@ -244,6 +283,12 @@ def build(work, name, romfs, control, compress):
             '--controldir', control, '--nosignncasig2', '--nopatchnacplogo', '--nspdir', os.path.join(work, name)]
     if not compress:
         args.append('--nocompress')
+    if VARIANT == 'shared':
+        args += ['--titleid', '0100ABCD9ABC0000', '--titlename', 'Shared Pieces Test']
+    if VARIANT == 'repeats':
+        args += ['--titleid', '0100ABCD9ABE0000', '--titlename', 'Repeats Test']
+    if VARIANT == 'copies':
+        args += ['--titleid', '0100ABCD9AC00000', '--titlename', 'File Copies Test']
     subprocess.check_call(args, stdout=subprocess.DEVNULL)
     return os.path.join(work, name, os.listdir(os.path.join(work, name))[0])
 
@@ -283,9 +328,60 @@ os.makedirs(work)
 
 # The update changes some files, adds one and removes one: most of the RomFS stays the same.
 romfs_old = os.path.join(TITLE, 'romfs')
+if VARIANT == 'shared':
+    # Small enough for analyzing to read all of it, so what it says it comes to has no guessing in it: under 6 MB with the update.
+    romfs_old = os.path.join(OUT, 'romfs_old')
+    shutil.rmtree(romfs_old, ignore_errors=True)
+    rnd = random.Random(0x5A17)
+    words = [('word%04d ' % i).encode() for i in range(2000)]
+    for name, data in (('data/text.bin', b''.join(rnd.choice(words) for _ in range(240_000))[:2_100_000]),
+                       ('data/incompressible.bin', rnd.randbytes(1_000_000)), ('b/short', b'x'), ('readme.txt', b'Shared Pieces Test\n')):
+        os.makedirs(os.path.dirname(os.path.join(romfs_old, name)), exist_ok=True)
+        open(os.path.join(romfs_old, name), 'wb').write(data)
+if VARIANT == 'repeats':
+    # The same, but the game also holds some of its own data again, as games do: copies a multiple of 16 bytes away and 5 bytes off, which
+    # compressing stores once wherever a whole block of the first is held again, and zeros and a short repeating pattern.
+    romfs_old = os.path.join(OUT, 'romfs_old')
+    shutil.rmtree(romfs_old, ignore_errors=True)
+    rnd = random.Random(0x5A18)
+    words = [('word%04d ' % i).encode() for i in range(2000)]
+    text = b''.join(rnd.choice(words) for _ in range(240_000))[:2_100_000]
+    incompressible = rnd.randbytes(600_000)
+    for name, data in (('data/text.bin', text), ('data/incompressible.bin', incompressible),
+                       ('data/again_aligned.bin', incompressible[96_000:416_000]), ('data/again_shifted.bin', b'!' * 5 + incompressible[200_000:350_000]),
+                       ('data/text_again.bin', text[400_000:700_000]), ('data/zeros.bin', bytes(100_000)),
+                       ('data/pattern.bin', b'0123456789abcdef' * 6_250), ('b/short', b'x'), ('readme.txt', b'Repeats Test\n')):
+        os.makedirs(os.path.dirname(os.path.join(romfs_old, name)), exist_ok=True)
+        open(os.path.join(romfs_old, name), 'wb').write(data)
+if VARIANT == 'copies':
+    # Mostly data that doesn't compress, so what's held again shows plainly in what it comes to: 1 MB parts, so compressing finds nearly
+    # all of a part again wherever it is.
+    romfs_old = os.path.join(OUT, 'romfs_old')
+    shutil.rmtree(romfs_old, ignore_errors=True)
+    rnd = random.Random(0x5A19)
+    words = [('word%04d ' % i).encode() for i in range(2000)]
+    parts = [rnd.randbytes(1 << 20) for _ in range(6)]
+    one = rnd.randbytes(2_000_000)
+    shared_end = rnd.randbytes(1 << 16)
+    files = [('data/text.bin', b''.join(rnd.choice(words) for _ in range(240_000))[:2_100_000]),
+             ('data/one.bin', one), ('data/two.bin', one),
+             ('a/pack.pak', rnd.randbytes(1 << 14) + b''.join(parts)),
+             ('b/pack.pak', rnd.randbytes(1 << 14) + b''.join(parts[i] for i in (0, 3, 2, 1, 4, 5))),
+             ('x/notes.bin', rnd.randbytes(1_200_000)), ('y/notes.bin', rnd.randbytes(1_200_000)),
+             ('z/a.bin', rnd.randbytes(1_500_000)), ('z/b.bin', rnd.randbytes(1_500_000)),
+             ('b/short', b'x'), ('readme.txt', b'File Copies Test\n')]
+    for language, size in (('de', 1_200_000), ('en', 1_600_000), ('fr', 2_000_000)):
+        files.append((f'lang/{language}/menu.pak', rnd.randbytes(size - len(shared_end)) + shared_end))
+    for name, data in files:
+        os.makedirs(os.path.dirname(os.path.join(romfs_old, name)), exist_ok=True)
+        open(os.path.join(romfs_old, name), 'wb').write(data)
 romfs_new = os.path.join(OUT, 'romfs_new')
 shutil.rmtree(romfs_new, ignore_errors=True)
 shutil.copytree(romfs_old, romfs_new)
+if VARIANT in ('shared', 'repeats'):
+    os.makedirs(os.path.join(romfs_new, 'shared'))
+    for name in ('again1.bin', 'again2.bin'):
+        shutil.copyfile(os.path.join(romfs_old, 'data', 'incompressible.bin'), os.path.join(romfs_new, 'shared', name))
 with open(os.path.join(romfs_new, 'data', 'text.bin'), 'r+b') as f:
     f.seek(2_000_000)
     f.write(b'UPDATED' * 1000)
@@ -294,7 +390,7 @@ with open(os.path.join(romfs_new, 'added_by_update.bin'), 'wb') as f:
 os.remove(os.path.join(romfs_new, 'b', 'short'))
 
 base_path = build(work, 'base', romfs_old, os.path.join(TITLE, 'control'), VARIANT == 'compressed_both')
-new_path = build(work, 'new', romfs_new, os.path.join(TITLE, 'control'), VARIANT != 'plain')
+new_path = build(work, 'new', romfs_new, os.path.join(TITLE, 'control'), VARIANT not in ('plain', 'shared', 'repeats', 'copies'))
 
 base_files = read_nsp(base_path)
 new_files = read_nsp(new_path)
@@ -309,7 +405,15 @@ title_id = struct.unpack_from('<Q', new_program.header, 0x210)[0]
 exefs_fs, exefs_plain = new_program.sections[0]
 sections = {0: (exefs_fs, ctr(TITLE_KEY, exefs_plain, 0xC00, 0))}
 romfs_fs, romfs_plain = new_program.sections[1]
-sections[1] = patch_section(romfs_plain, base_program.sections[1][1], 0xC00 + len(exefs_plain), romfs_fs)
+# Each file the update has goes on from wherever the base has it, a copy from what it's a copy of.
+moved = []
+if VARIANT in ('shared', 'repeats'):
+    old_files = romfs_files(base_program.sections[1][1], base_program.sections[1][0])
+    for path, (start, size) in romfs_files(romfs_plain, romfs_fs).items():
+        source = 'data/incompressible.bin' if path.startswith('shared/') else path
+        if source in old_files:
+            moved.append((start, start + size, old_files[source][0] - start))
+sections[1] = patch_section(romfs_plain, base_program.sections[1][1], 0xC00 + len(exefs_plain), romfs_fs, moved)
 
 rights_id = title_id.to_bytes(8, 'big')[:6] + b'\x08\x00' + b'\0' * 8
 patch_program = make_nca(0, title_id, sections, rights_id)

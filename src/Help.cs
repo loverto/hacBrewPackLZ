@@ -22,11 +22,11 @@ internal static class Help
     [
         new("A game won't start",
             "Compressed games need firmware 12.0.0 or newer on the Switch, and sigpatches. Without them, the console says the game is damaged or asks for a system update.\n\n" +
-            "An official update installed over a compressed game stops it starting, as an update only fits the original game it was made for. Remove the update, or compress the original game together with it.\n\n" +
+            "An official update installed over a compressed game stops it starting, as an update only fits the original game it was made for. The Switch app makes it part of the game, which is on Installed games there, to do. Or remove the update, and give it to this app along with the compressed game.\n\n" +
             "If it's neither, report the problem, with the game and the error code.",
             "a-game-wont-start"),
         new("Updating a compressed game",
-            "Don't install a new update over a compressed game. Add the original game and the new update here together and compress them as one, or send both to the Switch app, which compresses them as it installs them. Either takes the place of the installed copy.\n\n" +
+            "An update has to be made part of a compressed game, which this app does. Add the compressed game and the new update here together and compress them, and they come out as one compressed game. On the Switch, the Switch app makes an update part of the installed game, whether it was installed the usual way or sent to it. The original game isn't needed, except for some games compressed before version 1.5, and for games their developer compressed, such as many newer ones. It says so when it is.\n\n" +
             "To stop the console updating games by itself, turn off Auto-Update Software in its System Settings, under System.",
             "updating-a-game"),
         new("A key is missing",
@@ -54,8 +54,9 @@ internal static class Help
             Has("isn't a readable NCA3") || Has("header_key") ? "Your keys may not be your console's, or may be damaged: dump them again with Lockpick_RCM."
             : Has("not in the keyset") || Has("not in your keys") ? "Update the Switch's firmware, then dump your keys again with Lockpick_RCM."
             : Has("needs a title key") || Has("personalized ticket") ? "Use a copy of the game that has its ticket."
+            : Has("doesn't belong to this base game") ? "If the game was compressed with an earlier update in it, give that update's file too, or the original game."
             : Has("BKTR") || Has("damaged") || Has("doesn't match") || Has("lies outside the file") || Has("cut short")
-                ? "The file may be damaged or incomplete: dump or download it again, and check an update is for this game's version."
+                ? "Dump or download it again, and check that an update is for this game's version."
             : Has("enough free memory") ? "Close other programs and try again."
             : Has("Something unexpected went wrong") ? "Please report it, with Report a problem."
             : null;

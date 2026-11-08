@@ -49,8 +49,17 @@ internal sealed class Options
     /// <summary>Games under 1 MB with nothing else to them, like forwarders, are left out.</summary>
     public bool HideSmall;
 
+    /// <summary>A game that can't be done is reported to the developer, once a version for each problem.</summary>
+    public bool SendProblems;
+
+    /// <summary>Titles a first look can't vouch for are read in full, writing nothing, so it's known what they save.</summary>
+    public bool Measure;
+
     public List<string> OnlyTitles = [];
     public List<string> SkipTitles = [];
+
+    /// <summary>A copy to change one thing in, for working something out another way.</summary>
+    public Options Clone() => (Options)MemberwiseClone();
 
     public static Options Parse(string[] args)
     {
@@ -118,8 +127,10 @@ internal sealed class Options
                 case "--minsaving": o.MinSavingPercent = ParsePercent(Value(), arg); break;
                 case "--hidesmall": o.HideSmall = true; break;
                 case "--noautoupdate": break; // only means something to the home screen and the GUI
+                case "--sendproblems": o.SendProblems = true; break;
                 case "--showcompressed": break; // the same
                 case "--showunusable": break; // the same
+                case "--measure": o.Measure = true; break;
                 case "--only": o.OnlyTitles.AddRange(ParseList(Value())); break;
                 case "--skip": o.SkipTitles.AddRange(ParseList(Value())); break;
                 default: throw new ToolException($"Unknown option {arg} (use --help)");

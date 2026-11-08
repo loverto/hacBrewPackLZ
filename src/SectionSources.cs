@@ -148,6 +148,16 @@ internal sealed class IndirectSource : DataSource
     public override long Length => _end;
     public override bool ReadsAtOnce => _patch.ReadsAtOnce && _original?.ReadsAtOnce != false;
 
+    /// <summary>Where each part read from the base game starts.</summary>
+    public IEnumerable<long> FromOriginal()
+    {
+        for (int i = 0; i < _virtual.Length; i++)
+        {
+            if (!_fromPatch[i])
+                yield return _virtual[i];
+        }
+    }
+
     public override void Read(long offset, byte[] buffer, int bufferOffset, int count)
     {
         while (count > 0)

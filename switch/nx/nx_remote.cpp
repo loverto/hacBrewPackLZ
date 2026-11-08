@@ -1,5 +1,6 @@
 // How the console gets to a PC: over the network, which it finds by listening for what `hacbrewpacklz send` announces, or over a USB cable.
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <poll.h>
@@ -49,6 +50,8 @@ namespace remote {
 namespace {
 
 constexpr int SecondsToWait = 20;
+/// A PC on the same network answers at once. One that's stopped sharing can otherwise take minutes to be given up on.
+constexpr double SecondsToConnect = 8;
 /// A PC that hasn't been heard from for this long has gone.
 constexpr double Forgotten = 6;
 
@@ -67,10 +70,32 @@ public:
         to.sin_family = AF_INET;
         to.sin_port = htons(port);
         to.sin_addr.s_addr = address;
-        if (connect(_socket, (sockaddr*)&to, sizeof(to)) != 0) {
-            close(_socket);
-            throw ToolError("Couldn't reach the PC over the network");
+        // A little at a time, as the rest is, so that whatever's waiting on this can give way when it's asked to: the app on the screen waits
+        // for the list to, and stopped answering while this waited on a PC that had stopped sharing.
+        int flags = fcntl(_socket, F_GETFL, 0);
+        fcntl(_socket, F_SETFL, flags | O_NONBLOCK);
+        bool connected = connect(_socket, (sockaddr*)&to, sizeof(to)) == 0;
+        if (!connected && errno != EINPROGRESS)
+            unreachable();
+        double until = sys::now() + SecondsToConnect;
+        while (!connected) {
+            if (shouldGiveWay()) {
+                close(_socket);
+                throw Cancelled();
+            }
+            pollfd ready = {_socket, POLLOUT, 0};
+            int n = poll(&ready, 1, 100);
+            if (n > 0) {
+                int error = 0;
+                socklen_t length = sizeof(error);
+                if (getsockopt(_socket, SOL_SOCKET, SO_ERROR, &error, &length) != 0 || error != 0)
+                    unreachable();
+                connected = true;
+            } else if ((n < 0 && errno != EINTR) || sys::now() > until) {
+                unreachable();
+            }
         }
+        fcntl(_socket, F_SETFL, flags);
     }
     ~TcpTransport() override { close(_socket); }
 
@@ -99,6 +124,11 @@ public:
     }
 
 private:
+    [[noreturn]] void unreachable() {
+        close(_socket);
+        throw ToolError("Couldn't reach the PC over the network");
+    }
+
     /// Until the socket's ready, a little at a time, so that whatever's waiting can give way when it's asked to.
     void waitFor(short events) {
         while (true) {

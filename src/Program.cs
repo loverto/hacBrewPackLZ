@@ -8,6 +8,11 @@ internal static class Program
 {
     private static int Main(string[] args)
     {
+        AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+        {
+            if (e.ExceptionObject is Exception crash)
+                ProblemReports.Crashed(crash);
+        };
         Updater.Tidy();
         bool isConsole = !Console.IsOutputRedirected;
         bool canAsk = isConsole && !Console.IsInputRedirected;
@@ -49,10 +54,44 @@ internal static class Program
         return result;
     }
 
+    /// <summary>Sends a report, as Report a problem does on the screens: what's set and the system it's on, with what the person says, and never
+    /// any keys. When it can't be sent, it's saved as a file.</summary>
+    private static int SendReport(string said)
+    {
+        var report = new StringBuilder();
+        report.AppendLine($"{AppInfo.Name} {AppInfo.Version}, sent from the command line");
+        report.AppendLine($"{System.Runtime.InteropServices.RuntimeInformation.OSDescription}, {System.Runtime.InteropServices.RuntimeInformation.OSArchitecture}");
+        report.AppendLine();
+        report.AppendLine("== Settings");
+        foreach (string line in Settings.Load().Lines())
+            report.AppendLine(line);
+        var outcome = ReportSender.Send("manual", "", said.Length > 0 ? said[..Math.Min(said.Length, 80)] : "A report from the command line", said, Help.Clean(report.ToString(), null));
+        if (outcome.Sent || outcome is { SavedTo: not null, Problem: null })
+            Ui.Success(outcome.Said);
+        else
+            Ui.Warn(outcome.Said);
+        return outcome.Sent || outcome.SavedTo is not null ? 0 : 1;
+    }
+
+    /// <summary>What goes with a problem from the command line: the version, the system and the options, without the files given.</summary>
+    private static string CommandLineReport(string[] args)
+    {
+        var report = new StringBuilder();
+        report.AppendLine($"{AppInfo.Name} {AppInfo.Version}, from the command line");
+        report.AppendLine($"{RuntimeInformation.OSDescription}, {RuntimeInformation.OSArchitecture}");
+        report.AppendLine();
+        report.AppendLine("== Options");
+        foreach (string arg in args.Where(a => a.StartsWith('-')))
+            report.AppendLine(arg.StartsWith("-k", StringComparison.Ordinal) || arg.Contains("dir=", StringComparison.Ordinal) ? arg.Split('=')[0] : arg);
+        return report.ToString();
+    }
+
     private static int Run(string[] args, bool ownsWindow)
     {
         if (args.Length > 0 && args[0] == "verify")
             return Verifier.Run(args[1..]);
+        if (args.Length > 0 && args[0] == "report")
+            return SendReport(string.Join(" ", args[1..]));
         if (args.Length > 0 && args[0] == "send")
         {
             if (args.Length < 2)
@@ -102,6 +141,8 @@ internal static class Program
         }
 
         var options = Options.Parse(args);
+        ProblemReports.AgreedOnCommandLine = options.SendProblems;
+        ProblemReports.ReportText = () => CommandLineReport(args);
         if (mode == BatchMode.Analyze && options.Inputs.Count == 0)
             return Analyzer.ReportBuild(options);
 

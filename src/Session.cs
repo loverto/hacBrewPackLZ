@@ -9,6 +9,8 @@ internal enum SessionActivity
     Idle,
     Reading,
     Analyzing,
+    /// <summary>Reading all of each game a first look can't vouch for, writing nothing.</summary>
+    Measuring,
     Compressing,
     Extracting,
     Verifying,
@@ -59,6 +61,15 @@ internal sealed record TitleRow(string Key, string Name, string Detail, long Inp
     /// <summary>Why the minimum saving would leave this title out, if it would.</summary>
     public string? BelowMinimum { get; init; }
 
+    /// <summary>A first look can't vouch for it, and only reading all of it can say: a thorough analysis does that, writing nothing, and ticks
+    /// it if it's worth it. It isn't ticked until then, as that read can take a long time and usually finds too little. Compressing only does
+    /// what's ticked. See <see cref="SavingRule.NotSure"/>.</summary>
+    public bool NotSure { get; init; }
+
+    /// <summary>What it's sure to come to at most, as totals count it. One that isn't sure yet counts as staying as it is, which is the most it
+    /// comes to: it's only compressed if that saves enough.</summary>
+    public long? SureAfterBytes => Estimate is not { } estimate ? null : NotSure ? estimate.InputBytes : estimate.MostBytes;
+
     /// <summary>The finished size if there is one, or else the estimate.</summary>
     public long? AfterBytes =>
         State == RowState.Done && DoneAs == BatchMode.Convert ? OutputBytes : Estimate?.OutputBytes;
@@ -73,11 +84,74 @@ internal sealed record TitleRow(string Key, string Name, string Detail, long Inp
 
     public bool NeedsEstimate => Estimate is null && !IsDone(BatchMode.Convert);
 
-    /// <summary>What kind of title this is, and why it was left out if it was. What it saves has a column of its own.</summary>
-    public string DetailWithEstimate => BelowMinimum is { } reason ? $"{Detail}, {reason}" : Detail;
+    /// <summary>What kind of title this is, and why it was left out if it was, or that it's measured first. What it saves has a column of its own.</summary>
+    public string DetailWithEstimate => BelowMinimum is { } reason ? $"{Detail}, {reason}" : NotSure ? $"{Detail}, {NotSureShort}" : Detail;
+
+    /// <summary>What a list says beside a game a first look can't vouch for, where there's only room for a few words.</summary>
+    public const string NotSureShort = "not sure yet, may save more: Thorough analysis reads it in full";
+
+    /// <summary>The same where there's room to say it all.</summary>
+    public const string NotSureLong = "A first look can't tell what this game saves, and it may save more than it seems, so it isn't ticked. Thorough analysis, in the options, reads it in full after the first looks, writing nothing, and ticks it if it saves at least the minimum. Ticked by hand, it's compressed whatever it saves.";
 }
 
 internal sealed record LogLine(UiLevel Level, string Text);
+
+/// <summary>What the list shows, as on the Switch: what's still to do, what's done, or everything. Done is what's compressed: what already
+/// was when it was found, as when the copy this tool made is beside the original, and what a job compressed, once the list is gone back to.
+/// A compressed file chosen on its own is there to be sent or installed, so it's to do. With compression off nothing is done, as on the
+/// Switch, so there's no Done.</summary>
+internal enum GamesShown { ToDo, Done, Everything }
+
+/// <summary>A job's own view: its games, which are the rows while it shows, how far it's got, and what they come to. It stays after the job,
+/// as what came of it, until the list is gone back to.</summary>
+/// <param name="Done">How many of its games it did. <paramref name="Failed"/> couldn't be done, and <paramref name="LeftOut"/> weren't worth it,
+/// or were compressed already.</param>
+/// <param name="AfterBytes">What the games come to by the estimates there were when it started, when every one of them had one.</param>
+/// <param name="Overall">How far through all of it, by the size of the games. It only ever goes forward.</param>
+/// <param name="SavedBytes">What the games compressed so far saved.</param>
+/// <param name="Said">Once it's over, what to know about what it made: where the new files are, and what goes with them.</param>
+internal sealed record JobSnapshot(SessionActivity Kind, bool Repacking, bool Running, bool Stopped, int Count, int Done, int Failed, int LeftOut,
+    long BeforeBytes, long? AfterBytes, double Overall, double? SecondsLeft, long SavedBytes, TimeSpan Elapsed, string[] Said)
+{
+    /// <summary>"Compressing", "Repacking" or "Extracting".</summary>
+    public string Doing => Kind == SessionActivity.Extracting ? "Extracting" : Repacking ? "Repacking" : "Compressing";
+
+    /// <summary>"Compressed", "Repacked" or "Extracted".</summary>
+    public string Did => Kind == SessionActivity.Extracting ? "Extracted" : Repacking ? "Repacked" : "Compressed";
+
+    public string Games => Count == 1 ? "1 game" : $"{Count} games";
+
+    /// <summary>All of it was done, some of it, or none of it, which says what colour what it did is in.</summary>
+    public UiLevel Outcome => Done == Count ? UiLevel.Success : Failed > 0 && Done == 0 ? UiLevel.Error : UiLevel.Warning;
+
+    /// <summary>What it's doing to how many games, or did, and a word more: what they come to while it runs, how long it took and what wasn't
+    /// done once it's over. <paramref name="to"/> goes between sizes, as an arrow where the font has one.</summary>
+    public (string what, string more) Headline(string to)
+    {
+        if (Running)
+            return ($"{Doing} {Games}", AfterBytes is { } after
+                ? $"{ProgressReporter.Format(BeforeBytes)} {to} about {ProgressReporter.Format(after)}" : ProgressReporter.Format(BeforeBytes));
+        string what = Done == Count ? $"{Did} {Games}" : Done == 0 ? $"Nothing was {Did.ToLowerInvariant()}" : $"{Did} {Done} of {Games}";
+        var more = new List<string>();
+        if (Done > 0)
+            more.Add($"in {ProgressReporter.FormatElapsed(Elapsed)}");
+        if (Failed > 0)
+            more.Add($"{Failed} couldn't be done");
+        if (LeftOut > 0)
+            more.Add($"{LeftOut} left out");
+        int notDone = Count - Done - Failed - LeftOut;
+        if (Stopped && notDone > 0)
+            more.Add($"{notDone} not done");
+        return (what, string.Join(", ", more));
+    }
+
+    /// <summary>All together while it runs: how long the rest takes and what's been saved so far.</summary>
+    public string Progress => string.Join(" \u00B7 ", new[]
+    {
+        SecondsLeft is { } seconds ? ProgressReporter.TimeLeft(seconds) : "working out how long it takes",
+        SavedBytes > 0 && !Repacking ? $"{ProgressReporter.Format(SavedBytes)} saved so far" : "",
+    }.Where(s => s.Length > 0));
+}
 
 internal sealed record SessionSnapshot(
     SessionActivity Activity,
@@ -95,13 +169,18 @@ internal sealed record SessionSnapshot(
     string? LastOutput,
     string? UpdateNote,
     SendSnapshot? Send,
-    int HiddenCompressed,
-    int HiddenSmall,
-    int ShownSmall,
-    int ShownCompressed,
-    int HiddenUnusable,
-    int ShownUnusable)
+    GamesShown View,
+    int ToDoCount,
+    int DoneCount,
+    int EverythingCount,
+    GamesShown[] ViewsOffered,
+    JobSnapshot? Job)
 {
+    /// <summary>A job's own view is up, from when it starts until the list is gone back to: the rows are only its games.</summary>
+    public bool ShowingJob => Job is not null;
+
+    public int CountOf(GamesShown view) => view switch { GamesShown.Done => DoneCount, GamesShown.Everything => EverythingCount, _ => ToDoCount };
+
     public bool IsBusy => Activity != SessionActivity.Idle;
 
     /// <summary>What reading is on, such as "Opening game files: 3 of 12".</summary>
@@ -129,8 +208,23 @@ internal sealed class Session : IUiSink, IDisposable
     private List<string> _titleNotes = [];
     /// <summary>What each row is made of: a game with its update, and its DLC. A game folder has none.</summary>
     private readonly Dictionary<string, List<TitleJob>> _jobs = [];
-    private int _hiddenSmall;
-    private int _shownSmall;
+    private GamesShown _view;
+    /// <summary>The games in the last compress or extract job, in the order it did them, and whether its own view is up.</summary>
+    private List<string> _jobKeys = [];
+    private bool _jobShown;
+    private SessionActivity _jobKind;
+    private bool _jobRepacking;
+    private long _jobBefore;
+    private long? _jobAfter;
+    private readonly Stopwatch _jobClock = new();
+    /// <summary>How far the job has got: the size of the games it's been through, and how much of the one it's on has been compressed or
+    /// written, across all its parts.</summary>
+    private long _jobFinishedBytes;
+    private long _rowBytes;
+    private long _rowWork;
+    private string? _workLabel;
+    private long _workLastDone;
+    private double _overallShown;
     private List<TitleRow> _rows = [];
     private List<InputIssue> _issues = [];
     private TitleSet? _set;
@@ -157,9 +251,13 @@ internal sealed class Session : IUiSink, IDisposable
 
     public Session()
     {
+        _view = StartingView();
         if (Settings.Get("--noautoupdate") != "1")
             CheckForUpdates(quietly: true);
     }
+
+    /// <summary>What's to do, unless compressed games aren't to be hidden, when it's everything.</summary>
+    private GamesShown StartingView() => Settings.Get("--showcompressed") == "1" ? GamesShown.Everything : GamesShown.ToDo;
 
     /// <summary>On a thread of its own, as it has nothing to do with whatever else is going on.</summary>
     public void CheckForUpdates(bool quietly = false)
@@ -234,38 +332,176 @@ internal sealed class Session : IUiSink, IDisposable
         return Help.Clean(text.ToString(), keyset);
     }
 
+    /// <summary>What it's doing, in a few words, for a note on the app not answering.</summary>
+    public string Doing()
+    {
+        lock (_gate)
+        {
+            string what = _activity == SessionActivity.Idle ? "nothing in particular" : _activity.ToString().ToLowerInvariant();
+            return _workLabel is { Length: > 0 } step ? $"{what}, {step}" : what;
+        }
+    }
+
     public SessionSnapshot Snapshot()
     {
         lock (_gate)
         {
-            var shown = VisibleRowsLocked();
-            int hidden = _rows.Count - shown.Count;
-            // What could be hidden again, once it's been asked to be shown.
-            int shownCompressed = Settings.Get("--showcompressed") == "1" ? _rows.Count(r => r.IsCompressed && r.State != RowState.Done) : 0;
-            // What going through folders turned up that can't be used is counted by the file, and only listed when asked for.
+            var shown = _jobShown ? JobRowsLocked() : ListRowsLocked();
+            GamesShown view = ViewShownLocked();
+            int done = _rows.Count(AlreadyDoneLocked);
+            // What going through folders turned up that can't be used is only listed among everything, or with what's to do when asked for.
             bool showUnusable = Settings.Get("--showunusable") == "1";
-            var issues = _issues.Concat(_expansionIssues).ToList();
-            int unusable = issues.Where(i => i.FoundInFolder).Sum(i => i.Paths.Length);
-            return new SessionSnapshot(_activity, shown.ToArray(), issues.Where(i => showUnusable || !i.FoundInFolder).ToArray(), _notes.Concat(_titleNotes).ToArray(), _log.ToArray(),
+            var issues = _jobShown ? [] : _issues.Concat(_expansionIssues).Where(i => view == GamesShown.Everything || (view == GamesShown.ToDo && (showUnusable || !i.FoundInFolder))).ToArray();
+            return new SessionSnapshot(_activity, shown.ToArray(), issues, _notes.Concat(_titleNotes).ToArray(), _log.ToArray(),
                 _progress, _keyProblem, _currentTitle, _currentIndex, _currentCount, _summary, _summaryLevel, _lastOutput, _updateNote, _sendWatch?.Snapshot(),
-                hidden, _hiddenSmall, _shownSmall, shownCompressed, showUnusable ? 0 : unusable, showUnusable ? unusable : 0);
+                view, _rows.Count - done, done, _rows.Count, ViewsOfferedLocked(), _jobShown ? JobLocked() : null);
         }
     }
 
-    /// <summary>Hide compressed games, as on the Switch, leaves off what already was compressed when it was found. What's compressed here stays,
-    /// with what it came to, until the list is read again. While sending, everything is there, as everything is being shared.</summary>
-    private List<TitleRow> VisibleRowsLocked()
+    /// <summary>The rows of the view the list is on. While sending, that's everything, as everything is being shared.</summary>
+    private List<TitleRow> ListRowsLocked()
     {
-        if (Settings.Get("--showcompressed") == "1" || _activity == SessionActivity.Sending)
-            return _rows.ToList();
-        // Hiding is for the compressed copy found beside its original. One that was chosen on its own is what was asked for.
-        return _rows.Where(r => !r.IsCompressed || r.State == RowState.Done || r.Files.Any(f => _picked.Contains(Path.GetFullPath(f)))).ToList();
+        GamesShown view = ViewShownLocked();
+        return _rows.Where(r => view == GamesShown.Everything || (view == GamesShown.Done) == AlreadyDoneLocked(r)).ToList();
+    }
+
+    /// <summary>The job's games, in the order it does them. Once it's over, those that couldn't be done come first, then any it left out or
+    /// didn't get to, each saying why, and then what each of the rest came to.</summary>
+    private List<TitleRow> JobRowsLocked()
+    {
+        var byKey = _rows.ToDictionary(r => r.Key);
+        var rows = _jobKeys.Where(byKey.ContainsKey).Select(k => byKey[k]).ToList();
+        if (JobRunningLocked())
+            return rows;
+        return rows.OrderBy(r => r.State == RowState.Failed ? 0 : r.State == RowState.Done ? 2 : 1).ToList();
+    }
+
+    private bool JobRunningLocked() => _jobShown && _activity == _jobKind;
+
+    private bool CompressingLocked() => Settings.Get("--nocompress") != "1";
+
+    private GamesShown ViewShownLocked() => _activity == SessionActivity.Sending ? GamesShown.Everything : _view;
+
+    /// <summary>To do, Done and Everything, as on the Switch, with compression on or off.</summary>
+    private GamesShown[] ViewsOfferedLocked() => [GamesShown.ToDo, GamesShown.Done, GamesShown.Everything];
+
+    /// <summary>
+    /// Nothing left to do with it: what a job here did, and, compressing, what was compressed when it was found. With compression off, a
+    /// repack only gains anything by making an update part of its game, so one in one piece already, given with no update, is done too: it was
+    /// never updated, was merged by another tool, or was repacked here. One that was chosen on its own is what was asked for, ready to send, so
+    /// it's to do.
+    /// </summary>
+    private bool AlreadyDoneLocked(TitleRow row) =>
+        row.IsDone(BatchMode.Convert) || (!PickedOnItsOwnLocked(row) && (CompressingLocked() ? row.IsCompressed : NothingToGainRepacked(row)));
+
+    private bool PickedOnItsOwnLocked(TitleRow row) => row.Files.Any(f => _picked.Contains(Path.GetFullPath(f)));
+
+    /// <summary>In one piece, given with no update to make part of it, so a repack with compression off gains nothing. A folder still has an NSP
+    /// to be made of it.</summary>
+    private static bool NothingToGainRepacked(TitleRow row) => !row.HasUpdate && !row.IsFolder;
+
+    private JobSnapshot JobLocked()
+    {
+        var rows = JobRowsLocked();
+        bool running = JobRunningLocked();
+        long saved = rows.Where(r => r.IsDone(BatchMode.Convert)).Sum(r => r.InputBytes - r.OutputBytes);
+        double overall = OverallLocked(out double? secondsLeft);
+        int done = rows.Count(r => r.State == RowState.Done);
+        int failed = rows.Count(r => r.State == RowState.Failed);
+        int leftOut = running ? 0 : rows.Count(r => r.State == RowState.Ready && (r.BelowMinimum is not null || r.IsCompressed));
+        bool stopped = !running && _summaryLevel == UiLevel.Warning;
+        return new JobSnapshot(_jobKind, _jobRepacking, running, stopped, _jobKeys.Count, done, failed, leftOut, _jobBefore, _jobAfter, overall, secondsLeft, saved,
+            _jobClock.Elapsed, running ? [] : JobSaidLocked(rows));
+    }
+
+    /// <summary>What to know about what a job made once it's over: where the new files are, and that an official update can't go on top of a
+    /// compressed game.</summary>
+    private string[] JobSaidLocked(List<TitleRow> rows)
+    {
+        var made = rows.Where(r => r.State == RowState.Done).ToList();
+        if (made.Count == 0)
+            return [];
+        if (_jobKind == SessionActivity.Extracting)
+            return _lastOutput is { } last && Path.GetDirectoryName(last) is { Length: > 0 } where ? [$"The extracted files are in {where}."] : [];
+        string folder = Settings.Get("--nspdir");
+        var said = new List<string> { folder.Length > 0 ? $"The new files are in {folder}." : "The new files are beside the originals." };
+        if (!_jobRepacking && made.Any(r => !r.HasUpdate && !r.IsFolder))
+            said.Add(TitleJob.UpdatesWontWork);
+        return said.ToArray();
+    }
+
+    /// <summary>
+    /// How far through the job, by the size of its games: those it's been through, and of the one it's on, as much as has been compressed or
+    /// written in all its parts so far, which is most of the time a game takes. The checks after that are what's left of it, so it stops a
+    /// little short until the game's done. Time left goes by how long it's taken so far.
+    /// </summary>
+    private double OverallLocked(out double? secondsLeft)
+    {
+        secondsLeft = null;
+        if (_jobBefore <= 0)
+            return _overallShown;
+        bool running = JobRunningLocked();
+        double current = running ? Math.Min(_rowWork, _rowBytes * 0.97) : 0;
+        _overallShown = Math.Max(_overallShown, Math.Min((_jobFinishedBytes + current) / _jobBefore, 1));
+        double seconds = _jobClock.Elapsed.TotalSeconds;
+        if (running && _overallShown >= 0.01 && seconds >= 5)
+            secondsLeft = seconds * (1 - _overallShown) / _overallShown;
+        return _overallShown;
+    }
+
+    /// <summary>To do, Done or Everything, until the program closes. Hide compressed games, in the options, is which one it starts on.
+    /// Choosing one goes back to the list from a job that's over. While one runs, it's what's on show.</summary>
+    public void SetView(GamesShown view)
+    {
+        lock (_gate)
+        {
+            if (JobRunningLocked() || (_view == view && !_jobShown))
+                return;
+            _view = view;
+            _jobShown = false;
+        }
+        Notify();
+    }
+
+    /// <summary>From what a job came to, back to the list, where what it compressed is now under Done, and what it couldn't do is still to do.</summary>
+    public void BackToList()
+    {
+        lock (_gate)
+        {
+            if (!_jobShown || JobRunningLocked())
+                return;
+            _jobShown = false;
+        }
+        Notify();
+    }
+
+    /// <summary>The list changing, or anything else starting, is the end of a job's view that's over.</summary>
+    private void EndJobViewLocked()
+    {
+        if (!JobRunningLocked())
+            _jobShown = false;
+    }
+
+    /// <summary>Called as a job starts: its games, in the order it'll do them, are what's on show from now on.</summary>
+    private void ShowJobLocked(SessionActivity kind, List<TitleRow> rows)
+    {
+        _jobKeys = rows.Select(r => r.Key).ToList();
+        _jobShown = true;
+        _jobKind = kind;
+        _jobRepacking = kind == SessionActivity.Compressing && !CompressingLocked();
+        _jobBefore = rows.Sum(r => r.InputBytes);
+        _jobAfter = kind == SessionActivity.Compressing && rows.All(r => r.Estimate is not null) ? rows.Sum(r => r.Estimate!.OutputBytes) : null;
+        _jobFinishedBytes = _rowBytes = _rowWork = 0;
+        _workLabel = null;
+        _overallShown = 0;
+        _jobClock.Restart();
     }
 
     public void AddInputs(IEnumerable<string> paths)
     {
         lock (_gate)
         {
+            EndJobViewLocked();
             foreach (string path in paths)
             {
                 if (!Directory.Exists(path) && Keyset.LooksLikeKeyFile(path))
@@ -292,6 +528,7 @@ internal sealed class Session : IUiSink, IDisposable
         {
             if (_activity != SessionActivity.Idle)
                 return;
+            EndJobViewLocked();
             _files.RemoveAll(f => row.Files.Contains(f, LocalNames.PathComparer));
             _folders.RemoveAll(f => row.Files.Contains(f, LocalNames.PathComparer));
             _rows.RemoveAll(r => r.Key == row.Key);
@@ -306,6 +543,7 @@ internal sealed class Session : IUiSink, IDisposable
         {
             if (_activity != SessionActivity.Idle)
                 return;
+            EndJobViewLocked();
             _files.RemoveAll(f => issue.Paths.Any(p => LocalNames.PathComparer.Equals(f, p)));
             _expansionIssues.Remove(issue);
             _issues.Remove(issue);
@@ -330,6 +568,8 @@ internal sealed class Session : IUiSink, IDisposable
             _notes.Clear();
             _titleNotes.Clear();
             _jobs.Clear();
+            _jobKeys.Clear();
+            _jobShown = false;
             _summary = null;
             _lastOutput = null;
             _bestFirst = false;
@@ -355,14 +595,15 @@ internal sealed class Session : IUiSink, IDisposable
 
     /// <summary>
     /// With compression off, a title only comes out any smaller by having an update made part of it, so there's nothing
-    /// in it for these. They may well be ticked for something else, so nothing happens to them without asking.
+    /// in it for these. They may well be ticked for something else, so nothing happens to them without asking. A compressed one
+    /// doesn't come out the same size but bigger, uncompressed, and is only ticked by someone who wants that.
     /// </summary>
     public string[] TickedWithoutUpdate()
     {
         if (Settings.Get("--nocompress") != "1")
             return [];
         lock (_gate)
-            return _rows.Where(r => r.Selected && !r.HasUpdate && !r.IsFolder && !r.IsDone(BatchMode.Convert)).Select(r => r.Name).ToArray();
+            return _rows.Where(r => r.Selected && SameSizeRepacked(r) && !r.IsDone(BatchMode.Convert)).Select(r => r.Name).ToArray();
     }
 
     public void UntickWithoutUpdate()
@@ -371,10 +612,16 @@ internal sealed class Session : IUiSink, IDisposable
         {
             if (_activity != SessionActivity.Idle)
                 return;
-            _rows = _rows.Select(r => r.Selected && !r.HasUpdate && !r.IsFolder ? r with { Selected = false, ChosenByHand = true } : r).ToList();
+            _rows = _rows.Select(r => r.Selected && SameSizeRepacked(r) ? r with { Selected = false, ChosenByHand = true } : r).ToList();
         }
         Notify();
     }
+
+    private static bool SameSizeRepacked(TitleRow row) =>
+        !row.HasUpdate && !row.IsFolder && !row.IsCompressed && (row.Estimate is not { } estimate || !Grows(estimate));
+
+    /// <summary>Comes out bigger, as a compressed game does with compression off.</summary>
+    private static bool Grows(SizeEstimate estimate) => estimate.SavedFraction < -SavingRule.NothingToGain;
 
     /// <summary>Ticks or unticks everything. Anything the minimum saving left out counts as chosen once it's ticked here.</summary>
     public void SelectAll(bool selected)
@@ -392,20 +639,22 @@ internal sealed class Session : IUiSink, IDisposable
     /// Call when an option changed. Finished titles can then be run again with the new option, and if it decides the
     /// size, the old estimates don't stay on show.
     /// </summary>
-    /// <summary>What the list says is hidden, already compressed games, games under 1 MB or files that can't be used, shown, or hidden again.</summary>
-    public void ShowHidden(string flag, bool show)
-    {
-        // Hiding small games is on to begin with, so it's its flag that's turned off to show them.
-        Settings.Set(flag, flag == "--hidesmall" ? (show ? "0" : "") : show ? "1" : "");
-        Settings.Save();
-        OptionChanged(flag);
-    }
-
     public void OptionChanged(string flag)
     {
-        if (flag == "--noautoupdate")
+        if (flag is "--noautoupdate" or ProblemReports.Flag)
             return;
-        if (flag is "--showcompressed" or "--showunusable")
+        if (flag == "--showcompressed")
+        {
+            // It says which view the list starts on, so changing it shows that view now.
+            lock (_gate)
+            {
+                _view = StartingView();
+                EndJobViewLocked();
+            }
+            Notify();
+            return;
+        }
+        if (flag == "--showunusable")
         {
             Notify();
             return;
@@ -424,6 +673,8 @@ internal sealed class Session : IUiSink, IDisposable
         {
             if (!decidesSelection)
             {
+                // What a job came to doesn't hold with the new option, so its view goes too.
+                EndJobViewLocked();
                 _rows = _rows.Select(r => r with
                 {
                     Estimate = decidesSize ? null : r.Estimate,
@@ -450,19 +701,26 @@ internal sealed class Session : IUiSink, IDisposable
         }
     }
 
-    /// <summary>Holds a title against the minimum saving, leaving alone anything someone has chosen by hand.</summary>
-    private static TitleRow Judged(TitleRow row, Options options)
+    /// <summary>Holds a title against the minimum saving, or with compression off against there being anything for a repack to gain, leaving
+    /// alone anything someone has chosen by hand.</summary>
+    private TitleRow Judged(TitleRow row, Options options)
     {
-        string? reason = row.Estimate is { } estimate && !SavingRule.WorthCompressing(estimate, options) ? SavingRule.Reason(estimate, options) : null;
-        return row with { BelowMinimum = reason, Selected = row.ChosenByHand ? row.Selected : reason is null };
+        // What a first look can't vouch for isn't left out on its say, but it isn't ticked either until it's been read in full (SavingRule.NotSure).
+        bool notSure = row.Estimate is { } first && SavingRule.NotSure(first, options);
+        string? reason = !options.Compress && row.Estimate is { } grown && Grows(grown) ? $"would grow by {-grown.SavedFraction * 100:0}%, as compression is off"
+            : !options.Compress && NothingToGainRepacked(row) && !PickedOnItsOwnLocked(row) ? "nothing to gain: no update to make part of it"
+            : row.Estimate is not { } estimate || notSure ? null
+            : !SavingRule.WorthCompressing(estimate, options) ? SavingRule.Reason(estimate, options) : null;
+        return row with { BelowMinimum = reason, NotSure = notSure, Selected = row.ChosenByHand ? row.Selected : reason is null && !notSure };
     }
 
-    /// <summary>The titles that gain the most for the time they take first, then any with no estimate yet.</summary>
+    /// <summary>The titles that gain the most for the time they take first, by what each is sure to save, as shown, then those that are measured
+    /// first, then those left out, then any with no estimate yet.</summary>
     private static List<TitleRow> BestFirst(IEnumerable<TitleRow> rows) => rows
         .OrderBy(r => r.IsDone(BatchMode.Convert) ? 1 : 0)
-        .ThenBy(r => r.Estimate is null ? 1 : 0)
-        .ThenByDescending(r => r.Estimate?.SavedFraction ?? 0)
-        .ThenByDescending(r => r.Estimate?.SavedBytes ?? 0)
+        .ThenBy(r => r.Estimate is null ? 3 : r.BelowMinimum is not null ? 2 : r.NotSure ? 1 : 0)
+        .ThenByDescending(r => r.Estimate?.SureSavedFraction ?? 0)
+        .ThenByDescending(r => r.Estimate?.SureSavedBytes ?? 0)
         .ToList();
 
     /// <summary>Keys may have changed, so read everything again.</summary>
@@ -476,11 +734,12 @@ internal sealed class Session : IUiSink, IDisposable
         StartReading();
     }
 
-    /// <summary>False if nothing was started, because every title already has an answer or something else is running.</summary>
+    /// <summary>False if nothing was started, because every title already has an answer or something else is running. A thorough analysis
+    /// goes on to read every game in full, behind the list, which anything asked for stops.</summary>
     public bool Analyze()
     {
         var rows = CurrentRows().Where(r => r.Selected && r.NeedsEstimate).ToList();
-        if (rows.Count == 0)
+        if (rows.Count == 0 && !CanMeasure)
             return false;
         return Begin(SessionActivity.Analyzing, () =>
         {
@@ -495,25 +754,42 @@ internal sealed class Session : IUiSink, IDisposable
                 _bestFirst = true;
                 _rows = BestFirst(_rows);
             }
+            // Thorough, every game is read in full straight after, writing nothing, the ones a first look couldn't vouch for first, so every
+            // figure is exact. It goes on behind the list, and gives way to anything asked for, keeping what it measured.
+            if (options.Measure && options.Compress && ToMeasure() is { Count: > 0 } toMeasure)
+            {
+                lock (_gate)
+                    _activity = SessionActivity.Measuring;
+                Notify();
+                MeasureRows(toMeasure, options);
+            }
         });
     }
 
+    /// <summary>Whether a thorough analysis has games left to read in full, which Analyze goes on with.</summary>
+    public bool CanMeasure => TryReadOptions() is { Measure: true, Compress: true } && ToMeasure().Count > 0;
+
     public bool Compress()
     {
+        // Only what's ticked: a game a first look can't vouch for is ticked once a thorough analysis finds it worth it.
         var rows = CurrentRows().Where(r => r.Selected && !r.IsDone(BatchMode.Convert)).ToList();
         if (rows.Count == 0)
             return false;
-        return Begin(SessionActivity.Compressing, () =>
+        return Begin(SessionActivity.Compressing, () => ShowJobLocked(SessionActivity.Compressing, rows), () =>
         {
             var options = Settings.ToOptions(OptionUse.Convert);
             var converter = new TitleConverter(options, RequireKeyset());
             ForEachRow(rows, (jobs, row) =>
             {
                 // A title nobody has analyzed yet gets its answer now, so the time isn't spent on one that gains too little. What's already
-                // compressed never needs doing again, whoever ticked it.
-                if ((!row.ChosenByHand && SavingRule.Applies(options)) || (options.Compress && row.IsCompressed))
+                // compressed never needs doing again, whoever ticked it. One a first look can't vouch for is read in full first, writing nothing,
+                // and done only if that finds it worth it. One ticked by hand is done whatever it saves.
+                bool judging = options.Compress && !row.ChosenByHand && (SavingRule.Applies(options) || row.Estimate is not null);
+                if (judging || (options.Compress && row.IsCompressed))
                 {
                     var estimate = row.Estimate ?? EstimateRow(jobs, row, options);
+                    if (!row.IsFolder && SavingRule.NotSure(estimate, options))
+                        estimate = MeasureRow(jobs, row, options);
                     if (!SavingRule.WorthCompressing(estimate, options) && (!row.ChosenByHand || estimate.AlreadyCompressed))
                     {
                         _leftOut++;
@@ -559,12 +835,36 @@ internal sealed class Session : IUiSink, IDisposable
         });
     }
 
+    /// <summary>What a thorough analysis reads in full, in the order it does: the games a first look can't vouch for first, the likeliest to be
+    /// worth it first, then the rest, the most they're sure to save first. Not what's compressed already, or packed with something stronger,
+    /// which is a fact about the file.</summary>
+    private List<TitleRow> ToMeasure() => CurrentRows()
+        .Where(r => r.Estimate is { Measured: false, AlreadyCompressed: false } e && e.SavedFraction >= -SavingRule.GrowsForSure && r.State == RowState.Ready
+            && !r.IsDone(BatchMode.Convert) && !r.IsFolder)
+        .OrderBy(r => r.NotSure ? 0 : 1)
+        .ThenByDescending(r => r.NotSure ? r.Estimate!.SavedFraction : 0)
+        .ThenByDescending(r => r.NotSure ? 0 : r.Estimate!.SureSavedBytes)
+        .ToList();
+
+    /// <summary>Measures these, saying what came of it, for a thorough analysis.</summary>
+    private void MeasureRows(IReadOnlyList<TitleRow> rows, Options options)
+    {
+        ForEachRow(rows, (jobs, row) =>
+        {
+            var estimate = MeasureRow(jobs, row, options);
+            Ui.Info(Analyzer.MeasuredLine(estimate));
+            return r => Judged(r with { Estimate = estimate, State = RowState.Ready, Failure = null }, options);
+        }, summarize: true);
+        lock (_gate)
+            _rows = _bestFirst ? BestFirst(_rows) : _rows;
+    }
+
     public bool Extract()
     {
         var rows = CurrentRows().Where(r => r.Selected && !r.IsFolder && !r.IsDone(BatchMode.Extract)).ToList();
         if (rows.Count == 0)
             return false;
-        return Begin(SessionActivity.Extracting, () =>
+        return Begin(SessionActivity.Extracting, () => ShowJobLocked(SessionActivity.Extracting, rows), () =>
         {
             var extractor = new TitleExtractor(Settings.ToOptions(OptionUse.Extract));
             ForEachRow(rows, (jobs, row) =>
@@ -585,16 +885,20 @@ internal sealed class Session : IUiSink, IDisposable
         });
     }
 
-    /// <summary>A game with its DLC comes to what they come to together. The margins are independent, so they add up as a sum of squares.</summary>
+    /// <summary>A game with its DLC comes to what they come to together.</summary>
     private SizeEstimate EstimateRow(List<TitleJob> jobs, TitleRow row, Options options)
     {
         if (row.IsFolder)
             return Analyzer.EstimateBuild(FolderOptions(row));
-        var each = jobs.Select(job => Analyzer.Estimate(job, options)).ToList();
-        // DLC with no game data to it says nothing either way, and nor does a part with nothing to gain, such as DLC with a few hundred bytes of it.
-        bool compressed = each.Any(e => e.AlreadyCompressed) && each.All(e => e.AlreadyCompressed || e.RomFsBytes == 0 || e.SavedFraction < SavingRule.NothingToGain);
-        return new SizeEstimate(each.Sum(e => e.InputBytes), each.Sum(e => e.OutputBytes), (long)Math.Sqrt(each.Sum(e => (double)e.MarginBytes * e.MarginBytes)),
-            each.Sum(e => e.RomFsBytes), each.Sum(e => e.RomFsStoredBytes)) { AlreadyCompressed = compressed };
+        return SizeEstimate.Together(jobs.Select(job => Analyzer.Estimate(job, options)).ToList());
+    }
+
+    /// <summary>The same from reading all of it.</summary>
+    private SizeEstimate MeasureRow(List<TitleJob> jobs, TitleRow row, Options options)
+    {
+        if (row.IsFolder)
+            return Analyzer.EstimateBuild(FolderOptions(row), measure: true);
+        return SizeEstimate.Together(jobs.Select(job => Analyzer.Measure(job, options)).ToList());
     }
 
     /// <summary>How a game folder is built: with what's chosen for compression and where NSPs go.</summary>
@@ -673,14 +977,31 @@ internal sealed class Session : IUiSink, IDisposable
         lock (_gate)
         {
             _progress = snapshot;
+            // A part that starts again from nothing is another part of the game, as its DLC is.
+            if (IsMainStep(snapshot.Label))
+            {
+                _rowWork += snapshot.Label == _workLabel && snapshot.Done >= _workLastDone ? snapshot.Done - _workLastDone : snapshot.Done;
+                _workLastDone = snapshot.Done;
+            }
+            _workLabel = snapshot.Label;
         }
         Notify();
     }
+
+    /// <summary>Compressing, writing or extracting, which is most of the time a game takes. Reading it to check it is the rest.</summary>
+    private static bool IsMainStep(string label) =>
+        label.StartsWith("Compressing", StringComparison.Ordinal) || label.StartsWith("Writing", StringComparison.Ordinal) || label.StartsWith("Extracting", StringComparison.Ordinal);
 
     public void ProgressDone(string label, TimeSpan elapsed)
     {
         lock (_gate)
         {
+            // What came after the last time it said how far it was.
+            if (_progress is { } last && last.Label == label && label == _workLabel && IsMainStep(label) && last.Total > _workLastDone)
+            {
+                _rowWork += last.Total - _workLastDone;
+                _workLastDone = last.Total;
+            }
             _progress = null;
             if (elapsed.TotalSeconds >= 1)
                 _log.Add(new LogLine(UiLevel.Detail, $"{label}: done in {elapsed.TotalSeconds:0.0}s"));
@@ -690,11 +1011,11 @@ internal sealed class Session : IUiSink, IDisposable
 
     private void Notify() => Changed?.Invoke();
 
-    /// <summary>What's on show, which is what the buttons work on.</summary>
+    /// <summary>The games of the view the list is on, which is what the buttons work on, even from what a job came to.</summary>
     private List<TitleRow> CurrentRows()
     {
         lock (_gate)
-            return VisibleRowsLocked();
+            return ListRowsLocked();
     }
 
     private void StartReading()
@@ -706,12 +1027,22 @@ internal sealed class Session : IUiSink, IDisposable
             Begin(SessionActivity.Reading, ReadInputs);
     }
 
-    private bool Begin(SessionActivity activity, Action work)
+    private bool Begin(SessionActivity activity, Action work) => Begin(activity, null, work);
+
+    /// <summary>Starts it if nothing else is going on. Anything but reading the list again is the end of the last job's view, and
+    /// <paramref name="starting"/>, if there is one, sets up what this one shows.</summary>
+    private bool Begin(SessionActivity activity, Action? starting, Action work)
     {
+        // Measuring goes on behind the list, and gives way to anything asked for, keeping what it measured.
+        if (activity != SessionActivity.Measuring)
+            GiveWay();
         lock (_gate)
         {
             if (_activity != SessionActivity.Idle)
                 return false;
+            if (activity != SessionActivity.Reading)
+                _jobShown = false;
+            starting?.Invoke();
             _activity = activity;
             _progress = null;
             _currentTitle = null;
@@ -733,6 +1064,20 @@ internal sealed class Session : IUiSink, IDisposable
         _worker = new Thread(() => RunWorker(work)) { IsBackground = true, Name = "Job" };
         _worker.Start();
         return true;
+    }
+
+    /// <summary>Stops measuring, if that's what's going on, and waits for it to have stopped.</summary>
+    private void GiveWay()
+    {
+        Thread? worker;
+        lock (_gate)
+        {
+            if (_activity != SessionActivity.Measuring)
+                return;
+            _stop?.Cancel();
+            worker = _worker;
+        }
+        worker?.Join();
     }
 
     private void RunWorker(Action work)
@@ -757,6 +1102,8 @@ internal sealed class Session : IUiSink, IDisposable
 
         lock (_gate)
         {
+            if (_activity == _jobKind)
+                _jobClock.Stop();
             _activity = SessionActivity.Idle;
             _progress = null;
             _currentTitle = null;
@@ -770,6 +1117,21 @@ internal sealed class Session : IUiSink, IDisposable
     private string Summary(IReadOnlyList<TitleRow> rows, TimeSpan elapsed, int failures)
     {
         var keys = rows.Select(r => r.Key).ToHashSet();
+        lock (_gate)
+        {
+            if (_activity == SessionActivity.Measuring)
+            {
+                // What it found, and that the ones worth it are ticked now.
+                var measured = _rows.Where(r => keys.Contains(r.Key) && r.Estimate is { Measured: true }).ToList();
+                var worth = measured.Where(r => r.BelowMinimum is null && !r.NotSure && r.Selected).ToList();
+                var found = new List<string> { $"{measured.Count} {(measured.Count == 1 ? "game" : "games")} measured in {ProgressReporter.FormatElapsed(elapsed)}" };
+                found.Add(worth.Count == 0 ? "none worth compressing"
+                    : $"{worth.Count} worth compressing, saving at least {ProgressReporter.Format(worth.Sum(r => r.Estimate!.SureSavedBytes))}");
+                if (failures > 0)
+                    found.Add($"{failures} couldn't be read");
+                return string.Join(", ", found) + ".";
+            }
+        }
         int done;
         long saved;
         string verb;
@@ -802,6 +1164,7 @@ internal sealed class Session : IUiSink, IDisposable
                 SessionActivity.Extracting => "Stopped. Files extracted so far were kept.",
                 SessionActivity.Sending => "Stopped sending to the Switch.",
                 SessionActivity.Compressing => "Stopped. Nothing was left half written.",
+                SessionActivity.Measuring => "Stopped. What's measured so far is kept.",
                 _ => "Stopped.",
             };
         }
@@ -834,6 +1197,9 @@ internal sealed class Session : IUiSink, IDisposable
                 _currentCount = rows.Count;
                 _currentTitle = row.Name;
                 jobs = _jobs.GetValueOrDefault(row.Key) ?? [];
+                _rowBytes = row.InputBytes;
+                _rowWork = 0;
+                _workLabel = null;
             }
             Update(row.Key, r => r with { State = RowState.Working, Failure = null });
             if (row.IsFolder || jobs.Count != 1)
@@ -849,6 +1215,12 @@ internal sealed class Session : IUiSink, IDisposable
                 string message = Failures.Describe(e);
                 Ui.Error($"FAILED: {message}");
                 Update(row.Key, r => r with { State = RowState.Failed, Failure = message });
+                ProblemReports.JobFailed(message);
+            }
+            lock (_gate)
+            {
+                _jobFinishedBytes += row.InputBytes;
+                _rowWork = 0;
             }
         }
 
@@ -1043,9 +1415,9 @@ internal sealed class Session : IUiSink, IDisposable
             token.ThrowIfCancellationRequested();
             reading("Opening game files", done, count);
         }, token);
-        var current = TryReadOptions();
-        int hiddenSmall = current is null ? 0 : set.LeaveOutSmall(current);
-        int shownSmall = current is { HideSmall: false } ? set.CountSmall() : 0;
+        // Games under 1 MB, like forwarders, are left off as on the Switch, with the option to list them.
+        if (TryReadOptions() is { } current)
+            set.LeaveOutSmall(current);
 
         // Game folders are only read again when they're new, as their size means going through every file in them.
         var opened = new Dictionary<string, GameFolder>();
@@ -1080,8 +1452,6 @@ internal sealed class Session : IUiSink, IDisposable
             var previous = _rows.ToDictionary(r => r.Key);
             _set?.Dispose();
             _set = set;
-            _hiddenSmall = hiddenSmall;
-            _shownSmall = shownSmall;
             _jobs.Clear();
             _rows = [];
             // A game, its update and its DLC are one row, as they are on the Switch.
@@ -1093,7 +1463,10 @@ internal sealed class Session : IUiSink, IDisposable
                 string key = $"game|{game.Key:X16}";
                 var paths = jobs.SelectMany(j => j.Update is { } update ? new[] { j.Main.Archive.FilePath, update.Archive.FilePath } : [j.Main.Archive.FilePath]).ToArray();
                 bool compressed = jobs.All(j => j.IsOwnOutput);
-                string what = !main.IsBaseGame ? "" : compressed || main.IsOwnOutput ? $"compressed, v{main.Main.Meta.Version}" : main.Detail;
+                // A copy made since 1.5 says what the game came to before, so how much smaller it is.
+                long smaller = compressed ? jobs.Sum(j => CopyMark.In(j) is { } mark ? Math.Max(0, mark.OriginalBytes - j.InputBytes) : 0) : 0;
+                string what = !main.IsBaseGame ? "" : compressed || main.IsOwnOutput
+                    ? $"compressed, v{main.Main.Meta.Version}" + (smaller > 0 ? $", {ProgressReporter.Format(smaller)} smaller" : "") : main.Detail;
                 string detail = string.Join(", ", new[] { what, dlc == 0 ? "" : $"{dlc} DLC" }.Where(s => s.Length > 0));
                 var rowNotes = jobs.SelectMany(j => j.IsBaseGame || j.Notes.Count == 0 ? j.Notes : j.Notes.Select(n => $"DLC {j.Main.Meta.TitleId:X16}: {n}")).ToArray();
                 var row = new TitleRow(key, main.IsBaseGame ? main.DisplayName : DlcName(main), detail, jobs.Sum(j => j.InputBytes), paths)
@@ -1107,6 +1480,9 @@ internal sealed class Session : IUiSink, IDisposable
                     Selected = !compressed || paths.Any(f => _picked.Contains(Path.GetFullPath(f))),
                     ChosenByHand = compressed && paths.Any(f => _picked.Contains(Path.GetFullPath(f))),
                 };
+                // With compression off, one in one piece has nothing for a repack to gain, which is known before it's analyzed.
+                if (!CompressingLocked() && NothingToGainRepacked(row) && !PickedOnItsOwnLocked(row))
+                    row = row with { Selected = false, BelowMinimum = "nothing to gain: no update to make part of it" };
                 if (previous.TryGetValue(key, out var known))
                     row = known with { Name = row.Name, Detail = row.Detail, InputBytes = row.InputBytes, Files = paths, Icon = row.Icon, Notes = rowNotes, AlreadyCompressed = compressed };
                 _rows.Add(row);

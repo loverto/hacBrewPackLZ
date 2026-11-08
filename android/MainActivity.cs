@@ -38,6 +38,14 @@ public sealed class MainActivity : Activity
 
     private LinearLayout _bannerHost = null!;
     private View _listPart = null!;
+    /// <summary>To do, Done and Everything, above the list, as on the Switch and in the Windows GUI.</summary>
+    private readonly TextView[] _viewChips = new TextView[3];
+    private static readonly GamesShown[] Views = [GamesShown.ToDo, GamesShown.Done, GamesShown.Everything];
+    private View _chipsRow = null!;
+    /// <summary>On a job's own view, what it's doing to how many games, in place of the views.</summary>
+    private TextView _jobHeadline = null!;
+    /// <summary>What an empty view says, in place of the list.</summary>
+    private TextView _viewEmpty = null!;
     private View _emptyPart = null!;
     private View _panel = null!;
     private TextView _emptyTitle = null!;
@@ -51,6 +59,8 @@ public sealed class MainActivity : Activity
     private TitleAdapter _adapter = null!;
     private ImageButton _add = null!, _options = null!, _more = null!, _details = null!;
     private Button _analyze = null!, _compress = null!, _compressMenu = null!, _stop = null!;
+    /// <summary>From what a job came to, back to the list: beside Send to Switch, or the main button when there's nothing to send.</summary>
+    private Button _back = null!, _backAlone = null!;
     private ProgressBar _progress = null!;
     private TextView _statusFirst = null!, _statusSecond = null!;
     private TextView? _logText;
@@ -74,6 +84,15 @@ public sealed class MainActivity : Activity
         // The first time, the welcome comes first, and asking about notifications waits for it.
         if (!_session.Settings.Welcomed && savedInstanceState is null)
             StartActivity(OptionsActivity.WelcomeIntent(this));
+        // Whoever had the welcome before sending problems was on it is asked the once.
+        else if (_session.Settings.AskAboutProblems && savedInstanceState is null)
+            new AlertDialog.Builder(this)
+                .SetTitle(OptionCatalog.ProblemsQuestion)!
+                .SetMessage(OptionCatalog.ProblemsExplained)!
+                .SetCancelable(false)!
+                .SetPositiveButton("Send them", (_, _) => _session.Settings.AnswerAboutProblems(true))!
+                .SetNegativeButton("No thanks", (_, _) => _session.Settings.AnswerAboutProblems(false))!
+                .Show();
 
         _session.Changed += OnChanged;
         AppState.PackageReady += OnChanged;
@@ -93,6 +112,15 @@ public sealed class MainActivity : Activity
         _banners = "?";
         Refresh();
         _list.SetSelection(first);
+    }
+
+    /// <summary>From what a job came to, Back goes back to the list, as its button does, rather than out of the app.</summary>
+    public override void OnBackPressed()
+    {
+        if (_state is { Job.Running: false })
+            _session.BackToList();
+        else
+            base.OnBackPressed();
     }
 
     protected override void OnDestroy()
@@ -204,6 +232,29 @@ public sealed class MainActivity : Activity
         _list.ScrollBarStyle = ScrollbarStyles.OutsideOverlay;
         _list.ItemClick += (_, e) => ItemTapped(e.Position);
         _list.ItemLongClick += (_, e) => ItemTapped(e.Position);
+
+        var chips = Look.Row(this);
+        chips.SetPadding(Look.Dp(16), Look.Dp(4), Look.Dp(16), Look.Dp(8));
+        for (int i = 0; i < Views.Length; i++)
+        {
+            var view = Views[i];
+            var chip = Look.Text(this, "", 14, p.SubText);
+            chip.SetPadding(Look.Dp(16), Look.Dp(8), Look.Dp(16), Look.Dp(8));
+            chip.Clickable = true;
+            chip.Click += (_, _) => _session.SetView(view);
+            chips.AddView(chip, Look.Wrap(0, 0, Look.Dp(8)));
+            _viewChips[i] = chip;
+        }
+        part.AddView(chips, Look.Fill());
+        _chipsRow = chips;
+        _jobHeadline = Look.Text(this, "", 15, p.Text);
+        _jobHeadline.SetPadding(Look.Dp(20), Look.Dp(8), Look.Dp(16), Look.Dp(10));
+        _jobHeadline.Visibility = ViewStates.Gone;
+        part.AddView(_jobHeadline, Look.Fill());
+        _viewEmpty = Look.Text(this, "", 15, p.SubText);
+        _viewEmpty.Gravity = GravityFlags.Center;
+        _viewEmpty.SetPadding(Look.Dp(32), Look.Dp(48), Look.Dp(32), Look.Dp(48));
+        part.AddView(_viewEmpty, Look.Fill());
         part.AddView(_list, Look.Stretch(false));
         _listPart = part;
         return part;
@@ -294,6 +345,10 @@ public sealed class MainActivity : Activity
         _compressMenu.ContentDescription = "More things to do with the list";
         _compressMenu.SetPadding(0, 0, 0, 0);
         _stop = Look.Button(this, "Stop", Style.Secondary, () => _session.Stop());
+        _back = Look.Button(this, "Back to the list", Style.Secondary, () => _session.BackToList());
+        _backAlone = Look.Button(this, "Back to the list", Style.Primary, () => _session.BackToList());
+        actions.AddView(_back, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WrapContent, 1) { RightMargin = Look.Dp(10) });
+        actions.AddView(_backAlone, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WrapContent, 1));
         actions.AddView(_analyze, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WrapContent, 1) { RightMargin = Look.Dp(10) });
         actions.AddView(_compress, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WrapContent, 1.4f) { RightMargin = Math.Max(Look.Dp(1), 1) });
         actions.AddView(_compressMenu, new LinearLayout.LayoutParams(Look.Dp(48), ViewGroup.LayoutParams.WrapContent));
@@ -306,13 +361,55 @@ public sealed class MainActivity : Activity
     {
         Interlocked.Exchange(ref _pending, 0);
         var s = _session.Snapshot();
+
+        // Another view, or a job's own view starting or ending, is another list, which starts at its top: where the last one was scrolled to
+        // says nothing about where anything in this one is.
+        bool otherList = _state is { } before && (before.View != s.View || (before.Job is null) != (s.Job is null));
         _state = s;
         bool busy = s.IsBusy;
         bool repack = _session.Settings.Get("--nocompress") == "1";
         int ticked = s.Rows.Count(r => r.Selected);
 
         _adapter.SetData(s);
-        bool empty = _adapter.Count == 0;
+        if (otherList)
+            _list.SetSelection(0);
+        // Nothing at all asks for games. A view with nothing in it while another has some says where they are instead.
+        bool empty = _adapter.Count == 0 && s.EverythingCount == 0;
+        var p = Look.P;
+        // With compression off nothing is done, so there's no Done, as on the Switch.
+        for (int i = 0; i < Views.Length; i++)
+        {
+            bool shown = Views[i] == s.View;
+            _viewChips[i].Text = $"{(Views[i] switch { GamesShown.Done => "Done", GamesShown.Everything => "Everything", _ => "To do" })} {s.CountOf(Views[i])}";
+            _viewChips[i].SetTextColor(shown ? p.Text : p.SubText);
+            _viewChips[i].SetTypeface(null, shown ? TypefaceStyle.Bold : TypefaceStyle.Normal);
+            _viewChips[i].Background = Look.Rounded(shown ? p.Hover : Color.Transparent, 18, shown ? p.Accent : p.StrongBorder);
+            Look.Enable(_viewChips[i], !busy);
+            Show(_viewChips[i], s.ViewsOffered.Contains(Views[i]));
+        }
+        // A job's own view says what it's doing, or did, where the views are.
+        Show(_chipsRow, s.Job is null);
+        Show(_jobHeadline, s.Job is not null);
+        if (s.Job is { } job)
+        {
+            var (what, more) = job.Headline("\u2192");
+            var headline = new SpannableStringBuilder(what);
+            var color = job.Running ? p.Text : job.Outcome switch { UiLevel.Success => p.Good, UiLevel.Error => p.Bad, _ => p.Warn };
+            headline.SetSpan(new Android.Text.Style.ForegroundColorSpan(color), 0, what.Length, SpanTypes.ExclusiveExclusive);
+            headline.SetSpan(new Android.Text.Style.StyleSpan(TypefaceStyle.Bold), 0, what.Length, SpanTypes.ExclusiveExclusive);
+            if (more.Length > 0)
+                headline.Append("\n" + more);
+            _jobHeadline.SetText(headline, TextView.BufferType.Spannable);
+            _jobHeadline.SetTextColor(p.SubText);
+        }
+        bool viewEmpty = _adapter.Count == 0 && s.EverythingCount > 0;
+        bool repacking = _session.Settings.Get("--nocompress") == "1";
+        _viewEmpty.Text = s.View == GamesShown.Done
+            ? repacking ? "Nothing here is done yet.\nGames show up here once they're repacked, and so do games with no update to make part of them."
+                : "Nothing here is done yet.\nGames show up here once they're compressed, and so do games that already were when they're added."
+            : repacking ? $"Everything here is done.\n{s.DoneCount} {(s.DoneCount == 1 ? "game has" : "games have")} nothing for a repack to gain, under Done."
+                : $"Everything here is done.\n{s.DoneCount} {(s.DoneCount == 1 ? "game is" : "games are")} compressed, under Done.";
+        Show(_viewEmpty, viewEmpty);
         _listPart.Visibility = empty ? ViewStates.Gone : ViewStates.Visible;
         _emptyPart.Visibility = empty ? ViewStates.Visible : ViewStates.Gone;
         bool reading = s.Activity == SessionActivity.Reading;
@@ -325,11 +422,12 @@ public sealed class MainActivity : Activity
         int games = s.Rows.Length;
         string counted = $"{games} {(games == 1 ? "game" : "games")}";
         _subtitle.Text = games == 0 ? "" : ticked == games ? $"{counted}, all ticked" : $"{counted}, {ticked} ticked";
-        Show(_subtitle, games > 0);
+        // Ticks are for the list: a job's own view has its games whatever's ticked.
+        Show(_subtitle, games > 0 && s.Job is null);
         bool all = games > 0 && ticked == games;
         _tickAll.SetImageResource(all ? Resource.Drawable.ic_tick_all : Resource.Drawable.ic_tick_some);
         _tickAll.ContentDescription = _tickAll.TooltipText = all ? "Untick all" : "Tick all";
-        Show(_tickAll, games > 1);
+        Show(_tickAll, games > 1 && s.Job is null);
         foreach (var button in new View[] { _tickAll, _add, _options, _more })
             Look.Enable(button, !busy);
 
@@ -340,12 +438,19 @@ public sealed class MainActivity : Activity
         Look.Label(_compress, _sendNext ? "Send to Switch" : (repack ? "Repack" : "Compress") + (ticked < games && ticked > 0 ? $" {ticked}" : ""),
             _sendNext ? Resource.Drawable.ic_send : 0);
         bool listed = games > 0;
+        // A job's own view has only what goes with it: stopping it, and once it's over, sending what it made and going back to the list.
+        bool jobShown = s.Job is not null;
+        bool over = s.Job is { Running: false };
         Show(_stop, busy);
-        Show(_compress, !busy && listed);
+        // Measuring goes on behind the list, which can be compressed or sent meanwhile.
+        bool blocked = busy && s.Activity != SessionActivity.Measuring;
+        Show(_compress, !blocked && listed && (!jobShown || _sendNext));
         // Its menu has sending, while the big button isn't doing that already, and extracting.
-        Show(_compressMenu, !busy && listed && (!_sendNext || s.Rows.Any(r => r.Selected && !r.IsFolder && !r.IsDone(BatchMode.Extract))));
-        // Only while a ticked game can use it, rather than greyed out.
-        Show(_analyze, !busy && s.Rows.Any(r => r.Selected && r.NeedsEstimate && !r.IsCompressed));
+        Show(_compressMenu, !blocked && listed && !jobShown && (!_sendNext || s.Rows.Any(r => r.Selected && !r.IsFolder && !r.IsDone(BatchMode.Extract))));
+        // Only while a ticked game can use it, or there's more to read in full, rather than greyed out.
+        Show(_analyze, !busy && !jobShown && (s.Rows.Any(r => r.Selected && r.NeedsEstimate && !r.IsCompressed) || (listed && _session.CanMeasure)));
+        Show(_back, over && !busy && _sendNext);
+        Show(_backAlone, over && !busy && !_sendNext);
         Look.Enable(_compress, canCompress || _sendNext);
         Show(_details, true);
 
@@ -356,7 +461,6 @@ public sealed class MainActivity : Activity
             _progress.Progress = (int)(done * 1000);
 
         var (first, tone, second) = Status.Describe(s, _session.Settings);
-        var p = Look.P;
         _statusFirst.Text = first;
         _statusFirst.SetTextColor(tone switch { Tone.Good => p.Good, Tone.Warn => p.Warn, Tone.Bad => p.Bad, Tone.Quiet => p.SubText, _ => p.Text });
         Show(_statusFirst, first.Length > 0);
@@ -523,9 +627,6 @@ public sealed class MainActivity : Activity
                 body.AddView(message, Look.Fill(0, Look.Dp(6)));
                 Sheet.Show(this, body, ("Remove from the list", Style.Secondary, () => _session.Remove(issue)), ("Close", Style.Primary, null));
                 break;
-            case TitleAdapter.Item.Note { Link.Length: > 0 } note:
-                _session.ShowHidden(note.Flag, note.Link == "Show them");
-                break;
         }
     }
 
@@ -571,6 +672,7 @@ public sealed class MainActivity : Activity
         string? standing = row.State == RowState.Failed && row.Failure is not null ? row.Failure
             : row.BelowMinimum is not null ? $"Left out: {row.BelowMinimum}. Tick it to compress it anyway."
             : row.IsCompressed && !row.IsDone(BatchMode.Convert) ? "Already compressed, so there's nothing for compressing to do."
+            : row.NotSure && row.State == RowState.Ready ? TitleRow.NotSureLong
             : null;
         if (standing is not null)
         {
@@ -587,14 +689,19 @@ public sealed class MainActivity : Activity
             body.AddView(Sheet.Figures(this, ("Now", now, p.Text), ("After", ProgressReporter.Format(row.OutputBytes), p.Good),
                 ("Saved", SavedPercent(row.InputBytes, row.OutputBytes), p.Good)), Look.Fill(0, Look.Dp(16)));
         }
+        else if (row.NotSure)
+        {
+            body.AddView(Sheet.Figures(this, ("Now", now, p.Text), ("Saves", "Not sure yet", p.SubText)), Look.Fill(0, Look.Dp(16)));
+        }
         else if (row.Estimate is { } estimate)
         {
+            // What it's sure to save, which is all an estimate can promise, and what it comes to with that.
             string about = estimate.MarginBytes > 0 ? "~" : "";
-            body.AddView(Sheet.Figures(this, ("Now", now, p.Text), ("After", about + ProgressReporter.Format(estimate.OutputBytes), p.Text),
-                ("Saved", SavedPercent(estimate.InputBytes, estimate.OutputBytes), estimate.SavedBytes >= 0 ? p.Good : p.Warn)), Look.Fill(0, Look.Dp(16)));
+            body.AddView(Sheet.Figures(this, ("Now", now, p.Text), ("After", about + ProgressReporter.Format(estimate.MostBytes), p.Text),
+                (estimate.AtLeast ? "Saves at least" : "Saves", SavedPercent(estimate.InputBytes, estimate.MostBytes), estimate.SavedBytes >= 0 ? p.Good : p.Warn)), Look.Fill(0, Look.Dp(16)));
             var lines = new List<string>();
             if (estimate.MarginBytes > 0)
-                lines.Add($"Estimated from a sample, give or take {ProgressReporter.Format(estimate.MarginBytes)}. Nothing has been written.");
+                lines.Add("Estimated from a sample, and it can save more. Nothing has been written.");
             if (lines.Count > 0)
                 body.AddView(Look.Text(this, string.Join(" ", lines), 13, p.SubText), Look.Fill(0, Look.Dp(8)));
         }
@@ -741,25 +848,70 @@ public sealed class MainActivity : Activity
         .SetPositiveButton("Close", (_, _) => { })!
         .Show();
 
-    /// <summary>Shared through whatever the phone has, such as mail or a chat, and where to post it is a tap away.</summary>
-    private void ReportProblem() => new AlertDialog.Builder(this)
-        .SetTitle("Report a problem")!
-        .SetMessage("This shares a report of what happened, with no keys in it. Post it, and what you were doing, as a new issue on GitLab, which needs an account there.")!
-        .SetPositiveButton("Share", (_, _) =>
+    /// <summary>
+    /// Straight to the developer, with what the person was doing, and the report to read through first. Sharing it through whatever the
+    /// phone has, such as mail or a chat, is still there, and is what happens when it can't be sent.
+    /// </summary>
+    private void ReportProblem()
+    {
+        var p = Look.P;
+        string report = ReportSender.Prepared(_session.ReportText());
+        var body = Sheet.Body(this);
+        body.AddView(Look.Text(this, "Report a problem", 19, p.Text, bold: true), Look.Fill());
+        body.AddView(Look.Text(this, ReportSender.CanSend
+            ? $"This goes straight to the developer: {OptionCatalog.ReportHolds}. Saying what you were doing helps most."
+            : $"It's shared as text to send to the developer: {OptionCatalog.ReportHolds}. Saying what you were doing helps most.", 14, p.SubText), Look.Fill(0, Look.Dp(6)));
+        var said = new EditText(this) { Hint = "What you were doing, such as which game and what you tapped" };
+        said.SetMinLines(2);
+        body.AddView(said, Look.Fill(0, Look.Dp(10)));
+        var shown = Look.Text(this, report.Length > 20_000 ? report[^20_000..] : report, 12, p.SubText);
+        shown.SetTextIsSelectable(true);
+        var scroll = new ScrollView(this);
+        scroll.AddView(shown);
+        body.AddView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, Look.Dp(220)) { TopMargin = Look.Dp(10) });
+        if (ReportSender.CanSend)
+            Sheet.Show(this, body, ("Share instead", Style.Secondary, () => ShareReport(report, said.Text ?? "")),
+                ("Send", Style.Primary, () => SendReport(report, said.Text ?? "")));
+        else
+            // With nowhere to send it yet, sharing it is all there is.
+            Sheet.Show(this, body, ("Share", Style.Primary, () => ShareReport(report, said.Text ?? "")));
+    }
+
+    /// <summary>When it can't be sent, sharing it is offered, as a file saved inside the app is somewhere people can't get to.</summary>
+    private void SendReport(string report, string said)
+    {
+        Toast.MakeText(this, "Sending the report\u2026", ToastLength.Short)!.Show();
+        string title = said.Trim().Length > 0 ? said.Trim()[..Math.Min(said.Trim().Length, 80)] : "A report from Android";
+        new Thread(() =>
         {
-            // What can be passed along is limited, so a long log keeps its end, where what went wrong is.
-            const int Most = 200_000;
-            string text = _session.ReportText();
-            if (text.Length > Most)
-                text = text[..20_000] + "\n[...]\n" + text[^(Most - 20_000)..];
-            var send = new Intent(Intent.ActionSend);
-            send.SetType("text/plain");
-            send.PutExtra(Intent.ExtraSubject, $"{AppInfo.Name} {AppInfo.Version} report");
-            send.PutExtra(Intent.ExtraText, text);
-            StartActivity(Intent.CreateChooser(send, "Share the report"));
-        })!
-        .SetNeutralButton("Open GitLab", (_, _) => OpenWebPage(Help.NewIssue))!
-        .Show();
+            var outcome = ReportSender.Send("manual", "", title, said.Trim(), report);
+            RunOnUiThread(() =>
+            {
+                var box = new AlertDialog.Builder(this);
+                if (outcome.Sent)
+                    box.SetMessage(outcome.Said)!.SetPositiveButton("OK", (_, _) => { });
+                else
+                    box.SetMessage($"It couldn't be sent{(outcome.Problem is { } why ? $" ({why})" : "")}. Share it instead, through mail or a chat?")!
+                        .SetPositiveButton("Share it", (_, _) => ShareReport(report, said))!
+                        .SetNegativeButton("Close", (_, _) => { });
+                box.Show();
+            });
+        }) { IsBackground = true, Name = "Sending a report" }.Start();
+    }
+
+    /// <summary>Shared through whatever the phone has. What can be passed along is limited, so a long log keeps its end, where what went wrong is.</summary>
+    private void ShareReport(string report, string said)
+    {
+        const int Most = 200_000;
+        string text = said.Trim().Length > 0 ? $"What I was doing: {said.Trim()}\n\n{report}" : report;
+        if (text.Length > Most)
+            text = text[..20_000] + "\n[...]\n" + text[^(Most - 20_000)..];
+        var send = new Intent(Intent.ActionSend);
+        send.SetType("text/plain");
+        send.PutExtra(Intent.ExtraSubject, $"{AppInfo.Name} {AppInfo.Version} report");
+        send.PutExtra(Intent.ExtraText, text);
+        StartActivity(Intent.CreateChooser(send, "Share the report"));
+    }
 
     private void OpenWebPage(string url)
     {

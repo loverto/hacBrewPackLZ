@@ -29,10 +29,11 @@ It keeps itself up to date from then on.
 
 | Button | What it does |
 |---|---|
-| L, R | Switch between Installed games and Game files |
+| L, R | Go between the overview, Installed games and Game files |
 | A | Tick or untick a game |
-| X | Compress what's ticked |
+| X | Compress what's ticked, or on Game files, install it, compressed as it goes in |
 | Y | Tick everything, nothing, or only what's worth it |
+| ←, → | Show what's to do, what's done, or everything |
 | + | Menu: sorting, this game, the ticked games, the list, and Settings |
 | B | Back, or quit |
 
@@ -43,14 +44,17 @@ Run **Send to Switch** in the PC version or the Android app. Its games come up o
 ## Good to know
 
 - **Installed games are replaced** with the compressed copy, but only once it's been written and checked. Turn that off in the settings to save an NSP instead.
-- **Don't install official updates over a compressed game.** An update only works with the original game. Reinstall the original first.
+- **An official update installed over a compressed game stops it starting** until it's made part of it: the game is on Installed games, to do, and X does that, compressed. Or put the update's file on the SD card: it's on Game files as an update for the installed game, and X makes it part of it the same way. See [Updating a game](../docs/help.md#updating-a-game).
 - **The game you hold R on to open the app can't be compressed** while the app runs through it. To do that one, open the app from another game.
 - **Games with thousands of small files are slow** to extract or delete, because the SD card itself takes time for each file.
-- **Games that are done are hidden** from the lists by default: installed games once they're compressed, and game files once they're installed. The + menu shows them again.
+- **It opens on the overview**, which says how much space you can free, and where: each place games go has a bar showing how full it is now and what compressing would free. Below that, each list has a card with what there is to do and a button that does it, such as **Compress 12 games**, beside **Choose games**, which opens the list. X does that button from anywhere on the card. The games that save the most are under it, and A opens the list on one.
+- **Analysis goes on by itself** while the app is open: after a quick first look at each game, it reads every game in full, writing nothing, the ones a first look isn't sure of first, so every figure ends up exact. The overview says how far it's got, and it gives way to anything you start. Compressing does only the ticked games, and the ones not sure yet are ticked once they're measured to be worth it.
+- **Compressed games say what they freed**, and one compressed by a version before 1.5 stays under Done until compressing it again, smaller, as repeats are now stored once, is sure to be worth it.
+- **Each list starts on what's still to do**: installed games go once they're compressed, and game files once they're installed. Left and right on the D-pad show what's done, or everything, and keep your place in the list.
 
 ## If something goes wrong
 
-The original game stays until the new copy has been checked, even if the power goes. **+ → Help** has what to do about the usual problems, and **Report a problem** there saves a report of what happened, with none of your keys in it, as `sdmc:/switch/hacBrewPackLZ/report.txt`. Post it, with what you were doing, as a [new issue on GitLab](https://gitlab.com/ismaellozanoperezserrano/hacbrewpacklz/-/issues/new). If the app won't open at all, send `opening.txt` from the same folder. [Help](../docs/help.md) has more.
+The original game stays until the new copy has been checked, even if the power goes. **+ → Help** has what to do about the usual problems, and **Report a problem** there sends a report of what happened straight to the developer, with what you type about it and none of your keys. With no internet, it's saved as `sdmc:/switch/hacBrewPackLZ/report.txt` instead: post that, with what you were doing, as a [new issue on GitLab](https://gitlab.com/ismaellozanoperezserrano/hacbrewpacklz/-/issues/new). If the app won't open at all, send `opening.txt` from the same folder. [Help](../docs/help.md) has more.
 
 ## More
 

@@ -26,6 +26,10 @@ constexpr int JobIconSize = 128;
 /// How a remembered answer says that there wasn't one, and why.
 constexpr const char* RememberedFailure = "failed ";
 
+/// What every remembered answer starts with. It changes when answers from before can't be gone by, because more games can be read than could be
+/// then, or because they weren't right, and they all get worked out again.
+constexpr const char* AnswerGeneration = "5|";
+
 /// Between the parts of a row's second line.
 constexpr const char* Dot = "  \xC2\xB7  ";
 
@@ -34,9 +38,10 @@ constexpr int ScreenW = 1280;
 constexpr int ScreenH = 720;
 constexpr int Margin = 40;
 constexpr int TopBarH = 72;
-constexpr int ColumnsH = 32;
+/// Tall enough for the views to be a control of their own, rather than one more column heading.
+constexpr int ColumnsH = 48;
 constexpr int ListTop = TopBarH + ColumnsH;
-constexpr int RowH = 76;
+constexpr int RowH = 74;
 constexpr int VisibleRows = 7;
 constexpr int ListH = RowH * VisibleRows;
 constexpr int FooterY = ListTop + ListH + 4;
@@ -75,9 +80,21 @@ inline Bytes readBytesFile(const std::string& path) {
     return data;
 }
 
+/// Where reports go, with "none" from a test meaning nowhere, and what's sent and comes back, which is only ever a little JSON.
+std::string reportAddress();
+std::string jsonString(const std::string& text);
+std::string jsonValue(const std::string& json, const char* name);
+/// The words a problem is known by, without names, paths or numbers other than error codes, as the PC versions have it.
+std::string normalizedProblem(const std::string& message);
+
 inline std::string readTextFile(const std::string& path) {
     Bytes data = readBytesFile(path);
     return std::string(data.begin(), data.end());
+}
+
+/// Whether what went wrong was the system turning a request down (askAgainIfRefused in nx_sys.cpp), which can go through later on.
+inline bool refusedBySystem(const std::string& message) {
+    return message.find("(2001-0106)") != std::string::npos || message.find("(2001-0105)") != std::string::npos;
 }
 
 template <typename Fn>
@@ -145,8 +162,12 @@ extern const size_t HelpTopicCount;
 constexpr const char* HelpPage = "https://gitlab.com/ismaellozanoperezserrano/hacbrewpacklz/-/blob/main/docs/help.md";
 constexpr const char* NewIssuePage = "https://gitlab.com/ismaellozanoperezserrano/hacbrewpacklz/-/issues/new";
 
-/// Said of a game this tool rebuilt that has had an official update installed over it since.
-constexpr const char* UpdatedOverRebuilt = "An official update went in over this compressed copy, so it won't start. Remove the update, or compress the original game together with it";
+/// Said of a game this tool rebuilt that has had a newer official update installed over it since, which compressing makes part of it: on the
+/// list, and in full in About this game.
+constexpr const char* UpdateToMakePart = "Won't start until its update is made part of it";
+constexpr const char* UpdateToMakePartAbout = "An official update went in over this compressed copy. An update is made for the original game, so the game won't start like this. Compressing makes the update part of the copy, as one compressed game in place of both, without the original game.";
+/// An update that's no newer than the copy has nothing to add to it.
+constexpr const char* UpdateNoNewer = "The update installed over this compressed copy is no newer than what's in it, and stops it starting. Remove the update with the tool you install games with";
 
 inline bool startsWithNoCase(const std::string& text, const std::string& start) { return text.size() >= start.size() && equalsNoCase(text.substr(0, start.size()), start); }
 

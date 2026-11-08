@@ -6,23 +6,23 @@ What people most often need to know. The same topics are under **Help** in every
 
 Compressed games need **firmware 12.0.0 or newer** on the Switch, and **sigpatches**. Without them, the console says the game is damaged, or asks for a system update.
 
-An official update installed over a compressed game stops it starting, as an update only fits the original game it was made for. On the Switch, the list says so on that game. Remove the update with the tool you install games with, or compress the original game together with the update (see [Updating a game](#updating-a-game)).
+An official update installed over a compressed game stops it starting, as an update only fits the original game it was made for. On the Switch, that game is on **Installed games**, to do, and compressing it makes the update part of it. Without the Switch app, remove the update with the tool you install games with, and give its file to hacBrewPackLZ with the game (see [Updating a game](#updating-a-game)).
 
 If it's neither, [report the problem](#reporting-a-problem), with the game's name and the error code the console shows.
 
 ## Updating a game
 
-A compressed game is a new copy of the game, with any update it had already made part of it. A new official update can't go on top of it.
+An update has to be made part of a compressed game, which hacBrewPackLZ does, compressed. Installed over it by itself, it stops the game starting until then.
 
-1. Keep the original game file, the one you compressed.
-2. Get the new update as a file.
-3. Give both to hacBrewPackLZ together:
-   - **On a PC or phone:** add both and press **Compress**, then install the new compressed game. Or press **Send to Switch** and install them from the Switch app.
-   - **On the Switch:** put both on the SD card, or share them from a PC, and compress them from **Game files**.
+- **On a PC or phone:** add the compressed game and the new update together, and press **Compress**. Then install the new compressed game.
+- **On the Switch:** install the update the usual way. The game is then on **Installed games**, to do, and X makes the update part of it. Or put the update's file on the SD card, or share it from a PC: it's on **Game files** as an update for the installed game, and X makes it part of it, in place of what's installed.
 
-The new compressed game takes the place of the one installed. Your save data stays.
+The original game isn't needed, with two exceptions, and hacBrewPackLZ says when it is:
 
-To stop the console downloading updates by itself, turn off **Auto-Update Software** in the Switch's **System Settings**, under **System**.
+- **A game compressed with an update in it, by a version before 1.5:** give the update that's in it as well, or the original game. Some games still need the original.
+- **A game its developer compressed**, such as many newer ones: give the original game. These are about as small as they get already.
+
+Your save data stays. To stop the console downloading updates by itself, turn off **Auto-Update Software** in the Switch's **System Settings**, under **System**.
 
 ## Missing keys
 
@@ -43,7 +43,7 @@ On the Switch, a game that wanted keys is tried again each time the app opens.
 
 ## Games that barely shrink
 
-Many newer games are already packed tightly, or keep most of their data where this kind of compression doesn't reach. **Analyze** works out each game's saving before anything's done, and games under the **minimum saving** in the options are left unticked, so no time is spent on them.
+Many newer games are already packed tightly, or keep most of their data where this kind of compression doesn't reach. **Analyze** works out each game's saving before anything's done, from a sample of it, and then, with **Thorough analysis** on in the options, as it is to begin with, goes on to read every game in full, writing nothing, so every figure is exact. The list can be used meanwhile, and compressing or anything else stops it. A sample can't see everything compressing stores once, such as what a game's level packs have in common, so it can say a game saves enough but not that it doesn't. A game it puts under the **minimum saving** in the options is **not sure yet** until it's been read in full: it may save more, so it isn't left out, but it isn't ticked. **Thorough analysis** reads those first and ticks the ones worth it, and compressing only does what's ticked. A game you tick yourself is compressed whatever it saves.
 
 ## Sending games to the Switch
 
@@ -58,13 +58,24 @@ From Windows, a USB cable works too, with the WinUSB driver for the Switch, whic
 - **Compressed games** go beside the originals, ending in `[LZ4].nsp`, unless the options say somewhere else. On the Switch, saved NSPs go in `sdmc:/hacBrewPackLZ`.
 - **Settings** are in `%APPDATA%\hacBrewPackLZ` on Windows, inside the app on Android, and in `sdmc:/switch/hacBrewPackLZ` on the Switch.
 - **The Switch app's log** is `sdmc:/switch/hacBrewPackLZ/log.txt`.
+- **Game files on the Switch** are looked for everywhere on the SD card but in the folders of the system and of custom firmware, `config`, `SaltySD`, hidden folders, and apps' own things more than one folder deep in `switch`. **Where to look**, in the + menu, says so under What's left out, and **Only look in one folder** looks through a folder you choose all the way down.
 
 ## Reporting a problem
 
-Use **Report a problem**, under **Help**. It makes a report of what happened: the version, the system, the settings, the games on the list and what the app said. None of your keys are in it, whatever happened.
+Use **Report a problem**, under **Help**. Say what you were doing, such as which game and what you pressed, read through the report, and **Send** it. It goes straight to the developer, with no account needed: the version, the system, the settings, the games on the list and what the app said. None of your keys are in it, whatever happened. You're told what came of it, such as a problem that's already known, and the version that fixes it.
 
-- **Windows, Mac and Linux:** it's saved on your desktop as `hacBrewPackLZ report.txt`.
+On the Switch, the report also has the newest few of Atmosphère's own crash reports from the last month, for any game or app, without the memory they copy out, which could hold anything. On the command line, it's `hacbrewpacklz report "what you were doing"`.
+
+If it can't be sent, such as with no internet, it's saved instead:
+
+- **Windows, Mac and Linux:** on your desktop, as `hacBrewPackLZ report.txt`.
 - **Android:** it's shared with whatever you choose, such as mail.
-- **Switch:** it's saved as `sdmc:/switch/hacBrewPackLZ/report.txt`.
+- **Switch:** as `sdmc:/switch/hacBrewPackLZ/report.txt`.
 
 Then post it, with what you were doing, as a [new issue on GitLab](https://gitlab.com/ismaellozanoperezserrano/hacbrewpacklz/-/issues/new). That needs a GitLab account. Screenshots help too. Never post your `prod.keys` or any key, only the report.
+
+### Sending problems by themselves
+
+**Send problem reports**, in the welcome and the options, is off unless you turn it on. If you had the welcome before it was there, you're asked about it once, the first time this version opens. When it's on, a report goes by itself when a game can't be done, when the app stops on something it didn't expect, or when it stops answering until it's closed. Those last two go the next time it opens. Each problem goes once for each version, and after that it's only counted. Turning it off drops whatever was waiting to go. On the command line, `--sendproblems` sends a game that couldn't be done.
+
+On the Switch, when Atmosphère says a compressed game stopped with an error since the app was last open, or the console's play history has one closing within 20 seconds of starting, the app asks whether it started. If it didn't, it says what usually helps, and sends what happened, or, with the setting off, offers to send it in one press.

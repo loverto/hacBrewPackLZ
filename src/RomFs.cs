@@ -32,6 +32,8 @@ internal static class RomFsBuilder
         public required long Size;
         public required DirNode Parent;
         public byte[]? Replacement;
+        /// <summary>Where it comes from, when it isn't a file on disk.</summary>
+        public DataSource? Source;
         public FileNode? Sibling;
         public uint EntryOffset;
         public long Offset;
@@ -46,7 +48,58 @@ internal static class RomFsBuilder
         var dirs = new List<DirNode>();
         var files = new List<FileNode>();
         Visit(root, dirs, files, replacements);
+        return Layout(root, dirs, files);
+    }
 
+    /// <summary>
+    /// A RomFS made from what files hold rather than from disk, such as a game's control data with something added. Paths are separated
+    /// by '/', and folders with nothing in them can be given too, so that one read in is laid out again just as it was.
+    /// </summary>
+    public static DataSource BuildFrom(IReadOnlyList<(string path, DataSource data)> entries, IEnumerable<string> folders)
+    {
+        var root = new DirNode { Name = [], SortKey = [], HostPath = "" };
+        var byPath = new Dictionary<string, DirNode>(StringComparer.Ordinal) { [""] = root };
+        var dirs = new List<DirNode>();
+        DirNode DirOf(string path)
+        {
+            if (byPath.TryGetValue(path, out var known))
+                return known;
+            int slash = path.LastIndexOf('/');
+            var parent = DirOf(slash < 0 ? "" : path[..slash]);
+            var name = Encoding.UTF8.GetBytes(slash < 0 ? path : path[(slash + 1)..]);
+            var dir = new DirNode { Name = name, SortKey = [.. parent.SortKey, (byte)'\\', .. name], HostPath = "", Parent = parent };
+            byPath[path] = dir;
+            dirs.Add(dir);
+            return dir;
+        }
+        foreach (var folder in folders)
+            DirOf(folder);
+        var files = new List<FileNode>();
+        foreach (var (path, data) in entries)
+        {
+            int slash = path.LastIndexOf('/');
+            var dir = DirOf(slash < 0 ? "" : path[..slash]);
+            var name = Encoding.UTF8.GetBytes(slash < 0 ? path : path[(slash + 1)..]);
+            files.Add(new FileNode { Name = name, SortKey = [.. dir.SortKey, (byte)'\\', .. name], HostPath = "", Size = data.Length, Parent = dir, Source = data });
+        }
+
+        // Each folder's own folders and files in order, as going through a folder on disk has them.
+        foreach (var dir in byPath.Values)
+        {
+            var childDirs = dirs.Where(d => d.Parent == dir).OrderBy(d => d.SortKey, Comparer<byte[]>.Create(KeyOrder)).ToList();
+            var childFiles = files.Where(f => f.Parent == dir).OrderBy(f => f.SortKey, Comparer<byte[]>.Create(KeyOrder)).ToList();
+            for (int i = 0; i + 1 < childDirs.Count; i++)
+                childDirs[i].Sibling = childDirs[i + 1];
+            for (int i = 0; i + 1 < childFiles.Count; i++)
+                childFiles[i].Sibling = childFiles[i + 1];
+            dir.FirstChild = childDirs.Count > 0 ? childDirs[0] : null;
+            dir.FirstFile = childFiles.Count > 0 ? childFiles[0] : null;
+        }
+        return Layout(root, dirs, files);
+    }
+
+    private static DataSource Layout(DirNode root, List<DirNode> dirs, List<FileNode> files)
+    {
         dirs.Sort((a, b) => KeyOrder(a.SortKey, b.SortKey));
         files.Sort((a, b) => KeyOrder(a.SortKey, b.SortKey));
         dirs.Insert(0, root);
@@ -129,7 +182,7 @@ internal static class RomFsBuilder
         foreach (var file in files)
         {
             image.Add(new ZeroSource(file.Offset - position));
-            image.Add(file.Replacement is { } data ? new BytesSource(data) : new FileSource(file.HostPath, file.Size));
+            image.Add(file.Replacement is { } data ? new BytesSource(data) : file.Source ?? new FileSource(file.HostPath, file.Size));
             position = file.Offset + file.Size;
         }
         image.Add(new ZeroSource(dirHashOffset - FilePartitionOffset - position));

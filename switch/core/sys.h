@@ -44,17 +44,28 @@ struct DirEntry {
     i64 size = 0;
 };
 
+/// Whether something's there. The system can turn the question down for a while (see Refusals), and then there's no telling.
+enum class Presence { There, Missing, CantTell };
+Presence presence(const std::string& path);
+/// Whether something's there, where not being able to tell counts as there. A refusal is never taken to mean something's missing: that had
+/// the welcome come back, remembered games forgotten, and could have had the record of a game left half replaced cleared away.
 bool exists(const std::string& path);
 bool isDirectory(const std::string& path);
-/// What's in a folder. Sizes only come with it if they cost nothing, or if they're asked for.
-std::vector<DirEntry> list(const std::string& path, bool sizes = true);
+/// What's in a folder. Sizes only come with it if they cost nothing, or if they're asked for. A folder the system kept turning down lists as
+/// empty, and says so through refused, when that's given.
+std::vector<DirEntry> list(const std::string& path, bool sizes = true, bool* refused = nullptr);
 /// Negative if it isn't there.
 i64 fileSize(const std::string& path);
 /// How many times the kernel has turned down opening or creating a file, and been asked again, for the log: as being out of handles
-/// (2001-0105), and for an invalid memory state (2001-0106).
+/// (2001-0105), and for an invalid memory state (2001-0106). Then how many times one was given up on, and the last of those: what it was for,
+/// and how long it was asked about.
 struct Refusals {
     i64 outOfHandles = 0;
     i64 memoryState = 0;
+    i64 longOnes = 0;
+    std::string lastLongFor;
+    double lastLongSeconds = 0;
+    bool lastLongGivenUp = false;
     i64 total() const { return outOfHandles + memoryState; }
 };
 Refusals refusals();
@@ -89,6 +100,8 @@ public:
     Mutex(const Mutex&) = delete;
     void lock();
     void unlock();
+    /// Locked only if it can be straight away.
+    bool tryLock();
 
 private:
     friend class CondVar;

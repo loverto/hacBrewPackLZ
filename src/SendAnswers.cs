@@ -34,7 +34,9 @@ internal sealed class SendAnswers(Func<string, string?> resolve, Func<Keyset> ke
     });
 
     /// <summary>What a game comes to compressed. The request is "level, block size, compress, game" on its first line, tab separated, then each
-    /// of the game's files on a line of its own, as the Switch has put them together.</summary>
+    /// of the game's files on a line of its own, as the Switch has put them together. A fifth field of 1 asks for it measured, from reading all
+    /// of it, which the PC does far faster than the Switch could across the network, and the answer's seventh field is then 1. A PC from before
+    /// that leaves the field alone and answers with its first look, which the Switch can tell from the answer.</summary>
     public Answer Estimate(string request) => Ask("estimate|" + request, () =>
     {
         var lines = request.Split('\n', StringSplitOptions.RemoveEmptyEntries);
@@ -48,6 +50,7 @@ internal sealed class SendAnswers(Func<string, string?> resolve, Func<Keyset> ke
         if (level is < Lz4Encoder.MinLevel or > Lz4Encoder.MaxLevel || blockSize is < 0x1000 or > RomFsCompressor.MaxPhysicalBlockSize || (blockSize & (blockSize - 1)) != 0)
             return Failed;
         var options = new Options { Compress = settings[2] == "1", Level = level, BlockSize = blockSize };
+        bool measure = settings.Length > 4 && settings[4] == "1";
         var paths = new List<string>();
         foreach (string inside in lines.Skip(1))
         {
@@ -57,6 +60,7 @@ internal sealed class SendAnswers(Func<string, string?> resolve, Func<Keyset> ke
         }
 
         SizeEstimate estimate;
+        long installed = 0;
         if (paths.Count == 1 && Directory.Exists(paths[0]))
         {
             estimate = Analyzer.EstimateBuild(GameFolder.Open(paths[0]).BuildOptions(options));
@@ -68,13 +72,15 @@ internal sealed class SendAnswers(Func<string, string?> resolve, Func<Keyset> ke
             if (jobs.Count == 0)
                 return Failed;
             // The same as on the Switch: DLC with no game data to it, or nothing to gain, says nothing either way, and margins add up as a sum of squares.
-            var each = jobs.Select(job => Analyzer.Estimate(job, options)).ToList();
-            bool compressed = each.Any(e => e.AlreadyCompressed) && each.All(e => e.AlreadyCompressed || e.RomFsBytes == 0 || e.SavedFraction < SavingRule.NothingToGain);
-            estimate = new SizeEstimate(each.Sum(e => e.InputBytes), each.Sum(e => e.OutputBytes), (long)Math.Sqrt(each.Sum(e => (double)e.MarginBytes * e.MarginBytes)),
-                each.Sum(e => e.RomFsBytes), each.Sum(e => e.RomFsStoredBytes)) { AlreadyCompressed = compressed };
+            estimate = SizeEstimate.Together(jobs.Select(job => measure ? Analyzer.Measure(job, options) : Analyzer.Estimate(job, options)).ToList());
+            if (jobs.Any(job => job.Contents.Any(c => c.Base?.Packed == true || c.Patch?.Packed == true)))
+                installed = jobs.Sum(CopyMark.InstalledBytes);
         }
+        // Then whether it was measured, what compressing a copy this tool made freed, whether its makers compressed it, and for a game packed
+        // as an NSZ is, what it takes installed as it is, which the Switch compares it with when it installs it. A Switch from before reads past them.
         string text = string.Create(CultureInfo.InvariantCulture,
-            $"{estimate.InputBytes} {estimate.OutputBytes} {estimate.MarginBytes} {estimate.RomFsBytes} {estimate.RomFsStoredBytes} {(estimate.AlreadyCompressed ? 1 : 0)}");
+            $"{estimate.InputBytes} {estimate.OutputBytes} {estimate.MarginBytes} {estimate.RomFsBytes} {estimate.RomFsStoredBytes} {(estimate.AlreadyCompressed ? 1 : 0)} "
+            + $"{(estimate.Measured ? 1 : 0)} {estimate.FreedBytes} {(estimate.ByMakers ? 1 : 0)} {installed}");
         return new Answer(true, true, Encoding.UTF8.GetBytes(text));
     });
 
@@ -139,7 +145,8 @@ internal sealed class SendAnswers(Func<string, string?> resolve, Func<Keyset> ke
             byte[] icon = title.Icon ?? [];
             icons.Add(icon);
             text.Append(CultureInfo.InvariantCulture,
-                $"T\t{title.TitleId:x16}\t{title.Type}\t{title.Version}\t{title.LinkedId:x16}\t{title.Bytes}\t{(title.HoldsOnlyPart ? 1 : 0)}\t{icon.Length}\t{OneLine(title.DisplayVersion ?? "")}\t{OneLine(title.Name ?? "")}\n");
+                $"T\t{title.TitleId:x16}\t{title.Type}\t{title.Version}\t{title.LinkedId:x16}\t{title.Bytes}\t{(title.HoldsOnlyPart ? 1 : 0)}\t{icon.Length}\t{OneLine(title.DisplayVersion ?? "")}\t{OneLine(title.Name ?? "")}"
+                + $"\t{(title.MadeHere ? 1 : 0)}\t{title.OriginalBytes}\n");
         }
         return Together(text, icons);
     }

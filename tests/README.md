@@ -46,19 +46,46 @@ LibHac 0.19's `LibHac.FsSystem.CompressedStorage`, the port of Nintendo's class,
 
 `dump_nca.py` prints the decrypted header fields of an NCA for debugging.
 
+## The list checked against itself
+
+```
+dotnet build tests\session_check -c Release -o <folder>
+dotnet <folder>\session_check.dll <prod.keys> <work folder> <seed> <steps> <game files>...
+```
+
+The list the GUI, the home screen and Android share is driven at random from the seed: compression and the minimum saving changed, compressed games shown and hidden, games ticked, analyzed and compressed. After every step, a fresh session with the same files and settings has to show the same list, every row has to come to what converting it really comes to, and games asked about as gaining nothing have to be the same size. A row whose estimate read all of its game data, so has no margin, has to be as close as `matrix.py` holds small titles to, or smaller by what compressing found held again, which estimates don't look for. Give it a game with an update and DLC, one that compresses well, and the compressed copy of that one, a game whose update holds part of it more than once, from `python tests\make_patch_test.py <prod.keys> <hacbrewpacklz.exe> <title folder> <out folder> shared`, small enough to be analyzed whole, the same with `repeats`, which also holds some of its own data again, and a game compressed by Nintendo with its update, such as ANIMAL WELL (the two files, not a folder with a compressed copy beside them, which would take their place). It writes only in the work folder, with its own settings. The Switch app has the same check, `app_test ... check`, described in `switch\DETAILS.md`, which takes the same files after its first four.
+
 ## The console screen and the GUI
 
 These open real windows for a while, so they aren't part of the matrix.
 
 ```
-python tests\console_screen.py <hacbrewpacklz.exe> <folder with prod.keys> <small.nsp> [folder for screenshots]
+python tests\console_screen.py <hacbrewpacklz.exe> <folder with prod.keys> <small.nsp> [folder for screenshots] [--large=<big.nsp>]
 python tests\gui_shots.py <hacbrewpacklz-gui.exe> <folder with prod.keys> <small.nsp> <large.nsp> <work folder> <folder for screenshots> [paths to list]...
 python tests\gui_drop.py <hacbrewpacklz-gui.exe> <folder with prod.keys> <small game file> [folder for screenshots]
 ```
 
-`console_screen.py` opens the home screen in a real console window, drops a path on it, analyzes and compresses, and resizes the window from large to tiny, checking every time that nothing wrapped or reached the edge. `gui_shots.py` walks through every window of the GUI with clicks sent directly to it, including a real job, Stop, and closing the window part way through, and saves a screenshot of each state to look over. The program must end with exit code 0 every time. `gui_drop.py` drags a file onto the GUI with a real OLE drag, which briefly moves the mouse pointer. They use temporary copies and their own settings, so they don't touch your files or your options.
+`console_screen.py` opens the home screen in a real console window, drops a path on it, analyzes and compresses, and resizes the window from large to tiny, checking every time that nothing wrapped or reached the edge. With a big NSP, one that takes a while to compress, it stops a job part way through too. Every frame the program draws goes in a log (`HACBREWPACKLZ_SCREEN_LOG`), and no row may be cleared before it's written, as the row of a game being compressed flickered when it was. `gui_shots.py` walks through every window of the GUI with clicks sent directly to it, including a real job, Stop, and closing the window part way through, and saves a screenshot of each state to look over. The program must end with exit code 0 every time. `gui_drop.py` drags a file onto the GUI with a real OLE drag, which briefly moves the mouse pointer. They use temporary copies and their own settings, so they don't touch your files or your options.
 
 The Switch version has tests of its own, including one that pulls the plug at every step of replacing a game: see `switch\README.md`.
+
+## Reporting a problem
+
+```
+python tests\report_test.py <hacbrewpacklz.exe> <work folder>
+python tests\problems_test.py <hacbrewpacklz.exe> <hacbrewpacklz-gui.exe> <folder with prod.keys> <small.nsp> <work folder>
+python report-service\test\run_tests.py
+```
+
+`report_test.py` sends reports from the command line to a stand-in report service on this PC, and checks what arrives and what the person is told: sent, a known problem with the version that fixes it, and saved to a file when the service turns it away, can't be reached, or there's nowhere to send it. `problems_test.py` does the same for problems the app finds itself: a game that can't be done, sent once a version and only counted after that; the GUI and the home screen stopping on purpose, and the GUI not answering until it's closed, each sent the next time it opens; and nothing at all without agreeing to it, or once it's turned off. The GUI and the home screen open for a moment, behind whatever's in use. `run_tests.py` runs the report service's own tests in Edge, against an inbox kept in memory. The tests set `HACBREWPACKLZ_REPORT_SITE` (`HBP_TEST_REPORT_SITE` on the Switch) to a stand-in or to `none`, so nothing reaches the real service.
+
+## Updating a compressed game
+
+```
+python tests\update_chain.py <hacbrewpacklz.exe> <prod.keys> <base> <older update> <newer update> <work folder> [hbptool.exe]
+```
+
+Needs a real game with two updates. The base with the older update makes a compressed copy, and that copy with the newer update alone has to come to the same game data as the base with the newer update, read back by LibHac. With `hbptool`, the Switch engine has to make the same files byte for byte. For a game its makers compressed, it has to say the original game is needed instead. Tested with Hollow Knight, Minecraft and Hollow Knight: Silksong.
 
 ## Updating
 

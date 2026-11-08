@@ -1,0 +1,514 @@
+// Checks the list the GUI, the home screen and Android share against itself, rather than against what someone thought to write down.
+// Settings get changed, games ticked, analyzed and compressed, in an order that comes from a seed, and after each step:
+//   - a fresh session, with the same files and settings, has to show the same list, as anything else is something the running one
+//     didn't keep up with;
+//   - what a row says it comes to is checked against what converting it really comes to;
+//   - what's asked about games, such as their gaining nothing, is checked against what their rows say;
+//   - a job shows only its games, with what came of each, and going back to the list from it puts what it compressed under Done.
+//
+//   session_check <prod.keys> <work folder> <seed> <steps> <game files or folders>...
+//
+// It uses its own settings, in the work folder, and only writes there.
+namespace HacBrewPackLz;
+
+internal sealed class QuietSink : IUiSink
+{
+    public TimeSpan ProgressInterval => TimeSpan.FromSeconds(1);
+    public void Message(UiLevel level, string text) { }
+    public void Progress(ProgressSnapshot snapshot) { }
+    public void ProgressDone(string label, TimeSpan elapsed) { }
+}
+
+internal static class Program
+{
+    private static int s_failures;
+    private static int s_passes;
+    private static string s_work = "";
+    private static string[] s_inputs = [];
+    private static Keyset? s_keyset;
+    private static readonly Dictionary<string, long> s_realSizes = [];
+    /// <summary>What of it was found held again while compressing, which no estimate knows of.</summary>
+    private static readonly Dictionary<string, long> s_foundSizes = [];
+
+    private static void Report(string name, bool ok, string detail = "")
+    {
+        if (ok)
+        {
+            s_passes++;
+            Console.WriteLine($"PASS  {name}");
+        }
+        else
+        {
+            s_failures++;
+            Console.WriteLine($"FAIL  {name}  {detail}");
+        }
+    }
+
+    private static int Main(string[] args)
+    {
+        if (args.Length == 1 && args[0] == "versions")
+            return CheckVersions();
+        if (args.Length < 5)
+        {
+            Console.WriteLine("session_check <prod.keys> <work folder> <seed> <steps> <game files or folders>...");
+            return 2;
+        }
+        string keys = Path.GetFullPath(args[0]);
+        s_work = Path.GetFullPath(args[1]);
+        int seed = int.Parse(args[2]);
+        int steps = int.Parse(args[3]);
+        s_inputs = args[4..].Select(Path.GetFullPath).ToArray();
+        if (Directory.Exists(s_work))
+            Directory.Delete(s_work, true);
+        Directory.CreateDirectory(s_work);
+        string settings = Path.Combine(s_work, "settings.txt");
+        Environment.SetEnvironmentVariable("HACBREWPACKLZ_SETTINGS", settings);
+        // Nowhere to send reports, so the checker never reaches the real report service.
+        Environment.SetEnvironmentVariable("HACBREWPACKLZ_REPORT_SITE", "none");
+
+        var random = new Random(seed);
+        string[] minimums = ["Off", "5%", "10%"];
+        var lines = new List<string> { "welcomed=1", $"--keyset={keys}", "--noautoupdate=1", $"--nspdir={Path.Combine(s_work, "out")}", $"--outdir={Path.Combine(s_work, "extracted")}",
+            $"--minsaving={minimums[random.Next(3)]}" };
+        if (random.Next(2) == 0)
+            lines.Add("--nocompress=1");
+        if (random.Next(2) == 0)
+            lines.Add("--showcompressed=1");
+        // A thorough analysis, as it is to begin with, reads every game in full after its first look, or quick, only the first look.
+        if (random.Next(2) == 0)
+            lines.Add("--measure=0");
+        File.WriteAllLines(settings, lines);
+        s_keyset = Keyset.Load(keys);
+
+        var session = new Session();
+        Ui.Sink = session;
+        session.AddInputs(s_inputs);
+        WaitUntilIdle(session);
+        Console.WriteLine($"Seed {seed}, starting with {Describe(session)}");
+        CheckFailingJob(session);
+        CheckEveryEstimate(session);
+        int jobs = 0;
+        for (int i = 1; i <= steps; i++)
+        {
+            string did = Step(session, random, ref jobs);
+            WaitUntilIdle(session);
+            string step = $"step {i} ({did}; {Describe(session)})";
+            Console.WriteLine(step);
+            var running = session.Snapshot();
+            if (running.ShowingJob)
+            {
+                CheckJob(running, step);
+                // Half the time the next step is taken from what the job came to, as on the screen anything can be pressed there too.
+                if (random.Next(2) == 0)
+                {
+                    session.BackToList();
+                    CheckBack(session, running.Rows, step);
+                    running = session.Snapshot();
+                }
+            }
+            if (!running.ShowingJob)
+                Compare(running, Everything(session), Fresh(session, running), step);
+            CheckViews(session, step);
+            CheckAsked(session, step);
+            CheckSizes(session, running, step);
+            Ui.Sink = session;
+        }
+        session.Dispose();
+        Console.WriteLine($"{s_passes} passed, {s_failures} failed");
+        return s_failures > 0 ? 1 : 0;
+    }
+
+    /// <summary>A test version comes after the test versions before it and before its release, which comes after every one of them.</summary>
+    private static int CheckVersions()
+    {
+        (string candidate, string current, bool newer)[] cases =
+        [
+            ("1.5.0", "1.5.0-test.1", true), ("1.5.0-test.2", "1.5.0-test.1", true), ("1.5.0-test.1", "1.5.0-test.2", false),
+            ("1.5.0-test.1", "1.5.0", false), ("1.5.0-test.1", "1.4.3", true), ("1.4.3", "1.5.0-test.1", false), ("1.5.1", "1.5.0", true),
+            ("1.5.0", "1.5.0", false), ("1.5.0-test.10", "1.5.0-test.9", true), ("1.5.0-test.x", "1.4.3", false), ("1.5.1-test.1", "1.5.0", true),
+        ];
+        foreach (var (candidate, current, newer) in cases)
+            Report($"{candidate} {(newer ? "comes after" : "doesn't come after")} {current}", Updater.IsNewer(candidate, current) == newer);
+        Report("1.5.0-test.3 is a test version, and 1.5.0 isn't", Updater.IsTestVersion("1.5.0-test.3") && !Updater.IsTestVersion("1.5.0"));
+        Console.WriteLine($"{s_passes} passed, {s_failures} failed");
+        return s_failures > 0 ? 1 : 0;
+    }
+
+    private static string Describe(Session session) =>
+        $"compression {(session.Settings.Get("--nocompress") == "1" ? "off" : "on")}, minimum {(session.Settings.Get("--minsaving") is { Length: > 0 } m ? m : "default")}, " +
+        $"starting on {(session.Settings.Get("--showcompressed") == "1" ? "everything" : "what's to do")}, showing {session.Snapshot().View}";
+
+    private static void WaitUntilIdle(Session session)
+    {
+        int quiet = 0;
+        var started = DateTime.UtcNow;
+        while (quiet < 5 && DateTime.UtcNow - started < TimeSpan.FromMinutes(10))
+        {
+            Thread.Sleep(20);
+            quiet = session.Snapshot().Activity == SessionActivity.Idle ? quiet + 1 : 0;
+        }
+    }
+
+    private static void Set(Session session, string flag, string value)
+    {
+        session.Settings.Set(flag, value);
+        session.Settings.Save();
+        session.OptionChanged(flag);
+    }
+
+    private static string Step(Session session, Random random, ref int jobs)
+    {
+        var rows = session.Snapshot().Rows;
+        switch (random.Next(13))
+        {
+            case 10:
+                session.BackToList();
+                return "back to the list";
+            case 11:
+                if (jobs >= 6)
+                    return "nothing run, enough has been";
+                jobs++;
+                return session.Extract() ? "extracted what's ticked" : "nothing to extract";
+            case 12:
+            {
+                if (jobs >= 6)
+                    return "nothing run, enough has been";
+                jobs++;
+                // An NSP folder that can't be made, as it would be inside a file, so each game it would write fails, saying why. It's put back
+                // once that's done, as nothing else need know.
+                string good = session.Settings.Get("--nspdir");
+                session.Settings.Set("--nspdir", Path.Combine(s_work, "settings.txt", "out"));
+                session.Settings.Save();
+                bool started = session.Compress();
+                WaitUntilIdle(session);
+                session.Settings.Set("--nspdir", good);
+                session.Settings.Save();
+                int failed = session.Snapshot().Job?.Failed ?? 0;
+                return started ? $"compressed what's ticked, where it can't be written, {failed} couldn't be done" : "nothing to compress";
+            }
+            case 0:
+            case 1:
+                Set(session, "--nocompress", session.Settings.Get("--nocompress") == "1" ? "" : "1");
+                return "compression changed";
+            case 2:
+            {
+                string[] choices = ["Off", "5%", "10%", "20%"];
+                string next = choices[random.Next(choices.Length)];
+                Set(session, "--minsaving", next);
+                return $"minimum saving {next}";
+            }
+            case 3:
+                if (random.Next(2) == 0)
+                {
+                    Set(session, "--showcompressed", session.Settings.Get("--showcompressed") == "1" ? "" : "1");
+                    return "the view the list starts on changed";
+                }
+                var view = (GamesShown)random.Next(3);
+                session.SetView(view);
+                return $"showing {view}";
+            case 4:
+                if (rows.Length == 0)
+                    return "nothing to tick";
+                var row = rows[random.Next(rows.Length)];
+                session.Toggle(row);
+                return $"ticked or unticked {row.Name}";
+            case 5:
+                session.SelectAll(random.Next(2) == 0);
+                return "ticked or unticked all";
+            case 6:
+            case 7:
+                return session.Analyze() ? "analyzed" : "nothing to analyze";
+            default:
+            {
+                if (jobs >= 6)
+                    return "nothing run, enough has been";
+                jobs++;
+                if (session.TickedWithoutUpdate().Length > 0 && random.Next(2) == 0)
+                    session.UntickWithoutUpdate();
+                // What's ticked and still to do, and nothing else, as on the Switch: a game a first look can't vouch for waits for a thorough
+                // analysis to tick it.
+                var before = session.Snapshot();
+                var ticked = before.ShowingJob ? null : before.Rows.Where(r => r.Selected && !r.IsDone(BatchMode.Convert)).Select(r => r.Key).ToHashSet();
+                if (!session.Compress())
+                    return "nothing to compress";
+                if (ticked is not null && session.Snapshot().Rows.Select(r => r.Key).ToHashSet() is var job)
+                    Report("compressing does what's ticked, and nothing else", job.SetEquals(ticked),
+                        $"{job.Count} in the job, {ticked.Count} ticked, differing: {string.Join(", ", job.Except(ticked).Concat(ticked.Except(job)).Take(6))}");
+                return "compressed what's ticked";
+            }
+        }
+    }
+
+    /// <summary>What would be asked about games with no update, were Compress pressed now, has to be right about them.</summary>
+    private static void CheckAsked(Session session, string step)
+    {
+        foreach (string name in session.TickedWithoutUpdate())
+        {
+            foreach (var asked in session.Snapshot().Rows.Where(r => r.Name == name && r.Selected && r.Estimate is not null))
+            {
+                long change = Math.Abs(asked.Estimate!.OutputBytes - asked.InputBytes);
+                Report($"{step}: '{name}' would be asked about as gaining nothing, and doesn't change size", change <= Math.Max(asked.InputBytes / 50, 1 << 20),
+                    $"it's {asked.InputBytes} bytes and its row says {asked.Estimate.OutputBytes}");
+            }
+        }
+    }
+
+    /// <summary>A new session with the same files and settings, analyzed as far as the running one was.</summary>
+    private static SessionSnapshot Fresh(Session running, SessionSnapshot shown)
+    {
+        var fresh = new Session();
+        Ui.Sink = fresh;
+        fresh.AddInputs(s_inputs);
+        WaitUntilIdle(fresh);
+        // The view is chosen until the program closes, so the fresh one is shown the same.
+        fresh.SetView(shown.View);
+        if (shown.Rows.Any(r => r.Estimate is not null))
+        {
+            fresh.SelectAll(true);
+            fresh.Analyze();
+            WaitUntilIdle(fresh);
+        }
+        var snapshot = fresh.Snapshot();
+        fresh.Dispose();
+        Ui.Sink = running;
+        // Closing it stops what it was doing, by way of the one token everything goes by.
+        Ui.Token = CancellationToken.None;
+        return snapshot;
+    }
+
+    private static string WithoutDigits(string text) => new(text.Select(c => char.IsDigit(c) ? '#' : c).ToArray());
+
+    /// <summary>A job where nothing can be written, before anything's been compressed, so there's something for it to fail on: the games that
+    /// couldn't be done come first, saying why, and are still to do back on the list. Everything is ticked for it, and stays so.</summary>
+    private static void CheckFailingJob(Session session)
+    {
+        const string step = "a job where nothing can be written";
+        session.SelectAll(true);
+        WaitUntilIdle(session);
+        string good = session.Settings.Get("--nspdir");
+        session.Settings.Set("--nspdir", Path.Combine(s_work, "settings.txt", "out"));
+        session.Settings.Save();
+        bool started = session.Compress();
+        WaitUntilIdle(session);
+        session.Settings.Set("--nspdir", good);
+        session.Settings.Save();
+        var s = session.Snapshot();
+        Report($"{step}: has games that couldn't be done", started && s.Job is { Failed: > 0 }, $"started {started}, {s.Job?.Failed ?? 0} couldn't be done of {s.Job?.Count ?? 0}");
+        if (!s.ShowingJob)
+            return;
+        Console.WriteLine($"{step}: {s.Job!.Failed} of {s.Job.Count} couldn't be done, such as: {s.Rows.FirstOrDefault(r => r.State == RowState.Failed)?.Failure}");
+        CheckJob(s, step);
+        session.BackToList();
+        CheckBack(session, s.Rows, step);
+    }
+
+    /// <summary>Every game's estimate, compressed and repacked, against what converting it really comes to, before anything else, as the steps
+    /// only come to it now and then. Compression is put back as it was, and everything stays ticked, as the job before left it.</summary>
+    private static void CheckEveryEstimate(Session session)
+    {
+        string compression = session.Settings.Get("--nocompress");
+        var view = session.Snapshot().View;
+        session.SetView(GamesShown.Everything);
+        foreach (string off in new[] { "", "1" })
+        {
+            Set(session, "--nocompress", off);
+            WaitUntilIdle(session);
+            session.SelectAll(true);
+            session.Analyze();
+            WaitUntilIdle(session);
+            CheckSizes(session, session.Snapshot(), off == "1" ? "at the start, repacked" : "at the start, compressed");
+        }
+        Set(session, "--nocompress", compression);
+        WaitUntilIdle(session);
+        session.SetView(view);
+    }
+
+    /// <summary>Every game on the list, whichever view is up, which it's left on.</summary>
+    private static TitleRow[] Everything(Session session)
+    {
+        var view = session.Snapshot().View;
+        session.SetView(GamesShown.Everything);
+        var all = session.Snapshot().Rows;
+        session.SetView(view);
+        return all;
+    }
+
+    /// <summary>To do, Done and Everything, with compression on or off, as on the Switch. With it off, what's done is what a job here did, or
+    /// one in one piece, given with no update, that a repack gains nothing from.</summary>
+    private static void CheckViews(Session session, string step)
+    {
+        var s = session.Snapshot();
+        bool compressing = session.Settings.Get("--nocompress") != "1";
+        GamesShown[] expected = [GamesShown.ToDo, GamesShown.Done, GamesShown.Everything];
+        var problems = new List<string>();
+        if (!s.ViewsOffered.SequenceEqual(expected))
+            problems.Add($"offers {string.Join(", ", s.ViewsOffered)}");
+        if (!s.ViewsOffered.Contains(s.View))
+            problems.Add($"shows {s.View}, which isn't offered");
+        if (!compressing)
+        {
+            var view = s.View;
+            session.SetView(GamesShown.Done);
+            foreach (var row in session.Snapshot().Rows)
+            {
+                if (!row.IsDone(BatchMode.Convert) && (row.HasUpdate || row.IsFolder))
+                    problems.Add($"'{row.Name}' is under Done with compression off, but a repack would make its update part of it");
+            }
+            session.SetView(view);
+        }
+        Report($"{step}: the views offered go with compression being {(compressing ? "on" : "off")}", problems.Count == 0, string.Join("; ", problems));
+    }
+
+    /// <summary>A job shows only its games: those that couldn't be done first, saying why, then any it left out, saying why, then what each
+    /// of the rest came to, which adds up to what it says was saved.</summary>
+    private static void CheckJob(SessionSnapshot s, string step)
+    {
+        var job = s.Job!;
+        var problems = new List<string>();
+        if (s.Rows.Length != job.Count)
+            problems.Add($"{s.Rows.Length} games shown for a job of {job.Count}");
+        if (s.Rows.Select(r => r.Key).Distinct().Count() != s.Rows.Length)
+            problems.Add("a game is shown twice");
+        if (s.Issues.Length > 0)
+            problems.Add("files that can't be used are shown with it");
+        static int Rank(TitleRow r) => r.State == RowState.Failed ? 0 : r.State == RowState.Done ? 2 : 1;
+        for (int i = 1; i < s.Rows.Length; i++)
+        {
+            if (Rank(s.Rows[i]) < Rank(s.Rows[i - 1]))
+                problems.Add($"'{s.Rows[i].Name}' ({s.Rows[i].State}) comes after '{s.Rows[i - 1].Name}' ({s.Rows[i - 1].State})");
+        }
+        if (job.Running || s.Rows.Any(r => r.State == RowState.Working))
+            problems.Add("still running once it's over");
+        if (Math.Abs(job.Overall - 1) > 0.001)
+            problems.Add($"{job.Overall:P1} through it once it's over");
+        long saved = s.Rows.Where(r => r.IsDone(BatchMode.Convert)).Sum(r => r.InputBytes - r.OutputBytes);
+        if (saved != job.SavedBytes)
+            problems.Add($"says {job.SavedBytes} saved, but its games saved {saved}");
+        if (job.BeforeBytes != s.Rows.Sum(r => r.InputBytes))
+            problems.Add($"says its games come to {job.BeforeBytes}, but they come to {s.Rows.Sum(r => r.InputBytes)}");
+        foreach (var row in s.Rows)
+        {
+            if (row.State == RowState.Failed && string.IsNullOrWhiteSpace(row.Failure))
+                problems.Add($"'{row.Name}' couldn't be done, and doesn't say why");
+            // Not sure yet is a reason too: it's left out until Measure has read it.
+            if (row.State == RowState.Ready && row.BelowMinimum is null && !row.NotSure && !row.IsCompressed)
+                problems.Add($"'{row.Name}' was left out, and doesn't say why");
+        }
+        Report($"{step}: the job shows only its games, with what came of each", problems.Count == 0, string.Concat(problems.Take(8).Select(d => "\n      " + d)));
+    }
+
+    /// <summary>Back on the list from what a job came to, what it compressed is under Done and what it couldn't do is still to do.</summary>
+    private static void CheckBack(Session session, TitleRow[] job, string step)
+    {
+        var s = session.Snapshot();
+        var problems = new List<string>();
+        if (s.ShowingJob)
+            problems.Add("it's still showing the job");
+        bool compressing = session.Settings.Get("--nocompress") != "1";
+        var view = s.View;
+        session.SetView(GamesShown.ToDo);
+        var toDo = session.Snapshot().Rows.Select(r => r.Key).ToHashSet();
+        session.SetView(GamesShown.Done);
+        var done = session.Snapshot().Rows.Select(r => r.Key).ToHashSet();
+        session.SetView(view);
+        foreach (var row in job)
+        {
+            // Compressed, or with compression off repacked: either way, it's done.
+            bool finished = row.IsDone(BatchMode.Convert);
+            if (finished && (!done.Contains(row.Key) || toDo.Contains(row.Key)))
+                problems.Add($"'{row.Name}' was {(compressing ? "compressed" : "repacked")}, but is {(toDo.Contains(row.Key) ? "still to do" : "not under Done")}");
+            if (row.State == RowState.Failed && !toDo.Contains(row.Key))
+                problems.Add($"'{row.Name}' couldn't be done, but isn't still to do");
+        }
+        Report($"{step}: back on the list, what the job compressed is under Done", problems.Count == 0, string.Concat(problems.Take(8).Select(d => "\n      " + d)));
+    }
+
+    private static void Compare(SessionSnapshot a, TitleRow[] all, SessionSnapshot b, string step)
+    {
+        var differences = new List<string>();
+        var byKey = b.Rows.ToDictionary(r => r.Key);
+        var inA = a.Rows.Select(r => r.Key).ToHashSet();
+        // One done this time is under Done, which a fresh session doesn't know about, whichever of the two shows it.
+        var doneHere = all.Where(r => r.State != RowState.Ready).Select(r => r.Key).ToHashSet();
+        foreach (var row in a.Rows.Where(r => !byKey.ContainsKey(r.Key) && !doneHere.Contains(r.Key)))
+            differences.Add($"'{row.Name}' is listed, but not in a fresh session ({row.DetailWithEstimate})");
+        foreach (var row in b.Rows.Where(r => !inA.Contains(r.Key) && !doneHere.Contains(r.Key)))
+            differences.Add($"'{row.Name}' isn't listed, but is in a fresh session ({row.DetailWithEstimate})");
+        // What's been done this time counts differently, which a fresh session doesn't know about, whichever view it's in.
+        bool anyDone = all.Any(r => r.State != RowState.Ready);
+        if (!anyDone && (a.View != b.View || a.ToDoCount != b.ToDoCount || a.DoneCount != b.DoneCount || a.EverythingCount != b.EverythingCount))
+            differences.Add($"{a.View}: {a.ToDoCount} to do, {a.DoneCount} done, {a.EverythingCount} in all, but {b.View}: {b.ToDoCount}, {b.DoneCount}, {b.EverythingCount} in a fresh session");
+        if (a.ToDoCount + a.DoneCount != a.EverythingCount)
+            differences.Add($"{a.ToDoCount} to do and {a.DoneCount} done don't add up to {a.EverythingCount}");
+
+        foreach (var row in a.Rows)
+        {
+            if (!byKey.TryGetValue(row.Key, out var f) || row.State != RowState.Ready)
+                continue;
+            string name = $"'{row.Name}'";
+            if (row.Detail != f.Detail)
+                differences.Add($"{name} says \"{row.Detail}\", but \"{f.Detail}\" in a fresh session");
+            if (row.IsCompressed != f.IsCompressed)
+                differences.Add($"{name} is {(row.IsCompressed ? "" : "not ")}counted as compressed, but is{(f.IsCompressed ? "" : " not")} in a fresh session");
+            bool both = row.Estimate is not null && f.Estimate is not null;
+            if (both)
+            {
+                long allowed = Math.Max(3 * Math.Max(row.Estimate!.MarginBytes, f.Estimate!.MarginBytes) + row.InputBytes / 100, 1 << 20);
+                if (Math.Abs(row.Estimate.OutputBytes - f.Estimate.OutputBytes) > allowed)
+                    differences.Add($"{name} comes to {row.Estimate.OutputBytes}, but {f.Estimate.OutputBytes} in a fresh session");
+                if (WithoutDigits(row.DetailWithEstimate) != WithoutDigits(f.DetailWithEstimate))
+                    differences.Add($"{name} says \"{row.DetailWithEstimate}\", but \"{f.DetailWithEstimate}\" in a fresh session");
+            }
+            if (!row.ChosenByHand && (both || (row.Estimate is null && f.Estimate is null)) && row.Selected != f.Selected)
+                differences.Add($"{name} is {(row.Selected ? "ticked" : "unticked")}, but {(f.Selected ? "ticked" : "unticked")} in a fresh session");
+        }
+        Report($"{step}: a fresh session shows the same", differences.Count == 0, string.Concat(differences.Take(8).Select(d => "\n      " + d)));
+    }
+
+    /// <summary>What converting a row's files really comes to, with the settings it's shown with.</summary>
+    private static void CheckSizes(Session session, SessionSnapshot running, string step)
+    {
+        var options = Options.Parse([.. session.Settings.ToArguments(OptionUse.Convert), "--nspdir", Path.Combine(s_work, "size")]);
+        foreach (var row in running.Rows)
+        {
+            if (row.State != RowState.Ready || row.Estimate is null || row.IsFolder || (options.Compress && row.IsCompressed))
+                continue;
+            string key = string.Join("|", row.Files.Select(f => $"{f}:{new FileInfo(f).Length}")) + (options.Compress ? "|compressed" : "|repacked");
+            if (!s_realSizes.TryGetValue(key, out long real))
+            {
+                string made = Path.Combine(s_work, "size");
+                try
+                {
+                    using var set = TitleSet.Load(row.Files, s_keyset!);
+                    var converter = new TitleConverter(options, s_keyset!);
+                    foreach (var job in set.Jobs)
+                    {
+                        if (options.Compress && (job.IsOwnOutput || Analyzer.IsAlreadyCompressed(job, options)))
+                            real += job.InputBytes;
+                        else
+                            real += converter.Run(job, set).bytes;
+                    }
+                    s_foundSizes[key] = converter.FoundBytes;
+                }
+                catch (ToolException e)
+                {
+                    Report($"{step}: '{row.Name}' can be converted, to see what it comes to", false, e.Message);
+                    real = -1;
+                }
+                if (Directory.Exists(made))
+                    Directory.Delete(made, true);
+                s_realSizes[key] = real;
+            }
+            if (real < 0)
+                continue;
+            // An estimate that read all of the game data has no guessing in it, only the padding between blocks taken as an average, which is
+            // what tests/matrix.py holds small titles to. Regions that all came out the same say so too, which is only wrong if the rest differs.
+            long allowed = row.Estimate.MarginBytes == 0 ? Math.Max(real / 200, 256 << 10) : Math.Max(3 * row.Estimate.MarginBytes + row.InputBytes / 50, 1 << 20);
+            // What compressing found held again by itself isn't stored, which the estimate can't know: it can come to up to that much less.
+            long found = s_foundSizes.GetValueOrDefault(key);
+            long under = row.Estimate.OutputBytes - real;
+            Report($"{step}: '{row.Name}' comes to what its row says ({(options.Compress ? "compressed" : "repacked")})", under <= allowed + found && -under <= allowed,
+                $"the row says {row.Estimate.OutputBytes} +/- {row.Estimate.MarginBytes}, it comes to {real}{(found > 0 ? $", {found} found held again while compressing" : "")}");
+        }
+    }
+}

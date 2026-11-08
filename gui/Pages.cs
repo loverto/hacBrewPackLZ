@@ -19,6 +19,9 @@ internal abstract class Page(MainWindow window)
     /// <summary>Its buttons, by name, for the tests. See <see cref="TestLayout"/>.</summary>
     public virtual (string name, Widget widget)[] Named => [];
 
+    /// <summary>Other parts of it, by name, for the tests.</summary>
+    public virtual IEnumerable<(string name, Rect bounds, string text)> TestParts => [];
+
     protected T Add<T>(T widget) where T : Widget
     {
         _widgets.Add(widget);
@@ -254,6 +257,9 @@ internal sealed class WelcomePage : Page
     public override string Title => OptionCatalog.Welcome.Title;
     public override bool CanGoBack => false;
     public override (string name, Widget widget)[] Named => [("start", _start)];
+
+    /// <summary>How far it would scroll, which at the window's first size should be nothing.</summary>
+    public override IEnumerable<(string name, Rect bounds, string text)> TestParts => [("welcome_overflow", _view, _scroll.Max.ToString())];
 
     /// <summary>Only Start, or games dropped on it, get here: closing the program on the welcome brings it back next time.</summary>
     public override void Leaving()
@@ -555,11 +561,8 @@ internal sealed class HelpPage : Page
     private readonly Button _done;
     private readonly Func<string> _reportText;
     private int _topic;
-    private string? _saved;
-    private string? _failed;
     private Rect _sidebar;
     private Rect _view;
-    private int _barTextRight;
 
     public HelpPage(MainWindow window, Func<string> reportText) : base(window)
     {
@@ -584,28 +587,8 @@ internal sealed class HelpPage : Page
         Window.Invalidate();
     }
 
-    /// <summary>Saved on the desktop and shown there, then the button takes people to where to post it.</summary>
-    private void Report()
-    {
-        if (_saved is not null)
-        {
-            Explorer.OpenWebPage(Help.NewIssue);
-            return;
-        }
-        try
-        {
-            string path = Help.SaveReport(_reportText());
-            Help.ShowReport(path);
-            _saved = $"Saved as {path}, with no keys in it. Post it, and what you were doing, as a new issue on GitLab.";
-            _report.Text = "Open GitLab";
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-        {
-            _failed = $"The report couldn't be saved: {e.Message}";
-        }
-        Window.Relayout();
-        Window.Invalidate();
-    }
+    /// <summary>A page of its own, with the report to read through before it goes.</summary>
+    private void Report() => Window.OpenPage(new ReportPage(Window, _reportText));
 
     public override void Layout(Rect card, Rect bar)
     {
@@ -618,7 +601,7 @@ internal sealed class HelpPage : Page
         int textTop = card.Y + S(14) + S(30) + S(16);
         int height = Window.TextHeight(text, Fonts.Body, width);
         _more.Bounds = new Rect(_view.X + S(24), textTop + height + S(18), _more.PreferredWidth(), S(36));
-        _barTextRight = PlaceBarButtons(bar, _done, _report);
+        PlaceBarButtons(bar, _done, _report);
     }
 
     public override void Paint(Gfx g, Rect card, Rect bar)
@@ -637,9 +620,178 @@ internal sealed class HelpPage : Page
         int textTop = card.Y + S(14) + S(30) + S(16);
         int height = Window.TextHeight(topic.Text, Fonts.Body, width);
         g.Text(topic.Text, new Rect(left, textTop, width, height), Fonts.Body, p.Text, TextFlags.WordBreak | TextFlags.EditControl | TextFlags.NoPrefix);
+    }
+}
 
-        if ((_saved ?? _failed) is { } said)
-            PaintBarText(g, bar, bar.X + S(20), _barTextRight, said, _saved is null ? p.Bad : p.SubText);
+/// <summary>Report a problem: what the person was doing, the report as it'll be sent to read through, Send, and Save instead. It goes straight to
+/// the developer, with no keys in it, and when it can't be sent it's saved as a file, as it always was. With nowhere to send it yet, saving it
+/// is all there is, so that's the one button. Once it has gone or been saved, what came of it shows, and the button is Done.</summary>
+internal sealed class ReportPage : Page
+{
+    private readonly TextField _said;
+    private readonly LogView _text;
+    private readonly Button _send;
+    private readonly Button _save;
+    private readonly string _report;
+    private string? _outcome;
+    private bool _sending;
+    private bool _finished;
+    private ReportSender.Outcome? _sent;
+    private Rect _intro;
+    private Rect _saidLabel;
+    private Rect _textLabel;
+    private int _barTextRight;
+
+    public ReportPage(MainWindow window, Func<string> reportText) : base(window)
+    {
+        _report = ReportSender.Prepared(reportText());
+        _said = Add(new TextField("What you were doing, such as which game and what you pressed"));
+        _text = Add(new LogView());
+        _text.SetLines(_report.Replace("\r", "").Split('\n').Select(line => new LogLine(UiLevel.Info, line)).ToArray());
+        _send = Add(new Button(ReportSender.CanSend ? "Send" : "Save it", ButtonStyle.Primary, Primary));
+        _save = Add(new Button("Save instead", ButtonStyle.Secondary, Save));
+        _save.Visible = ReportSender.CanSend;
+    }
+
+    public override string Title => "Report a problem";
+
+    /// <summary>Not while it's on its way, so what came of it is seen.</summary>
+    public override bool CanGoBack => !_sending;
+
+    public override (string name, Widget widget)[] Named => _save.Visible ? [("said", _said), ("send", _send), ("save", _save)] : [("said", _said), ("send", _send)];
+
+    private static string Intro => ReportSender.CanSend
+        ? $"This goes straight to the developer: {OptionCatalog.ReportHolds}. Saying what you were doing helps most."
+        : $"It's saved as a file to send to the developer: {OptionCatalog.ReportHolds}. Saying what you were doing helps most.";
+
+    private void Primary()
+    {
+        if (_finished)
+            Window.ClosePage();
+        else if (ReportSender.CanSend)
+            Send();
+        else
+            Save();
+    }
+
+    private void Send()
+    {
+        if (_sending)
+            return;
+        _sending = true;
+        _send.Enabled = _save.Enabled = false;
+        _outcome = "Sending\u2026";
+        string said = _said.Value.Trim();
+        string title = said.Length > 0 ? said[..Math.Min(said.Length, 80)] : "A report from the window";
+        new Thread(() =>
+        {
+            _sent = ReportSender.Send("manual", "", title, said, _report);
+            Window.PostFromWorker();
+        }) { IsBackground = true, Name = "Sending a report" }.Start();
+        Window.Relayout();
+        Window.Invalidate();
+    }
+
+    private void Save()
+    {
+        try
+        {
+            string said = _said.Value.Trim();
+            string path = Help.SaveReport(said.Length > 0 ? $"What I was doing: {said}{Environment.NewLine}{Environment.NewLine}{_report}" : _report);
+            Help.ShowReport(path);
+            Finish($"Saved as {path}, with no keys in it.");
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            _outcome = $"The report couldn't be saved: {e.Message}";
+            Window.Invalidate();
+        }
+    }
+
+    private void Finish(string outcome)
+    {
+        _outcome = outcome;
+        _finished = true;
+        _send.Text = "Done";
+        _send.Enabled = true;
+        _save.Visible = false;
+        Window.Relayout();
+        Window.Invalidate();
+    }
+
+    public override void OnWorker()
+    {
+        if (_sending && _sent is { } outcome)
+        {
+            _sending = false;
+            if (outcome.SavedTo is not null)
+                Help.ShowReport(outcome.SavedTo);
+            Finish(outcome.Said);
+        }
+    }
+
+    public override void Layout(Rect card, Rect bar)
+    {
+        int pad = S(20);
+        int width = card.W - pad * 2;
+        int introHeight = Window.TextHeight(Intro, Fonts.Body, width);
+        _intro = new Rect(card.X + pad, card.Y + pad, width, introHeight);
+        _saidLabel = new Rect(card.X + pad, _intro.Bottom + S(16), width, S(22));
+        _said.Bounds = new Rect(card.X + pad, _saidLabel.Bottom + S(4), width, S(34));
+        _textLabel = new Rect(card.X + pad, _said.Bounds.Bottom + S(16), width, S(22));
+        _text.Bounds = new Rect(card.X + pad, _textLabel.Bottom + S(4), width, Math.Max(card.Bottom - pad - _textLabel.Bottom - S(4), S(60)));
+        _barTextRight = PlaceBarButtons(bar, _send, _save);
+    }
+
+    public override void Paint(Gfx g, Rect card, Rect bar)
+    {
+        var p = Theme.P;
+        g.FillRound(card, S(10), p.Surface);
+        g.Text(Intro, _intro, Fonts.Body, p.SubText, TextFlags.Wrapped);
+        g.Text("What you were doing", _saidLabel, Fonts.Strong, p.Text, TextFlags.Line);
+        g.Text("What's sent", _textLabel, Fonts.Strong, p.Text, TextFlags.Line);
+        if (_outcome is not null)
+            PaintBarText(g, bar, bar.X + S(20), _barTextRight, _outcome, p.Text);
+    }
+}
+
+/// <summary>Asked the once, of whoever had the welcome before sending problems to the developer was on it: whether to. Either answer is
+/// kept, and it's never asked again. Closing the program without answering brings it back next time, as with the welcome.</summary>
+internal sealed class ProblemsQuestionPage : Page
+{
+    private readonly Session _session;
+    private readonly Button _send;
+    private readonly Button _no;
+
+    public ProblemsQuestionPage(MainWindow window, Session session) : base(window)
+    {
+        _session = session;
+        _send = Add(new Button("Send them", ButtonStyle.Primary, () => Answer(true)));
+        _no = Add(new Button("No thanks", ButtonStyle.Secondary, () => Answer(false)));
+    }
+
+    public override string Title => OptionCatalog.ProblemsQuestion;
+    public override bool CanGoBack => false;
+    public override (string name, Widget widget)[] Named => [("send_problems", _send), ("no_thanks", _no)];
+
+    private void Answer(bool send)
+    {
+        _session.Settings.AnswerAboutProblems(send);
+        Window.ClosePage();
+    }
+
+    public override void Layout(Rect card, Rect bar) => PlaceBarButtons(bar, _send, _no);
+
+    public override void Paint(Gfx g, Rect card, Rect bar)
+    {
+        var p = Theme.P;
+        g.FillRound(card, S(10), p.Surface);
+        int width = Math.Min(card.W - S(64), S(640));
+        int left = card.X + (card.W - width) / 2;
+        int h = Window.TextHeight(OptionCatalog.ProblemsExplained, Fonts.Body, width);
+        // In the middle of the card, as it's all there is to read.
+        int y = card.Y + Math.Max(S(28), (card.H - h) / 2);
+        g.Text(OptionCatalog.ProblemsExplained, new Rect(left, y, width, h), Fonts.Body, p.Text, TextFlags.WordBreak | TextFlags.EditControl | TextFlags.NoPrefix);
     }
 }
 

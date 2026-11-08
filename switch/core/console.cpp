@@ -217,7 +217,8 @@ struct Journal {
 std::string journalPath(const std::string& folder) { return folder + "/journal.txt"; }
 std::string journalTempPath(const std::string& folder) { return folder + "/journal.new"; }
 
-/// The new one is written beside the old, so there's always a whole one to find, whenever the power goes.
+/// The new one is written beside the old, so there's always a whole one to find, whenever the power goes. The file system won't rename over a
+/// file, so the old one has to be gone first, and if it can't be deleted, that's what's said, rather than that renaming failed.
 void saveJournal(const std::string& folder, const Journal& journal) {
     sys::makeDirectories(folder);
     std::string text = journal.text();
@@ -228,9 +229,11 @@ void saveJournal(const std::string& folder, const Journal& journal) {
         file.flush();
     }
     sys::commit(temp);
-    sys::removeFile(journalPath(folder));
-    sys::renameFile(temp, journalPath(folder));
-    sys::commit(journalPath(folder));
+    std::string path = journalPath(folder);
+    if (!sys::removeFile(path) && sys::exists(path))
+        throw ToolError(format("Couldn't update '%s', as the old copy of it couldn't be deleted", path.c_str()));
+    sys::renameFile(temp, path);
+    sys::commit(path);
 }
 
 void clearJournal(const std::string& folder) {
@@ -240,7 +243,11 @@ void clearJournal(const std::string& folder) {
 }
 
 bool loadJournalFile(const std::string& path, Journal& journal) {
-    if (!sys::exists(path))
+    sys::Presence there = sys::presence(path);
+    // Not being able to tell isn't the same as there being none: taken that way, the only record of a game left half replaced was cleared away.
+    if (there == sys::Presence::CantTell)
+        throw ToolError(format("Couldn't check for an unfinished replacement in '%s', as the system kept turning the question down", path.c_str()));
+    if (there == sys::Presence::Missing)
         return false;
     sys::File file(path, sys::File::Mode::Read);
     std::string text((size_t)file.size(), '\0');
@@ -716,6 +723,8 @@ void Replacer::checkConsole(Storage storage, const ConvertOptions& options, cons
             try {
                 auto view = _console.mountGameData(storage, id, TestCopyId);
                 compareGameData(*view, image, "the test copy", Label);
+            } catch (const DamagedFileSystem&) {
+                throw;
             } catch (const ToolError& e) {
                 throw ToolError(FirmwareRefusal + std::string(e.what()));
             }
@@ -723,7 +732,8 @@ void Replacer::checkConsole(Storage storage, const ConvertOptions& options, cons
             clearJournal(_journalFolder);
             return;
         } catch (const ToolError& e) {
-            // The test copy goes either way, and something that's only passing is worth one more try.
+            // The test copy goes either way, and something that's only passing is worth one more try. A damaged file system isn't, and
+            // trying again would only write more to it.
             sink().message(std::string("The console check didn't work: ") + e.what());
             try {
                 undoWriting(_console, journal);
@@ -731,7 +741,7 @@ void Replacer::checkConsole(Storage storage, const ConvertOptions& options, cons
             } catch (const ToolError&) {
                 // It'll be finished next time the program starts.
             }
-            if (attempt >= Attempts)
+            if (attempt >= Attempts || saysFileSystemDamaged(e))
                 throw;
         } catch (const Cancelled&) {
             try {

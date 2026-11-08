@@ -5,10 +5,12 @@
 
 #include <sys/stat.h>
 
+#include <algorithm>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
 #include <exception>
+#include <map>
 
 #include "../app/app.h"
 #include "../core/remote.h"
@@ -214,6 +216,62 @@ public:
     }
     std::vector<std::string> appFolders() override { return {"sdmc:/switch"}; }
     std::vector<std::string> keyLocations() override { return {"sdmc:/switch/prod.keys", "sdmc:/prod.keys"}; }
+    std::vector<std::string> crashReportFolders() override { return {"sdmc:/atmosphere/crash_reports", "sdmc:/atmosphere/fatal_reports"}; }
+
+    std::vector<GamePlayed> gamesPlayedSince(long long since) override {
+        // Opened only for this, as nothing else needs it. If it can't be, there's nothing to say.
+        std::vector<GamePlayed> played;
+        if (R_FAILED(pdmqryInitialize()))
+            return played;
+        s32 total = 0, first = 0, last = 0;
+        if (R_SUCCEEDED(pdmqryGetAvailablePlayEventRange(&total, &first, &last)) && total > 0) {
+            // The newest few thousand events, in order, a batch at a time, which is enough unless the app was last open long ago. Each has its
+            // time by the clock the console shows, which is time()'s, and by a steady clock that setting the time doesn't change.
+            constexpr s32 Batch = 256, Most = 4096;
+            std::vector<PdmPlayEvent> events(Batch);
+            // A game that started, by program, until it ends: where it is in what's played, and when it started by the steady clock.
+            std::map<u64, std::pair<size_t, u64>> running;
+            s32 next = std::max(first, last - Most);
+            for (s32 read = 0; read <= Most;) {
+                s32 count = 0;
+                if (R_FAILED(pdmqryQueryPlayEvent(next, events.data(), Batch, &count)) || count <= 0)
+                    break;
+                for (s32 i = 0; i < std::min(count, Batch); i++) {
+                    const PdmPlayEvent& event = events[(size_t)i];
+                    // Only games: not the system's own applets, nor users, sleep or the dock.
+                    if (event.play_event_type != PdmPlayEventType_Applet || event.event_data.applet.applet_id != AppletId_application)
+                        continue;
+                    // The title ID is kept with its two halves the other way round.
+                    u64 program = (u64)event.event_data.applet.program_id[0] << 32 | event.event_data.applet.program_id[1];
+                    u8 type = event.event_data.applet.event_type;
+                    if (type == PdmAppletEventType_Launch) {
+                        running.erase(program);
+                        if ((long long)event.timestamp_user > since) {
+                            running[program] = {played.size(), event.timestamp_steady};
+                            played.push_back(GamePlayed{program, (long long)event.timestamp_user, 0});
+                        }
+                    } else if (type == PdmAppletEventType_Exit || type == PdmAppletEventType_Exit5 || type == PdmAppletEventType_Exit6) {
+                        auto found = running.find(program);
+                        if (found == running.end())
+                            continue;
+                        GamePlayed& game = played[found->second.first];
+                        u64 steadyStart = found->second.second;
+                        if (steadyStart > 0 && event.timestamp_steady >= steadyStart)
+                            game.ended = game.started + (long long)(event.timestamp_steady - steadyStart);
+                        else if ((long long)event.timestamp_user >= game.started)
+                            game.ended = (long long)event.timestamp_user;
+                        running.erase(found);
+                    }
+                }
+                next += count;
+                read += count;
+                if (count < Batch)
+                    break;
+            }
+        }
+        pdmqryExit();
+        return played;
+    }
 
     void setWorking(bool working, bool boost) override {
         appletSetAutoSleepDisabled(working);
@@ -295,6 +353,65 @@ public:
         if (result != CURLE_OK)
             throw ToolError(format("Couldn't get that from GitLab: %s", curl_easy_strerror(result)));
         return std::move(receiving.data);
+    }
+
+    std::pair<long, Bytes> post(const std::string& url, const std::string& json, const std::function<bool()>& keepGoing) override {
+        if (!hbp::startSockets())
+            throw ToolError("The network isn't available");
+        struct Receiving {
+            Bytes data;
+            const std::function<bool()>* keepGoing;
+        } receiving{{}, &keepGoing};
+        curl_write_callback onData = [](char* bytes, size_t size, size_t count, void* user) -> size_t {
+            auto* into = (Receiving*)user;
+            size_t total = size * count;
+            if (into->data.size() + total > (1 << 20))
+                return 0;
+            into->data.insert(into->data.end(), (u8*)bytes, (u8*)bytes + total);
+            return total;
+        };
+        CURL* curl = curl_easy_init();
+        if (!curl)
+            throw ToolError("The network wouldn't start");
+        // Given up on when the app closes, rather than holding it open.
+        curl_xferinfo_callback onProgress = [](void* user, curl_off_t, curl_off_t, curl_off_t, curl_off_t) -> int { return (*((Receiving*)user)->keepGoing)() ? 0 : 1; };
+        curl_slist* headers = curl_slist_append(nullptr, "Content-Type: application/json");
+        curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
+        curl_easy_setopt(curl, CURLOPT_USERAGENT, "hacBrewPackLZ");
+        curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
+        curl_easy_setopt(curl, CURLOPT_POSTFIELDS, json.data());
+        curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, (long)json.size());
+        curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 15L);
+        curl_easy_setopt(curl, CURLOPT_TIMEOUT, 60L);
+        curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, onData);
+        curl_easy_setopt(curl, CURLOPT_WRITEDATA, &receiving);
+        curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+        curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, onProgress);
+        curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &receiving);
+        CURLcode result = curl_easy_perform(curl);
+        long code = 0;
+        curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &code);
+        curl_slist_free_all(headers);
+        curl_easy_cleanup(curl);
+        if (result != CURLE_OK)
+            throw ToolError(format("Couldn't reach the report service: %s", curl_easy_strerror(result)));
+        return {code, std::move(receiving.data)};
+    }
+
+    std::optional<std::string> typeText(const std::string& guide, size_t most) override {
+        SwkbdConfig keyboard;
+        if (R_FAILED(swkbdCreate(&keyboard, 0)))
+            return std::string();
+        swkbdConfigMakePresetDefault(&keyboard);
+        swkbdConfigSetGuideText(&keyboard, guide.c_str());
+        swkbdConfigSetStringLenMax(&keyboard, (u32)most);
+        std::vector<char> typed(most * 4 + 1, 0);
+        Result rc = swkbdShow(&keyboard, typed.data(), typed.size());
+        swkbdClose(&keyboard);
+        // That's what it says when it's been cancelled.
+        if (rc == MAKERESULT(Module_Libnx, LibnxError_LibAppletBadExit))
+            return std::nullopt;
+        return R_SUCCEEDED(rc) ? std::string(typed.data()) : std::string();
     }
 
     std::string programPath() override { return _program; }

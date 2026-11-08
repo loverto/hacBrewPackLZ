@@ -16,8 +16,12 @@ std::string codeOf(Result rc) { return format("%04u-%04u", 2000 + R_MODULE(rc), 
 
 /// Throws what went wrong, in words, with the system's code to go with it.
 void check(Result rc, const char* what) {
-    if (R_FAILED(rc))
-        throw ToolError(format("%s (%s)", what, codeOf(rc).c_str()));
+    if (!R_FAILED(rc))
+        return;
+    std::string message = format("%s (%s)", what, codeOf(rc).c_str());
+    if (isDamagedFileSystem(R_MODULE(rc), R_DESCRIPTION(rc)))
+        throw DamagedFileSystem(message);
+    throw ToolError(message);
 }
 
 NcmStorageId storageIdOf(Storage storage) {

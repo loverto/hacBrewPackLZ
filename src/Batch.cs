@@ -67,9 +67,27 @@ internal static class Batch
                 {
                     if (SavingRule.Applies(options) && Analyzer.Estimate(job, options) is var estimate && !SavingRule.WorthCompressing(estimate, options))
                     {
-                        leftOut++;
-                        Ui.Warn($"Left out: {SavingRule.Reason(estimate, options)}");
-                        continue;
+                        // A first look can say a game is worth it, but not that it isn't. One it can't vouch for is left out, as everywhere
+                        // else, unless --measure asks for it to be read in full first, writing nothing.
+                        if (SavingRule.NotSure(estimate, options) && !options.Measure)
+                        {
+                            leftOut++;
+                            Ui.Warn($"Left out: {SavingRule.NotSureNote(options)}");
+                            continue;
+                        }
+                        if (SavingRule.NotSure(estimate, options))
+                        {
+                            Ui.Info("A first look can't tell what this saves, so all of it is read first, writing nothing");
+                            estimate = Analyzer.Measure(job, options);
+                            Ui.Info(Analyzer.MeasuredLine(estimate));
+                            Ui.Detail($"Measured in bytes: {estimate.OutputBytes} +/- {estimate.MarginBytes}");
+                        }
+                        if (!SavingRule.WorthCompressing(estimate, options))
+                        {
+                            leftOut++;
+                            Ui.Warn($"Left out: {SavingRule.Reason(estimate, options)}");
+                            continue;
+                        }
                     }
                     converter.Run(job, set);
                 }
@@ -82,7 +100,10 @@ internal static class Batch
             {
                 // Whatever it was, it's this game that couldn't be done, and the rest still get their turn.
                 failures++;
-                Ui.Error($"FAILED: {Failures.Describe(e)}");
+                string message = Failures.Describe(e);
+                Ui.Error($"FAILED: {message}");
+                if (ProblemReports.AgreedOnCommandLine)
+                    ProblemReports.JobFailed(message, sendNow: false);
             }
         }
 
@@ -91,6 +112,10 @@ internal static class Batch
             Ui.Info("");
             Ui.Info(TitleJob.UpdatesWontWork);
         }
+
+        // What couldn't be done goes before this ends, as nothing of this is left running afterwards.
+        if (ProblemReports.AgreedOnCommandLine)
+            ProblemReports.SendWaiting(inBackground: false);
 
         Ui.Info("");
         string summary = Summary(clock.Elapsed, set.Jobs.Count, failures, leftOut);
@@ -162,6 +187,16 @@ internal sealed class TitleConverter
     private readonly RSA? _signer;
     private readonly byte[]? _modulus;
     private readonly Keyset _keyset;
+    /// <summary>What the game being made keeps of the original, written into its control data.</summary>
+    private UpdateMap? _map;
+    /// <summary>What the copy being made says about itself, written into its control data too.</summary>
+    private CopyMark? _mark;
+
+    /// <summary>
+    /// Game data found held again while compressing, rather than through an update, in everything this has made. No estimate knows of it,
+    /// so what's made can come to up to that much less than its estimate.
+    /// </summary>
+    public long FoundBytes { get; private set; }
 
     public TitleConverter(Options options, Keyset keyset)
     {
@@ -178,6 +213,10 @@ internal sealed class TitleConverter
         }
     }
 
+    /// <summary>Less game data than this isn't worth compressing: the tables saying where each piece went take more room than it could
+    /// save, as with a DLC that's only a few bytes, which came out at 48 KB.</summary>
+    private const long MinGameDataToCompress = 1 << 20;
+
     /// <summary>What happens to one section. The estimate follows this too, so it can't drift from the real thing.</summary>
     public static SectionPlan Plan(ContentPair content, SectionSource source, Options options)
     {
@@ -187,6 +226,10 @@ internal sealed class TitleConverter
 
         if (section.FsType == NcaFsSection.FsRomFs)
         {
+            // Too little to gain anything, it stays as it is, compressed by Nintendo or not, unless an update has to be made part of it.
+            long data = section.DataLevelSize;
+            if (holdsGameData && options.Compress && data > 0 && data < MinGameDataToCompress)
+                return isPatched ? SectionPlan.RebuildRomFs : SectionPlan.PassThrough;
             if (holdsGameData && options.Compress)
                 return SectionPlan.CompressRomFs;
             return isPatched || (holdsGameData && section.HasCompression) ? SectionPlan.RebuildRomFs : SectionPlan.PassThrough;
@@ -200,6 +243,9 @@ internal sealed class TitleConverter
     /// <returns>The finished file and its size.</returns>
     public (string path, long bytes) Run(TitleJob job, TitleSet set)
     {
+        // For the tests, a game that can't be done, with a name and an error code in what it says, as real ones have.
+        if (ProblemReports.TestProblem == "job")
+            throw new ToolException($"Couldn't write '{job.Main.Meta.TitleId:X16} in a folder of yours' (2002-0002), for the tests");
         uint version = _options.TitleVersion ?? job.Update?.Meta.Version ?? job.Main.Meta.Version;
         string path = OutputPath(job, set, version);
         string directory = Path.GetDirectoryName(Path.GetFullPath(path))!;
@@ -211,6 +257,8 @@ internal sealed class TitleConverter
 
         bool compressed = false;
         var records = new List<ContentRecord>();
+        _map = UpdateMap.For(job);
+        _mark = _options.Compress ? CopyMark.For(job, _options) : null;
         try
         {
             using var nsp = new NspWriter(path, job.Contents.Count);
@@ -299,6 +347,9 @@ internal sealed class TitleConverter
     {
         var (owner, section, original) = source;
         bool encrypted = !_options.Plaintext;
+        if ((_map is not null || _mark is not null) && content.Type == Cnmt.ContentTypeControl && section.FsType == NcaFsSection.FsRomFs
+            && ControlWithNotes(owner, section, original, encrypted) is { } control)
+            return control;
         switch (Plan(content, source, _options))
         {
             case SectionPlan.RebuildRomFs:
@@ -326,13 +377,39 @@ internal sealed class TitleConverter
         }
     }
 
+    /// <summary>The control data with what this tool keeps there added: the map of what's kept of the original, and what the copy says about itself.</summary>
+    private NcaSection? ControlWithNotes(NcaFile owner, NcaFsSection section, NcaFile? original, bool encrypted)
+    {
+        var image = owner.OpenRomFsImage(section, original);
+        var archive = RomFsArchive.Open(image, $"{owner.Name} section {section.Index}");
+        var files = ControlFiles(archive, image, _map, _mark);
+        return NcaSections.RomFs(RomFsBuilder.BuildFrom(files, archive.Directories), encrypted, null);
+    }
+
+    /// <summary>The control data's files as a copy has them: whatever it had of the map and the mark before goes, and this one's go in. The
+    /// estimate builds the same from placeholders, as only the sizes count there.</summary>
+    public static List<(string path, DataSource data)> ControlFiles(RomFsArchive archive, DataSource? image, UpdateMap? map, CopyMark? mark)
+    {
+        var files = archive.Files.Where(f => f.Path != UpdateMap.FileName && f.Path != CopyMark.FileName)
+            .Select(f => (f.Path, image is null ? (DataSource)new ZeroSource(f.Size) : new SubSource(image, f.Offset, f.Size))).ToList();
+        if (map is not null)
+            files.Add((UpdateMap.FileName, new BytesSource(map.ToBytes())));
+        if (mark is not null)
+            files.Add((CopyMark.FileName, new BytesSource(mark.ToBytes())));
+        return files;
+    }
+
     private void Compress(NcaBuilder builder, int index, SectionSource source)
     {
         var image = source.Owner.OpenRomFsImage(source.Section, source.Original);
+        var kept = SharedPieces.KeptBy(source.Owner, source.Section, source.Original);
         var progress = new ProgressReporter("Compressing RomFS", image.Length, showOutputSize: true);
-        var data = builder.AddCompressed(index, image, _options.BlockSize, _options.Level, _options.Threads, !_options.Plaintext, progress);
+        var data = builder.AddCompressed(index, image, _options.BlockSize, _options.Level, _options.Threads, !_options.Plaintext, progress, kept);
         progress.Done();
         Ui.Detail($"  RomFS {ProgressReporter.Format(data.VirtualSize)} stored as {ProgressReporter.Format(data.DataSize)} ({data.DataSize * 100.0 / data.VirtualSize:0.0}%)");
+        if (data.SharedBytes > 0)
+            Ui.Detail($"  {ProgressReporter.Format(data.SharedBytes)} of it is held more than once, stored once");
+        FoundBytes += data.FoundBytes;
     }
 
     /// <summary>The section's decrypted bytes are kept exactly as they are, so its hash tree stays valid.</summary>

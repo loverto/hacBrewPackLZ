@@ -127,6 +127,28 @@ def section_analyze():
         rc, out = run([TOOL, 'analyze', '-k', KEYS, update])
         report(f'{variant}: analyze refuses an update alone and says why', 'without its base game' in out)
 
+    # A game with copies of its own files, which the estimate sees from the file table, and files it mustn't take for copies. Without the
+    # copies it would come to over 7 MB more than it does, and with the language versions or the unrelated files taken for copies, megabytes
+    # less: each engine against what it makes itself.
+    d = fresh('analyze_copies')
+    rc, out = run([sys.executable, '-I', os.path.join(S, 'make_patch_test.py'), KEYS, TOOL, T1, d, 'copies'])
+    if rc != 0:
+        report('copies: test title generated', False, out[-300:])
+    else:
+        base, update = os.path.join(d, 'base.nsp'), os.path.join(d, 'update.nsp')
+        engine = os.environ.get('HBPTOOL')
+        for who, tool in [('this tool', TOOL)] + ([('the Switch engine', engine)] if engine and os.path.exists(engine) else []):
+            for name, inputs in (('the game alone', [base]), ('with its update', [base, update])):
+                rc, out = run([tool, 'analyze', '-k', KEYS, *inputs])
+                target = os.path.join(d, 'out_' + str(abs(hash((who, name)))))
+                shutil.rmtree(target, ignore_errors=True)
+                rc2, out2 = run([tool, 'convert', '-k', KEYS, *inputs, '--nspdir', target])
+                made = os.listdir(target) if rc2 == 0 else []
+                if rc != 0 or len(made) != 1:
+                    report(f'copies, {who}, {name}: analyze and convert', False, (out + out2)[-300:])
+                    continue
+                check_estimate(f'copies estimate, {who}: {name}', out, os.path.getsize(os.path.join(target, made[0])), False)
+
     d = fresh('analyze_nothing')
     before = set(os.listdir(d))
     rc, out = run([TOOL, 'analyze', '-k', KEYS] + dirs, cwd=d)
@@ -165,9 +187,15 @@ def section_selection():
     rc, out, made = outputs()
     report('with no minimum, everything is compressed', rc == 0 and len(made) == 3, str(made))
 
+    # What a first look can't vouch for is left out, saying --measure finds out, and with it, what's measured to save too little is left out
+    # saying what it saves.
     rc, out, made = outputs('--minsaving', '20')
-    report('a minimum leaves out what saves too little', rc == 0 and made == ['0100AAAA00000000'], f'{made} {out[-200:]}')
-    report('and says so, with the reason and a count', 'below the 20% minimum' in out and '2 left out as not worth it' in out and '1 of 1 succeeded' in out, out[-300:])
+    report('a minimum leaves out what saves too little or isn\'t sure to', rc == 0 and made == ['0100AAAA00000000'], f'{made} {out[-200:]}')
+    report('and says so, with what --measure does and a count', 'not sure yet, may save more: --measure reads it in full' in out and '2 left out as not worth it' in out
+           and '1 of 1 succeeded' in out, out[-300:])
+    rc, out, made = outputs('--minsaving', '20', '--measure')
+    report('with --measure, what\'s measured to save too little is left out too', rc == 0 and made == ['0100AAAA00000000'], f'{made} {out[-200:]}')
+    report('and says what it saves', 'below the 20% minimum' in out and 'Measured' in out and '2 left out as not worth it' in out, out[-300:])
 
     rc, out, made = outputs('--hidesmall')
     report('--hidesmall leaves out a game under 1 MB with nothing else to it', rc == 0 and made == ['0100AAAA00000000', '0100BBBB00000000'], f'{made} {out[-200:]}')
@@ -188,7 +216,13 @@ def section_selection():
     rc, out = run([TOOL, 'analyze', '-k', KEYS, *games, '--minsaving', '20'])
     ranking = out[out.find('Most worthwhile first'):]
     report('analyze ranks the titles, best first', rc == 0 and ranking.find('compressible [') < ranking.find('tiny [') and ranking.find('compressible [') > 0, ranking[:300])
-    report('and gives the command for only the ones worth it', 'convert --only 0100AAAA00000000' in out and ranking.count('left out') >= 2, ranking[-300:])
+    # What would grow a hair by a first look isn't left out on its say: --measure reads it in full.
+    hint = [line.strip() for line in out.splitlines() if 'convert --only' in line]
+    report('and gives the command for only the ones sure to be worth it', hint == ["To compress only what's sure to be worth it: convert --only 0100AAAA00000000"]
+           and 'incompressible [0100BBBB00000000], not sure yet' in ranking and 'add --measure' in out, ranking[-400:])
+    rc, out = run([TOOL, 'analyze', '-k', KEYS, *games, '--minsaving', '20', '--measure'])
+    ranking = out[out.find('Most worthwhile first'):]
+    report('analyze --measure reads what isn\'t sure in full and says what it saves', rc == 0 and 'Measured' in out and 'not sure yet' not in ranking, ranking[-400:])
 
     for wrong, why in ((['--minsaving', '150'], 'percent'), (['--minsaving', 'lots'], 'percent'), (['--alwaysupto', '1G'], 'Unknown option')):
         rc, out = run([TOOL, 'convert', '-k', KEYS, good, *wrong])
@@ -293,7 +327,8 @@ def section_engine():
         same = rc1 == 0 and rc2 == 0 and names[0] == names[1] and nsp_hashes(a) == nsp_hashes(b)
         report(f'{name}: the same bytes', same and len(names[0]) > 0, '' if same else f'{rc1} {rc2} {names} {out2[-300:]}')
 
-    for variant in ('plain', 'compressed_update', 'compressed_both'):
+    # The last is a game that holds some of its own data again, which both have to find the same way.
+    for variant in ('plain', 'compressed_update', 'compressed_both', 'repeats'):
         d = fresh('engine_' + variant)
         rc, out = run([sys.executable, '-I', os.path.join(S, 'make_patch_test.py'), KEYS, TOOL, T1, d, variant])
         if rc != 0:
@@ -302,6 +337,8 @@ def section_engine():
         base, update, dlc, romfs_new = [os.path.join(d, n) for n in ('base.nsp', 'update.nsp', 'dlc.nsp', 'romfs_new')]
 
         compare(d, f'{variant}, NSPs', [base, update, dlc])
+        if variant == 'repeats':
+            compare(d, f'{variant}, the base game alone', [base])
         compare(d, f'{variant}, NSPs, no compression', [base, update, dlc], '--nocompress')
         compare(d, f'{variant}, level 1, 4K blocks', [base, update, dlc], '--level', '1', '--blocksize', '4096')
         compare(d, f'{variant}, level 3, 16K blocks', [base, update, dlc], '--level', '3', '--blocksize', '16384')
@@ -738,7 +775,10 @@ def section_batch():
 
     rc, out = run([TOOL, base, update, '-k', KEYS, '--nspdir', os.path.join(d, 'drop')])
     made = os.listdir(os.path.join(d, 'drop')) if rc == 0 else []
-    report('files with no command convert when nobody can answer the prompt', rc == 0 and len(made) == 1 and 'repacked as one title' in out, out[-300:] if rc else '')
+    # These are the last variant's files, where the base is a compressed copy: known by what's in it, whatever its name, it's said to be
+    # made one title with its update rather than repacked as one.
+    report('files with no command convert when nobody can answer the prompt', rc == 0 and len(made) == 1 and ('repacked as one title' in out or 'made one title' in out),
+           out[-300:])
 
     # Slow settings, so the build is still running when it gets stopped.
     stopped = os.path.join(d, 'stopped')

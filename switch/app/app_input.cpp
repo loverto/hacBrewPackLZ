@@ -11,7 +11,16 @@ using namespace app;
 
 void App::update(const InputState& input, double dt) {
     _time += dt;
+    _aliveAt = sys::now();
     u32 pressed = input.held & ~_lastHeld;
+    if (pressed || input.touching)
+        _lastPressAt = _time;
+
+    // A compressed game that stopped with an error since last time is asked about once the installed games are known.
+    if (!_askedAboutGames && _scanned[TabInstalled] && _screen == Screen::Main && !_dialog && !_menu && _time >= _nextStoppedCheck) {
+        _nextStoppedCheck = _time + 1;
+        askAboutStoppedGames();
+    }
 
     if (_sayStoppedLooking.exchange(false))
         showToast("Stopped looking. Refresh the list in the + menu to look again");
@@ -42,6 +51,15 @@ void App::update(const InputState& input, double dt) {
         _dirty = true;
     }
     showWhatsWaiting();
+
+    // What analysis has found since puts the lists in their new order once nobody has pressed anything for a moment, so nothing moves under the
+    // pointer, which stays on the game it was on. Measuring every game takes hours, and the order would otherwise wait for all of it.
+    if (_resortWanted && _time - _lastPressAt >= 2 && !_dialog && !_menu) {
+        _resortWanted = false;
+        sys::Lock lock(_mutex);
+        sortRowsLocked();
+        _dirty = true;
+    }
 
     // Set from here, so that it all happens on one thread.
     JobKind kind = _jobKind;
@@ -148,6 +166,13 @@ void App::showWhatsWaiting() {
         return;
     }
 
+    // Asked once, when it first matters: whether to delete files kept once they're installed.
+    if (_screen == Screen::Results) {
+        offerToDeleteInstalled();
+        if (_dialog)
+            return;
+    }
+
     // Once each time it's opened as an applet, as that's what has it short of memory, and the way round it isn't anything anyone would guess.
     if (_memoryLimited && !_appletSaid && _screen == Screen::Main) {
         _appletSaid = true;
@@ -239,16 +264,23 @@ bool App::repeated(u32 held, u32 button, double dt) {
 }
 
 void App::updateMain(u32 pressed, const InputState& input, double dt) {
+    constexpr int Positions = TabCount + 1;
     if (pressed & ButtonL)
-        setTab((_tab + TabCount - 1) % TabCount);
+        goToPosition((position() + Positions - 1) % Positions);
     if (pressed & ButtonR)
-        setTab((_tab + 1) % TabCount);
+        goToPosition((position() + 1) % Positions);
     if (pressed & ButtonB) {
         // While this list is being looked through, B stops that rather than the app.
-        if (lookingThroughThisList())
+        if (!_overview && lookingThroughThisList())
             stopLooking();
         else
             pressQuit();
+    }
+    if (pressed & ButtonPlus)
+        openMenu();
+    if (_overview) {
+        updateOverview(pressed, input, dt);
+        return;
     }
 
     int count;
@@ -284,11 +316,48 @@ void App::updateMain(u32 pressed, const InputState& input, double dt) {
         cycleTicks();
     if (pressed & ButtonX)
         pressCompress();
-    if (pressed & ButtonPlus)
-        openMenu();
+    // Left and right go through the views. On the way to up or down, as a stick often is going down a long list, they don't.
+    if (!(input.held & (ButtonUp | ButtonDown))) {
+        if (pressed & ButtonLeft)
+            stepView(-1);
+        else if (pressed & ButtonRight)
+            stepView(1);
+    }
 }
 
-/// Left and right change a setting, and A changes it too, or does what it's for.
+void App::updateOverview(u32 pressed, const InputState& input, double dt) {
+    int move = (repeated(input.held, ButtonUp, dt) ? -1 : 0) + (repeated(input.held, ButtonDown, dt) ? 1 : 0);
+    // On the way up or down, as a stick often is, left and right do nothing, as on the lists.
+    int across = (input.held & (ButtonUp | ButtonDown)) ? 0 : (pressed & ButtonLeft) ? -1 : (pressed & ButtonRight) ? 1 : 0;
+    if (move == 0 && across == 0 && !(pressed & (ButtonA | ButtonX)))
+        return;
+    Overview overview;
+    {
+        sys::Lock lock(_mutex);
+        overview = overviewLocked();
+    }
+    OverviewLayout layout = overviewLayout(overview);
+    if (layout.stops.empty())
+        return;
+    int focus = nextOverviewStop(layout, overviewStopIndex(overview, layout), move, across);
+    const OverviewStop& stop = layout.stops[(size_t)focus];
+    const OverviewLine& line = overview.cards[stop.tab].lines[(size_t)stop.line];
+    if (stop.tab != _overviewAt.tab || stop.kind != _overviewAt.stop || line.kind != _overviewAt.kind || stop.key != _overviewAt.game) {
+        pointOverviewAt(stop, line);
+        _dirty = true;
+    }
+    if (pressed & ButtonA) {
+        pressOverviewStop(stop, line);
+    } else if (pressed & ButtonX) {
+        // X does the card's button, wherever on the card the pointer is, as the button shows.
+        const OverviewCard& card = overview.cards[stop.tab];
+        int primary = primaryLine(card);
+        if (primary >= 0)
+            actOnOverviewLine(card.lines[(size_t)primary]);
+    }
+}
+
+// Left and right change a setting, and A changes it too, or does what it's for.
 void App::updateOptionItem(OptionItem& item, u32 pressed, const InputState& input, double dt) {
     bool left = item.repeats ? repeated(input.held, ButtonLeft, dt) : (pressed & ButtonLeft) != 0;
     bool right = item.repeats ? repeated(input.held, ButtonRight, dt) : (pressed & ButtonRight) != 0;
@@ -392,7 +461,7 @@ void App::updateResults(u32 pressed, const InputState& input, double dt) {
         sys::Lock lock(_mutex);
         count = (int)_results.size();
     }
-    int most = std::max(count - VisibleRows, 0);
+    int most = std::max(count - _resultsShown, 0);
     if (repeated(input.held, ButtonUp, dt) && _resultTop > 0) {
         _resultTop--;
         _dirty = true;
@@ -480,7 +549,7 @@ void App::handleTouch(const InputState& input) {
         } else if (_touchDragged && _screen == Screen::Settings && !_dialog) {
             _optionScroll = std::max(0.0, _optionScroll - (input.touchY - _touchLastY));
             _dirty = true;
-        } else if (_touchDragged && _screen == Screen::Main && !_dialog && !_menu) {
+        } else if (_touchDragged && _screen == Screen::Main && !_overview && !_dialog && !_menu) {
             int count;
             {
                 sys::Lock lock(_mutex);
@@ -547,7 +616,7 @@ void App::animate(double dt) {
             value = target;
         _dirty = true;
     };
-    approach(_tabShown, _tab, 0.004);
+    approach(_tabShown, position(), 0.004);
     approach(_focusShown, _focus[_tab], 0.004);
     approach(_scrollShown, _scroll[_tab], 0.5);
 }
@@ -571,8 +640,10 @@ App::Snapshot App::snapshot() {
     static const char* const screens[] = {"Main", "Job", "Results", "NoKeys", "Browse", "Welcome", "Options"};
     Snapshot s;
     s.screen = screens[(int)_screen];
-    s.tab = _tab;
+    s.tab = _overview ? -1 : _tab;
     s.analyzing = _analystRunning;
+    s.measuring = _analystRunning && _analystMeasuring;
+    s.thorough = _settings.thorough && _settings.compress;
     s.scanning = _jobKind == JobKind::Scanning || _jobKind == JobKind::Starting;
     s.dialog = _dialog ? _dialog->title : "";
     if (_dialog) {
@@ -580,7 +651,7 @@ App::Snapshot App::snapshot() {
             s.dialogText += paragraph + "\n";
     }
     s.toast = _toast;
-    s.actionWord = verb();
+    s.actionWord = actionWord();
     if (_browser) {
         s.browsing = _browser->path;
         for (auto& entry : _browser->entries)
@@ -589,6 +660,9 @@ App::Snapshot App::snapshot() {
     for (auto& item : _welcome)
         s.welcome.push_back(item.label + ": " + item.value());
     s.welcomeFocus = _welcomeFocus;
+    // What was cut short on the last frame drawn, and games drawn with their letters though they have an icon.
+    s.cut = _cut;
+    s.lettersForIcons = _lettersForIcons;
     for (auto& item : _options)
         s.options.push_back(item.label + ": " + item.value());
     s.optionFocus = _optionFocus;
@@ -605,6 +679,7 @@ App::Snapshot App::snapshot() {
     s.overall = overallLocked(nullptr);
     s.resultsTitle = _resultsTitle;
     s.resultsDetail = _resultsDetail;
+    s.resultsAdvice = _resultsAdvice;
     for (auto& result : _results)
         s.results.push_back(result.name + ": " + result.outcome + (result.message.empty() ? "" : " (" + result.message + ")"));
     for (auto* row : visibleRowsLocked(_tab)) {
@@ -616,9 +691,88 @@ App::Snapshot App::snapshot() {
         view.note = !row->blocked.empty() ? row->blocked : !row->message.empty() ? row->message : row->belowMinimum;
         view.detail = row->detail;
         view.notes = (int)row->notes.size();
+        view.now = row->now;
+        view.after = row->hasEstimate ? row->estimate.outputBytes : 0;
         s.rows.push_back(view);
     }
+    static const char* const states[] = {"Ready", "Working", "Done", "Failed"};
+    for (int tab = 0; tab < TabCount; tab++) {
+        s.actionWords[tab] = actionWordOn(tab);
+        s.scanned[tab] = _scanned[tab];
+        for (auto& row : _rows) {
+            if (row.tab != tab)
+                continue;
+            FullRow full;
+            full.tab = tab;
+            full.key = row.key;
+            full.name = row.name;
+            full.visible = !leftOffListLocked(row);
+            full.inToDo = inViewLocked(row, View::ToDo);
+            full.inDone = inViewLocked(row, View::Done);
+            full.ticked = row.ticked;
+            full.byHand = row.byHand;
+            full.blocked = !row.blocked.empty();
+            full.state = states[(int)row.state];
+            ShownRow shown = shownLocked(row);
+            full.second = shown.second;
+            full.now = shown.now;
+            full.after = shown.after;
+            full.saved = shown.saved;
+            full.share = shown.share;
+            full.status = shown.status;
+            full.hasEstimate = row.hasEstimate;
+            full.alreadyCompressed = row.hasEstimate && row.estimate.alreadyCompressed;
+            full.nowBytes = row.now;
+            full.afterBytes = row.hasEstimate ? row.estimate.outputBytes : 0;
+            full.marginBytes = row.hasEstimate ? row.estimate.marginBytes : 0;
+            full.savedBytes = row.sureSaved();
+            full.notSure = row.notSure;
+            full.unmeasured = unmeasuredLocked(row);
+            full.measured = row.hasEstimate && row.estimate.measured;
+            full.olderCopy = row.hasEstimate && row.estimate.olderCopy;
+            full.freedBytes = row.hasEstimate ? row.estimate.freedBytes : 0;
+            full.mainFile = row.mainFile;
+            full.updateFile = row.updateFile;
+            full.extracted = row.extracted;
+            full.dlcFiles = row.dlcFiles;
+            full.overInstalled = row.overInstalled;
+            full.hasUpdate = row.hasUpdate;
+            s.all.push_back(full);
+        }
+    }
     s.compressedHidden = doneHiddenLocked(_tab < TabCount ? _tab : TabInstalled);
+    for (int tab = 0; tab < TabCount; tab++)
+        s.views[tab] = viewName(_view[tab]);
+    s.overview = _overview;
+    static const char* const kinds[] = {"Looking", "ToDo", "ToInstall", "Done", "Nothing", "NotSure"};
+    const Overview& overview = overviewLocked();
+    s.headline = overview.headline;
+    for (auto& card : overview.cards) {
+        for (auto& line : card.lines)
+            s.overviewLines.push_back({line.tab, kinds[(int)line.kind], line.text, line.sub, line.saved, line.kind == OverviewLine::ToDo ? (int)card.biggest.size() : 0,
+                                       line.count, line.notSure});
+    }
+    for (auto& meter : overview.meters)
+        s.meters.push_back({meter.label, meter.free, meter.frees});
+    OverviewLayout layout = overviewLayout(overview);
+    int firstLine[TabCount] = {0, (int)overview.cards[0].lines.size()};
+    for (auto& stop : layout.stops) {
+        Snapshot::Stop seen;
+        seen.tab = stop.tab;
+        seen.line = firstLine[stop.tab] + stop.line;
+        seen.game = stop.game >= 0 ? overview.cards[stop.tab].biggest[(size_t)stop.game].name : "";
+        seen.x = stop.rect.x;
+        seen.y = stop.rect.y;
+        seen.w = stop.rect.w;
+        seen.h = stop.rect.h;
+        static const char* const stopKinds[] = {"Line", "Game", "Act", "Choose", "Sources"};
+        seen.kind = stopKinds[(int)stop.kind];
+        const OverviewLine& line = overview.cards[stop.tab].lines[(size_t)stop.line];
+        seen.label = stop.kind == OverviewStop::Act ? actLabel(line) : stop.kind == OverviewStop::Choose ? "Choose games" : stop.kind == OverviewStop::Sources ? "Where to look" : "";
+        s.overviewStops.push_back(seen);
+    }
+    s.overviewFocus = layout.stops.empty() ? 0 : overviewStopIndex(overview, layout);
+    s.focus = _overview ? -1 : _focus[_tab];
     return s;
 }
 

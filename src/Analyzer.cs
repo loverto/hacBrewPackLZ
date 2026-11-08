@@ -8,9 +8,42 @@ internal sealed record SizeEstimate(long InputBytes, long OutputBytes, long Marg
     /// <summary>All its game data is already stored the way compressing would store it, so there's nothing to work out.</summary>
     public bool AlreadyCompressed { get; init; }
 
+    /// <summary>For a copy this tool made, what compressing it freed: what the game came to before, which the copy says, less what it is now.</summary>
+    public long FreedBytes { get; init; }
+
+    /// <summary>Its makers compressed it, rather than this tool.</summary>
+    public bool ByMakers { get; init; }
+
     public long SavedBytes => InputBytes - OutputBytes;
     public double SavedFraction => InputBytes > 0 ? (double)SavedBytes / InputBytes : 0;
     public double RomFsFraction => RomFsBytes > 0 ? (double)RomFsStoredBytes / RomFsBytes : 1;
+
+    /// <summary>
+    /// What it's sure to save: the estimate less its margin. What a sample can't see, such as data that level packs share, only ever makes
+    /// it save more, so this is what's shown, as "at least", and what the minimum saving goes by. One that would grow says by how much, as it is.
+    /// </summary>
+    public long SureSavedBytes => SavedBytes < 0 ? SavedBytes : Math.Max(0, SavedBytes - MarginBytes);
+    public double SureSavedFraction => InputBytes > 0 ? (double)SureSavedBytes / InputBytes : 0;
+    /// <summary>What it comes to after, to go with what it's sure to save, so the two always add up.</summary>
+    public long MostBytes => InputBytes - SureSavedBytes;
+    /// <summary>Whether what it saves is only known to be at least that, rather than worked out to the byte.</summary>
+    public bool AtLeast => MarginBytes > 0 && SavedBytes >= 0;
+
+    /// <summary>Worked out from reading all of the game, rather than from a sample of it, so everything stored once is in it.</summary>
+    public bool Measured { get; init; }
+
+    /// <summary>A game with its DLC comes to what they come to together. The margins are independent, so they add up as a sum of squares. DLC with
+    /// no game data to it says nothing either way, and nor does a part with nothing to gain, such as DLC with a few hundred bytes of it.</summary>
+    public static SizeEstimate Together(IReadOnlyList<SizeEstimate> each)
+    {
+        bool compressed = each.Any(e => e.AlreadyCompressed) && each.All(e => e.AlreadyCompressed || e.RomFsBytes == 0 || e.SavedFraction < SavingRule.NothingToGain);
+        return new SizeEstimate(each.Sum(e => e.InputBytes), each.Sum(e => e.OutputBytes), (long)Math.Sqrt(each.Sum(e => (double)e.MarginBytes * e.MarginBytes)),
+            each.Sum(e => e.RomFsBytes), each.Sum(e => e.RomFsStoredBytes))
+        {
+            AlreadyCompressed = compressed, Measured = each.Count > 0 && each.All(e => e.Measured), FreedBytes = each.Sum(e => e.FreedBytes),
+            ByMakers = each.Any(e => e.ByMakers) && each.All(e => e.ByMakers || e.RomFsBytes == 0),
+        };
+    }
 }
 
 /// <summary>Whether a title is worth the time it takes to compress, for people after the most space in the least time.</summary>
@@ -22,22 +55,52 @@ internal static class SavingRule
     /// <summary>Saving less than this is nothing, whatever the minimum.</summary>
     public const double NothingToGain = 0.005;
 
+    /// <summary>
+    /// What compressing can't shrink is stored as it is, so it never makes game data more than a fraction of a percent bigger. A game that
+    /// would grow by more than this is packed with something stronger already, such as an NSZ's Zstandard, and reading all of it wouldn't
+    /// change that: it's a fact about the file, not something a sample missed.
+    /// </summary>
+    public const double GrowsForSure = 0.01;
+
+    /// <summary>Whether it's left alone as already as small as it gets goes by the estimate itself; the minimum goes by what it's sure to save.</summary>
     public static bool WorthCompressing(SizeEstimate estimate, Options options)
     {
         if (options.Compress && (estimate.AlreadyCompressed || estimate.SavedFraction < NothingToGain))
             return false;
-        return !Applies(options) || estimate.SavedFraction * 100 >= options.MinSavingPercent;
+        return !Applies(options) || estimate.SureSavedFraction * 100 >= options.MinSavingPercent;
     }
+
+    /// <summary>
+    /// A first look can say a game is worth compressing, but not that it isn't: what a sample can't see, such as data that level packs share,
+    /// only makes a game save more. So one it can't vouch for isn't left out on its say. It's measured first, by reading all of it and writing
+    /// nothing, and compressed only if what's measured is worth it. Only what's known about the file itself, that it's already compressed,
+    /// leaves a game out without that, and that it would grow by more than compressing ever makes anything grow.
+    /// </summary>
+    public static bool NotSure(SizeEstimate estimate, Options options) =>
+        options.Compress && !estimate.Measured && !estimate.AlreadyCompressed && !WorthCompressing(estimate, options) && estimate.SavedFraction >= -GrowsForSure;
+
+    /// <summary>What the command line says about a game a first look can't vouch for, as a reason a sentence can go on with.</summary>
+    public static string NotSureNote(Options options) => Applies(options)
+        ? $"not sure yet, may save more: --measure reads it in full, writing nothing, to see if it saves at least {options.MinSavingPercent}%"
+        : "not sure yet, may save more: --measure reads it in full, writing nothing, to see if it saves anything";
 
     public static string Reason(SizeEstimate estimate, Options options)
     {
+        // A copy this tool made says how much smaller it is than the game was. One that says neither that nor that its makers compressed
+        // it had nothing compressed: it's as small as it gets, as a game with all its data in its program is.
         if (estimate.AlreadyCompressed)
-            return "already compressed";
+            return estimate.ByMakers ? "compressed by its developer"
+                : estimate.FreedBytes > 0 ? $"already compressed, {ProgressReporter.Format(estimate.FreedBytes)} smaller than it was" : "nothing to gain: it's already as small as it gets";
         if (estimate.SavedFraction < NothingToGain && estimate.SavedBytes >= 0)
             return "nothing to gain: it's already as small as it gets";
-        return estimate.SavedBytes >= 0
-            ? $"saves only {estimate.SavedFraction * 100:0}%, below the {options.MinSavingPercent}% minimum"
-            : $"would grow by {-estimate.SavedFraction * 100:0}%, below the {options.MinSavingPercent}% minimum";
+        if (estimate.SavedBytes < 0)
+            return Applies(options) ? $"would grow by {-estimate.SavedFraction * 100:0}%, below the {options.MinSavingPercent}% minimum" : $"would grow by {-estimate.SavedFraction * 100:0}%";
+        // Rounded, just under the minimum would read as the minimum itself, so close to it, it says to a tenth.
+        double percent = estimate.SureSavedFraction * 100;
+        string figure = percent >= options.MinSavingPercent - 0.5 ? $"{Math.Floor(percent * 10) / 10:0.0}%" : $"{percent:0}%";
+        return estimate.AtLeast && !estimate.Measured
+            ? $"only sure to save {figure}, below the {options.MinSavingPercent}% minimum"
+            : $"saves only {figure}, below the {options.MinSavingPercent}% minimum";
     }
 }
 
@@ -145,19 +208,43 @@ internal static class Analyzer
             new(input, output, (long)Math.Ceiling(Math.Sqrt(Variance)), RomFs, Stored);
     }
 
-    public static SizeEstimate Estimate(TitleJob job, Options options)
+    public static SizeEstimate Estimate(TitleJob job, Options options) => Work(job, options, measure: false);
+
+    /// <summary>
+    /// What compressing comes to, from reading all of the game once and writing nothing, with its hashes checked as it's read, so a damaged
+    /// game fails here rather than part way through being written. Everything compressing stores once is in it, and how well the rest
+    /// compresses is measured on a fixed share of it, the same every time. It's for a game a first look can't vouch for.
+    /// </summary>
+    public static SizeEstimate Measure(TitleJob job, Options options) => Work(job, options, measure: true);
+
+    private static SizeEstimate Work(TitleJob job, Options options, bool measure)
     {
         if (IsAlreadyCompressed(job, options))
-            return new SizeEstimate(job.InputBytes, job.InputBytes, 0, 0, 0) { AlreadyCompressed = true };
+        {
+            // A copy this tool made says what the game came to before, which is what compressing it freed. One from before that's worked
+            // out as it unpacks.
+            bool ours = IsMadeByThisTool(job);
+            long freed = ours ? Math.Max(0, (CopyMark.In(job)?.OriginalBytes ?? UnpackedBytes(job, options)) - job.InputBytes) : 0;
+            return new SizeEstimate(job.InputBytes, job.InputBytes, 0, 0, 0)
+                { AlreadyCompressed = true, Measured = measure, FreedBytes = freed, ByMakers = !ours && HasCompressedGameData(job) };
+        }
         var tally = new Tally();
         long output = NspWriter.HeaderSize(job.Contents.Count);
         try
         {
+            // A compressed copy has a mark in its control data, and one with an update made part of it the map of what it kept, which the
+            // control data is made again with.
+            var map = options.Compress ? UpdateMap.For(job) : null;
+            var mark = options.Compress ? CopyMark.For(job, options) : null;
             foreach (var content in job.Contents)
             {
                 long nca = NcaWriter.HeaderRegionSize;
                 foreach (int i in content.SectionsInFileOrder())
-                    nca += NcaWriter.AlignToSector(SectionSize(content, content.SectionAt(i)!.Value, options, tally));
+                {
+                    var source = content.SectionAt(i)!.Value;
+                    nca += NcaWriter.AlignToSector(content.Type == Cnmt.ContentTypeControl && source.Section.FsType == NcaFsSection.FsRomFs && (map is not null || mark is not null)
+                        ? ControlSize(source, map, mark) : SectionSize(content, source, options, tally, measure));
+                }
                 output += nca;
             }
         }
@@ -168,7 +255,29 @@ internal static class Analyzer
 
         var meta = job.Main.Meta;
         output += MetaNcaSize(Cnmt.FileName(meta.TitleId, meta.Type), meta.RebuiltSize(job.Contents.Count));
-        return tally.ToEstimate(job.InputBytes, output);
+        return tally.ToEstimate(job.InputBytes, output) with { Measured = measure };
+    }
+
+    /// <summary>Whether this tool compressed its game data, rather than its makers: this tool lays a compressed section out its own way.</summary>
+    public static bool IsMadeByThisTool(TitleJob job) => job.Contents.Any(c =>
+        c.Primary.Sections.Any(section => section is { HasCompression: true } && c.Primary.IsRebuiltCompressed(section)));
+
+    private static bool HasCompressedGameData(TitleJob job) => job.Contents.Any(c => c.Primary.Sections.Any(section => section is { HasCompression: true }));
+
+    /// <summary>What a game's contents come to unpacked, worked out from what they say, without the content meta, as a content meta counts them.</summary>
+    public static long UnpackedBytes(TitleJob job, Options options)
+    {
+        var plain = options.Clone();
+        plain.Compress = false;
+        long total = 0;
+        foreach (var content in job.Contents)
+        {
+            long nca = NcaWriter.HeaderRegionSize;
+            foreach (int i in content.SectionsInFileOrder())
+                nca += NcaWriter.AlignToSector(SectionSize(content, content.SectionAt(i)!.Value, plain, new Tally(), measure: false));
+            total += nca;
+        }
+        return total;
     }
 
     /// <summary>Whether every part of it compressing would compress is compressed already. An update always makes something new. A game
@@ -192,8 +301,9 @@ internal static class Analyzer
         return job.Contents.Count > 0;
     }
 
-    /// <summary>The same for building from folders. Nothing here depends on the keys.</summary>
-    public static SizeEstimate EstimateBuild(Options options)
+    /// <summary>The same for building from folders. Nothing here depends on the keys. Measured, the game data is read in full, as
+    /// <see cref="Measure"/> does.</summary>
+    public static SizeEstimate EstimateBuild(Options options, bool measure = false)
     {
         var npdm = Npdm.Load(Path.Combine(options.ExefsDir, "main.npdm"), options.TitleId, null, out ulong titleId);
         var nacp = Nacp.Load(Path.Combine(options.ControlDir, "control.nacp"), options.TitleId, options.TitleName,
@@ -209,7 +319,9 @@ internal static class Analyzer
         if (!options.NoRomfs)
         {
             var image = RomFsBuilder.Build(options.RomfsDir);
-            program += NcaWriter.AlignToSector(options.Compress ? CompressedRomFsSize(image, options, tally) : PlainRomFsSize(image.Length, tally));
+            program += NcaWriter.AlignToSector(!options.Compress ? PlainRomFsSize(image.Length, tally)
+                : measure ? MeasuredRomFsSize(image, options, tally, null)
+                : CompressedRomFsSize(image, options, tally));
         }
 
         var folders = new List<string>();
@@ -233,7 +345,7 @@ internal static class Analyzer
 
         output += NspWriter.HeaderSize(contents) + MetaNcaSize(Cnmt.FileName(titleId), Cnmt.BuiltSize(contents));
         long input = folders.Sum(f => new DirectoryInfo(f).EnumerateFiles("*", SearchOption.AllDirectories).Sum(file => file.Length));
-        return tally.ToEstimate(input, output);
+        return tally.ToEstimate(input, output) with { Measured = measure };
     }
 
     /// <summary>Prints an estimate of every title and returns the exit code.</summary>
@@ -250,8 +362,17 @@ internal static class Analyzer
             try
             {
                 var estimate = Estimate(job, options);
+                // Asked to, what a first look can't vouch for is read in full, writing nothing.
+                if (options.Measure && SavingRule.NotSure(estimate, options))
+                {
+                    Ui.Info("  A first look can't tell what this saves, so all of it is read, writing nothing");
+                    estimate = Measure(job, options);
+                    Ui.Info($"  {MeasuredLine(estimate)}");
+                }
                 Print(estimate, options);
-                if (!SavingRule.WorthCompressing(estimate, options))
+                if (SavingRule.NotSure(estimate, options))
+                    Ui.Info($"  Not sure:   {SavingRule.NotSureNote(options)["not sure yet, ".Length..]}");
+                else if (!SavingRule.WorthCompressing(estimate, options))
                     Ui.Warn($"  Left out:   {SavingRule.Reason(estimate, options)}");
                 ranking.Add((job, estimate));
                 input += estimate.InputBytes;
@@ -291,30 +412,40 @@ internal static class Analyzer
     {
         Ui.Info("");
         Ui.Heading("Most worthwhile first");
-        foreach (var (job, estimate) in ranking.OrderByDescending(r => r.estimate.SavedFraction).ThenByDescending(r => r.estimate.SavedBytes))
+        foreach (var (job, estimate) in ranking.OrderByDescending(r => r.estimate.SureSavedFraction).ThenByDescending(r => r.estimate.SureSavedBytes))
         {
-            string saved = estimate.SavedBytes >= 0 ? ProgressReporter.Format(estimate.SavedBytes) : "-" + ProgressReporter.Format(-estimate.SavedBytes);
-            string percent = estimate.SavedBytes >= 0 ? $"{estimate.SavedFraction * 100:0}%" : $"+{-estimate.SavedFraction * 100:0}%";
+            string saved = estimate.SavedBytes >= 0 ? ProgressReporter.Format(estimate.SureSavedBytes) : "-" + ProgressReporter.Format(-estimate.SavedBytes);
+            string percent = estimate.SavedBytes >= 0 ? $"{estimate.SureSavedFraction * 100:0}%" : $"+{-estimate.SavedFraction * 100:0}%";
             string line = $"  {percent,5}  {saved,10}  {job.DisplayName} [{job.Main.Meta.TitleId:X16}]";
             if (SavingRule.WorthCompressing(estimate, options))
                 Ui.Info(line);
+            else if (SavingRule.NotSure(estimate, options))
+                Ui.Info(line + ", not sure yet");
             else
                 Ui.Detail(line + ", left out");
         }
 
-        var worth = ranking.Where(r => SavingRule.WorthCompressing(r.estimate, options) && r.estimate.SavedBytes > 0).OrderByDescending(r => r.estimate.SavedFraction).ToList();
+        var worth = ranking.Where(r => SavingRule.WorthCompressing(r.estimate, options) && r.estimate.SureSavedBytes > 0).OrderByDescending(r => r.estimate.SureSavedFraction).ToList();
         if (worth.Count > 0 && worth.Count < ranking.Count)
         {
             Ui.Info("");
-            Ui.Info($"To compress only what's worth it: convert --only {string.Join(',', worth.Select(r => $"{r.job.Main.Meta.TitleId:X16}"))}");
+            Ui.Info($"To compress only what's sure to be worth it: convert --only {string.Join(',', worth.Select(r => $"{r.job.Main.Meta.TitleId:X16}"))}");
         }
+        // What isn't sure yet is only known by reading all of it, which takes a while, so it's asked for.
+        if (ranking.Any(r => SavingRule.NotSure(r.estimate, options)))
+            Ui.Info("The ones not sure yet may save more. To know, add --measure: it reads them in full, writing nothing. convert --measure compresses those worth it.");
     }
 
     private static void PrintClosingNote()
     {
         Ui.Info("");
-        Ui.Detail("This is an estimate from a sample of the game data. Nothing was written.");
+        Ui.Detail("This is an estimate from a sample of the game data, and a game can save more than it says. Nothing was written.");
     }
+
+    /// <summary>What reading all of a game came to, as a line of its own.</summary>
+    public static string MeasuredLine(SizeEstimate e) => e.SavedBytes >= 0
+        ? $"Measured: it saves {(e.AtLeast ? "at least " : "")}{ProgressReporter.Format(e.SureSavedBytes)} ({e.SureSavedFraction * 100:0}%), {ProgressReporter.Format(e.InputBytes)} to {ProgressReporter.Format(e.MostBytes)}"
+        : $"Measured: it would grow by {ProgressReporter.Format(-e.SavedBytes)} ({-e.SavedFraction * 100:0}%)";
 
     private static void Print(SizeEstimate e, Options options)
     {
@@ -324,20 +455,24 @@ internal static class Analyzer
         Ui.Info($"  After:      {prefix}{ProgressReporter.Format(e.OutputBytes)}{margin}");
         Ui.Detail($"  In bytes:   {e.OutputBytes} +/- {e.MarginBytes}");
         Ui.Info(e.SavedBytes >= 0
-            ? $"  Saved:      {ProgressReporter.Format(e.SavedBytes)} ({e.SavedFraction * 100:0}%)"
+            ? $"  Saves:      {(e.AtLeast ? "at least " : "")}{ProgressReporter.Format(e.SureSavedBytes)} ({e.SureSavedFraction * 100:0}%)"
             : $"  Larger by:  {ProgressReporter.Format(-e.SavedBytes)} ({-e.SavedFraction * 100:0}%)");
         if (e.RomFsBytes > 0 && options.Compress)
             Ui.Info($"  Game data:  {ProgressReporter.Format(e.RomFsBytes)} compresses to {ProgressReporter.Format(e.RomFsStoredBytes)} ({e.RomFsFraction * 100:0}%)");
     }
 
-    private static long SectionSize(ContentPair content, SectionSource source, Options options, Tally tally)
+    private static long SectionSize(ContentPair content, SectionSource source, Options options, Tally tally, bool measure)
     {
         var (owner, section, original) = source;
         switch (TitleConverter.Plan(content, source, options))
         {
+            case SectionPlan.CompressRomFs when measure:
+                return MeasuredRomFsSize(owner.OpenRomFsImage(section, original), options, tally, SharedPieces.KeptBy(owner, section, original));
             case SectionPlan.CompressRomFs:
                 bool inOrder = owner.ReadsInOrder || original?.ReadsInOrder == true;
-                return CompressedRomFsSize(owner.OpenRomFsImage(section, original, verify: false), options, tally, inOrder);
+                var image = owner.OpenRomFsImage(section, original, verify: false);
+                var shared = SharedPieces.Make(image.Length, options.BlockSize, SharedPieces.KeptBy(owner, section, original));
+                return CompressedRomFsSize(image, options, tally, inOrder, shared);
             case SectionPlan.RebuildRomFs:
                 return PlainRomFsSize(owner.OpenRomFsImage(section, original, verify: false).Length, tally);
             case SectionPlan.RebuildPfs0:
@@ -347,6 +482,15 @@ internal static class Analyzer
             default:
                 return section.Size;
         }
+    }
+
+    /// <summary>The control data made again with the map and the mark, as the copy has it.</summary>
+    private static long ControlSize(SectionSource source, UpdateMap? map, CopyMark? mark)
+    {
+        var (owner, section, original) = source;
+        var image = owner.OpenRomFsImage(section, original, verify: false);
+        var archive = RomFsArchive.Open(image, $"{owner.Name} section {section.Index}");
+        return NcaSections.RomFsSectionSize(RomFsBuilder.BuildFrom(TitleConverter.ControlFiles(archive, null, map, mark), archive.Directories).Length);
     }
 
     private static long MetaNcaSize(string cnmtName, long cnmtSize)
@@ -365,21 +509,72 @@ internal static class Analyzer
         return NcaSections.RomFsSectionSize(image);
     }
 
-    private static long CompressedRomFsSize(DataSource image, Options options, Tally tally, bool inOrder = false)
+    private static long CompressedRomFsSize(DataSource image, Options options, Tally tally, bool inOrder = false, SharedPieces.Plan? shared = null)
     {
-        var sample = Sample(image, options, inOrder);
+        // What's held again is stored where it's held first, so the sample leaves it out wherever it's held again, and how well the rest
+        // compresses goes for all of the rest alone, as what's held again can compress better or worse. Each place it's held again takes a
+        // table entry of its own. That's what the update's map has held again, and the copies of files the file table shows: of those, only
+        // what isn't held before is stored, and how well it compresses goes by the rest. A solid NCZ can only be read in order, so it has no
+        // look for copies.
+        var clock = Stopwatch.StartNew();
+        long[] repeats = shared?.Blocks.Where(b => b.Piece >= 0 && !b.First).Select(b => b.Offset).ToArray() ?? [];
+        double seconds = FileCopies.TimeShare * TimeBudgetSeconds * Math.Min(1.0, image.Length / (double)(1L << 30));
+        List<FileCopies.Copy> copies = inOrder ? [] : FileCopies.Find(image, repeats, options.BlockSize, seconds);
+        long held = copies.Sum(c => c.Held);
+        long counted = Math.Max(0, image.Length - (long)repeats.Length * options.BlockSize - held);
+        var sample = Sample(image, options, inOrder, LeftOut(repeats, options.BlockSize, copies), counted, clock.Elapsed.TotalSeconds);
         tally.RomFs += image.Length;
         tally.Stored += sample.Stored;
-        tally.Variance += sample.Margin * sample.Margin;
+        // How much of a near copy is held before is taken from what others came to, so it's give or take a little of it.
+        double nearMargin = 0.05 * copies.Where(c => c.Near).Sum(c => c.Held) * (counted > 0 ? (double)sample.Stored / counted : 1);
+        tally.Variance += sample.Margin * sample.Margin + nearMargin * nearMargin;
 
         // Raw blocks in a row share one table entry, so there can't be more raw entries than gaps between compressed blocks.
-        int entries = (int)Math.Min(sample.Lz4Blocks + Math.Min(sample.RawBlocks, sample.Lz4Blocks + 1), int.MaxValue);
-        return NcaSections.CompressedRomFsSectionSize(sample.Stored, Math.Max(entries, 1));
+        long entries = Math.Min(sample.Lz4Blocks + Math.Min(sample.RawBlocks, sample.Lz4Blocks + 1) + repeats.Length + held / options.BlockSize, int.MaxValue);
+        return NcaSections.CompressedRomFsSectionSize(sample.Stored, (int)Math.Max(entries, 1));
+    }
+
+    /// <summary>All of the image read once, as compressing reads it, and what it comes to counted rather than written.</summary>
+    private static long MeasuredRomFsSize(DataSource image, Options options, Tally tally, IReadOnlyList<UpdateMap.Range>? kept)
+    {
+        var clock = Stopwatch.StartNew();
+        var progress = new ProgressReporter("Measuring the game data", image.Length);
+        var measured = RomFsCompressor.Measure(image, options.BlockSize, options.Level, options.Threads, progress, kept);
+        progress.Done();
+        tally.RomFs += image.Length;
+        tally.Stored += measured.Stored;
+        tally.Variance += measured.Margin * measured.Margin;
+        Ui.Detail($"Measured {ProgressReporter.Format(image.Length)} of game data in {clock.Elapsed.TotalSeconds:0.0} s: {ProgressReporter.Format(measured.HeldBytes)} of it held again, "
+            + $"the rest comes to {ProgressReporter.Format(measured.Stored)}, give or take {ProgressReporter.Format((long)Math.Ceiling(measured.Margin))}");
+
+        // Raw blocks in a row share one table entry, so there can't be more raw entries than gaps between compressed blocks.
+        long entries = Math.Min(measured.Lz4Blocks + Math.Min(measured.RawBlocks, measured.Lz4Blocks + 1) + measured.Held, int.MaxValue);
+        return NcaSections.CompressedRomFsSectionSize(measured.Stored, (int)Math.Max(entries, 1));
+    }
+
+    /// <summary>A stretch of the image the sample leaves out, as it's stored somewhere else.</summary>
+    private readonly record struct Skip(long Start, long End);
+
+    /// <summary>The blocks the update's map has held again and the later copies of files, in order, any that touch made one.</summary>
+    private static Skip[] LeftOut(long[] repeats, int blockSize, List<FileCopies.Copy> copies)
+    {
+        var all = repeats.Select(r => new Skip(r, r + blockSize)).Concat(copies.Select(c => new Skip(c.Offset, c.Offset + c.Length)))
+            .OrderBy(s => s.Start).ToList();
+        var merged = new List<Skip>(all.Count);
+        foreach (var skip in all)
+        {
+            if (merged.Count > 0 && skip.Start <= merged[^1].End)
+                merged[^1] = merged[^1] with { End = Math.Max(merged[^1].End, skip.End) };
+            else
+                merged.Add(skip);
+        }
+        return merged.ToArray();
     }
 
     private readonly record struct SampleResult(long Stored, double Margin, long Lz4Blocks, long RawBlocks);
 
-    private readonly record struct RegionResult(long Region, int Length, int Stored, int Lz4Blocks, int RawBlocks);
+    /// <summary>Counted is what of the region was compressed, which is all of it but any piece that's held again.</summary>
+    private readonly record struct RegionResult(long Region, int Length, int Stored, int Lz4Blocks, int RawBlocks, int Counted);
 
     private enum ReadingTrial
     {
@@ -404,8 +599,12 @@ internal static class Analyzer
     /// What's kept to the minimum on a slow disk is how many times it has to go looking. Reading more at each place doesn't
     /// make up for that, as regions next to each other say much the same: on a hard drive, four in a row each time took as
     /// long as one, and narrowed the margin not at all.
+    ///
+    /// <paramref name="skips"/> are what's stored somewhere else, in order: where a piece of the original game is held again, and later
+    /// copies of files. A region counts nothing for what it has of one, however that would compress. <paramref name="counted"/> is how
+    /// much of the image is stored where it is, and <paramref name="spent"/> the time already taken looking for copies, out of the time allowed.
     /// </summary>
-    private static SampleResult Sample(DataSource image, Options options, bool inOrder)
+    private static SampleResult Sample(DataSource image, Options options, bool inOrder, Skip[] skips, long counted, double spent)
     {
         long regions = (image.Length + RegionSize - 1) / RegionSize;
         if (regions == 0)
@@ -417,7 +616,7 @@ internal static class Analyzer
 
         // A small image takes up less of the answer, and doesn't need as close a look.
         int minimum = (int)Math.Min(MinRegions, Math.Max(regions / 16, SmallestSample));
-        double budget = TimeBudgetSeconds * Math.Min(1.0, image.Length / (double)(1L << 30));
+        double budget = Math.Max(0, TimeBudgetSeconds * Math.Min(1.0, image.Length / (double)(1L << 30)) - spent);
 
         long reportedTotal = minimum * (long)RegionSize;
         var progress = new ProgressReporter("Sampling RomFS", reportedTotal, showSizes: false);
@@ -460,11 +659,11 @@ internal static class Analyzer
 
                 if (inOrder)
                 {
-                    ReadThenCompress(image, options, chosen, samples, Report);
+                    ReadThenCompress(image, options, chosen, skips, samples, Report);
                 }
                 else
                 {
-                    double perRegion = ReadWhileCompressing(image, options, chosen, together || trial == ReadingTrial.Together, samples, Report);
+                    double perRegion = ReadWhileCompressing(image, options, chosen, skips, together || trial == ReadingTrial.Together, samples, Report);
                     if (trial == ReadingTrial.OneAtATime)
                     {
                         oneAtATime = perRegion;
@@ -476,7 +675,7 @@ internal static class Analyzer
                         trial = ReadingTrial.Decided;
                     }
                 }
-                result = Summarize(samples, image.Length, regions);
+                result = Summarize(samples, counted);
             }
             while (!inOrder && samples.Count < Math.Min(regions, MaxRegions)
                 && (samples.Count < minimum || (clock.Elapsed.TotalSeconds < budget && result.Margin > result.Stored * GoodEnoughMargin)));
@@ -491,7 +690,7 @@ internal static class Analyzer
     }
 
     /// <summary>Every thread takes the next region, reads it and compresses it. Returns the time a read took on average.</summary>
-    private static double ReadWhileCompressing(DataSource image, Options options, long[] chosen, bool together, List<RegionResult> samples, Action<int> report)
+    private static double ReadWhileCompressing(DataSource image, Options options, long[] chosen, Skip[] skips, bool together, List<RegionResult> samples, Action<int> report)
     {
         int count = chosen.Length;
         var results = new RegionResult[count];
@@ -527,7 +726,7 @@ internal static class Analyzer
                     lock (gate)
                         i = ReadNext(buffer, out length);
                 }
-                results[i] = CompressRegion(buffer, 0, length, chosen[i], options);
+                results[i] = CompressRegion(buffer, 0, length, chosen[i], options, skips);
                 report(Interlocked.Increment(ref finished));
             });
         }
@@ -545,7 +744,7 @@ internal static class Analyzer
     }
 
     /// <summary>A solid NCZ keeps track of how far it has got for the thread that's reading it, so all of it is read here first.</summary>
-    private static void ReadThenCompress(DataSource image, Options options, long[] chosen, List<RegionResult> samples, Action<int> report)
+    private static void ReadThenCompress(DataSource image, Options options, long[] chosen, Skip[] skips, List<RegionResult> samples, Action<int> report)
     {
         int count = chosen.Length;
         var input = new byte[count * RegionSize];
@@ -569,50 +768,84 @@ internal static class Analyzer
 
         var results = new RegionResult[count];
         var parallel = new ParallelOptions { MaxDegreeOfParallelism = options.Threads, CancellationToken = Ui.Token };
-        Parallel.For(0, count, parallel, i => results[i] = CompressRegion(input, i * RegionSize, lengths[i], chosen[i], options));
+        Parallel.For(0, count, parallel, i => results[i] = CompressRegion(input, i * RegionSize, lengths[i], chosen[i], options, skips));
         samples.AddRange(results.Where(r => r.Length > 0));
     }
 
-    private static RegionResult CompressRegion(byte[] input, int start, int regionLength, long region, Options options)
+    /// <summary>What's around a piece held again is compressed in blocks from where it starts, as the compressor cuts them.</summary>
+    private static RegionResult CompressRegion(byte[] input, int start, int regionLength, long region, Options options, Skip[] skips)
     {
-        int stored = 0, lz4 = 0, raw = 0;
-        for (int done = 0; done < regionLength; done += options.BlockSize)
+        int stored = 0, lz4 = 0, raw = 0, counted = 0;
+        long offset = region * RegionSize;
+        int skip = FirstEndingAfter(skips, offset);
+        for (int done = 0; done < regionLength;)
         {
-            int length = Math.Min(options.BlockSize, regionLength - done);
+            if (skip < skips.Length && skips[skip].Start <= offset + done)
+            {
+                done = (int)Math.Min(regionLength, skips[skip].End - offset);
+                skip++;
+                continue;
+            }
+            int until = skip < skips.Length ? (int)Math.Min(regionLength, skips[skip].Start - offset) : regionLength;
+            int length = Math.Min(options.BlockSize, until - done);
             int size = RomFsCompressor.CompressedBlockSize(input, start + done, length, options.Level);
             stored += size > 0 ? size : length;
             if (size > 0)
                 lz4++;
             else
                 raw++;
+            counted += length;
+            done += length;
         }
-        return new RegionResult(region, regionLength, stored, lz4, raw);
+        return new RegionResult(region, regionLength, stored, lz4, raw, counted);
     }
 
-    private static SampleResult Summarize(List<RegionResult> samples, long imageSize, long regions)
+    /// <summary>The first of the stretches left out that ends after the offset.</summary>
+    private static int FirstEndingAfter(Skip[] skips, long offset)
     {
-        double sampled = samples.Sum(s => (double)s.Length);
-        if (sampled == 0)
+        int low = 0, high = skips.Length;
+        while (low < high)
+        {
+            int middle = (low + high) / 2;
+            if (skips[middle].End <= offset)
+                low = middle + 1;
+            else
+                high = middle;
+        }
+        return low;
+    }
+
+    /// <summary>
+    /// <paramref name="counted"/> is how much of the image is stored where it is: all of it but what's held again. How well that compresses
+    /// comes only from what of it the sample has, as what's held again can compress better or worse than the rest.
+    /// </summary>
+    private static SampleResult Summarize(List<RegionResult> samples, long counted)
+    {
+        if (samples.Sum(s => (double)s.Length) == 0)
             throw new ToolException("Couldn't read any of the game data to take a sample of it");
+        double sampled = samples.Sum(s => (double)s.Counted);
+        // All it came to was pieces held again: what's left is taken as not compressing at all, give or take all of it.
+        if (sampled == 0)
+            return new SampleResult(counted, counted, 0, 0);
         double ratio = samples.Sum(s => (double)s.Stored) / sampled;
-        double scale = imageSize / sampled;
+        double scale = counted / sampled;
 
         // Neighbouring regions tend to hold similar data, so differences between neighbours give the honest spread for
         // an evenly spread sample. An image small enough to read completely has none.
-        var ordered = samples.OrderBy(s => s.Region).ToList();
+        var ordered = samples.Where(s => s.Counted > 0).OrderBy(s => s.Region).ToList();
         double squares = 0;
         for (int i = 1; i < ordered.Count; i++)
         {
-            double difference = ordered[i].Stored / (double)ordered[i].Length - ordered[i - 1].Stored / (double)ordered[i - 1].Length;
+            double difference = ordered[i].Stored / (double)ordered[i].Counted - ordered[i - 1].Stored / (double)ordered[i - 1].Counted;
             squares += difference * difference;
         }
         int count = ordered.Count;
-        double unsampled = 1 - (double)count / regions;
+        double unsampled = Math.Max(0, 1 - sampled / counted);
         double variance = count > 1 ? unsampled / count * squares / (2.0 * (count - 1)) : 0;
 
         return new SampleResult(
-            (long)(ratio * imageSize),
-            Confidence95 * Math.Sqrt(variance) * imageSize,
+            (long)(ratio * counted),
+            Confidence95 * Math.Sqrt(variance) * counted,
             (long)(samples.Sum(s => (long)s.Lz4Blocks) * scale),
             (long)(samples.Sum(s => (long)s.RawBlocks) * scale));
     }
@@ -622,5 +855,195 @@ internal static class Analyzer
         while (b != 0)
             (a, b) = (b, a % b);
         return a;
+    }
+}
+
+/// <summary>
+/// What a game's file table shows it holds again: later copies of its files, whole or nearly so, which compressing finds and stores once.
+/// The table has every file's name, size and place, so a few small reads tell a copy. The same size and the same 4 KB from the middle, the
+/// start and the end make a copy of the whole file. The same name, about the same size, and an end or a start much the same as the earlier
+/// one's make a near copy, as when a game keeps a pack for each area with what the areas share, or a DLC folder holds the game's sound banks
+/// again. What else compressing finds held again, such as what level packs have in common, can only be seen by reading all of it.
+/// </summary>
+internal static class FileCopies
+{
+    /// <summary>A later copy, where it is, and how much of it compressing finds held before.</summary>
+    public readonly record struct Copy(long Offset, long Length, long Held, bool Near);
+
+    /// <summary>Smaller files have too little to gain to be worth a look: from 256 KB, Metroid Dread's packs had a smaller one with the same
+    /// name, which took them for versions of one file, and reading took three times as long.</summary>
+    private const long Smallest = 1 << 20;
+    private const int Piece = 0x1000;
+    /// <summary>Read from the end, then the start, of a later file, and of the earlier one, which leaves room for what's there to sit a little further along.</summary>
+    private const int LaterEnd = 0x10000;
+    private const int EarlierEnd = 0x40000;
+    /// <summary>A later file's end or start has to have this much of what it holds in the earlier one's, from at least a few spots.</summary>
+    private const double EndsAlike = 0.8;
+    private const int FewestSpots = 4;
+    /// <summary>Files with the same name that differ in size by more than this aren't taken as copies.</summary>
+    private const double CloseInSize = 0.2;
+    /// <summary>
+    /// Three or more with the same name whose sizes spread further than this are versions of one file, such as one for each language, not
+    /// copies: Dying Light's menu packs for five languages end the same, and share a third.
+    /// </summary>
+    private const double VersionsSpread = 1.2;
+    /// <summary>How much of a near copy is held before, of the smaller of the two: 87-99% in Metroid Dread's area packs and Outlast's sound banks.</summary>
+    public const double NearHeld = 0.95;
+    /// <summary>
+    /// The most reads one game's data takes, so even one with many files the same size is quick: Metroid Dread, Dying Light and Splatoon 3
+    /// needed up to 137, and Outlast, with a sound bank again for each of many in its DLC, found 87% of its copies in 128.
+    /// </summary>
+    public const int MostReads = 128;
+    /// <summary>
+    /// Reads that are always made, and then only for this share of the time the sample has, so a hard drive, with a seek for every read,
+    /// stops after the copies that could hold the most. A small game, with few to make, comes to the same each time.
+    /// </summary>
+    private const int FirstReads = 16;
+    public const double TimeShare = 0.25;
+
+    /// <summary>A group of files the same size, or a later file with the same name as an earlier one, and how much it could find held again.</summary>
+    private sealed record Check(long Potential, long Offset, List<RomFsArchive.Entry> Group, RomFsArchive.Entry? Later, RomFsArchive.Entry? Earlier);
+
+    public static List<Copy> Find(DataSource image, long[] repeats, int blockSize, double seconds, int mostReads = MostReads)
+    {
+        var clock = Stopwatch.StartNew();
+        var copies = new List<Copy>();
+        List<RomFsArchive.Entry> files;
+        try
+        {
+            // Two files in the same place are the same bytes, stored once already.
+            files = RomFsArchive.Open(image, "The game data").Files.Where(f => f.Size >= Smallest).OrderBy(f => f.Offset).DistinctBy(f => f.Offset).ToList();
+        }
+        catch (ToolException)
+        {
+            // Compressing will say what's wrong with it.
+            return copies;
+        }
+
+        // Every check there is to make, the one that could find the most first, so a game with many files the same size still gets to its
+        // biggest copies within the reads allowed.
+        var checks = new List<Check>();
+        foreach (var group in files.GroupBy(f => f.Size).Select(g => g.ToList()).Where(g => g.Count > 1))
+            checks.Add(new Check(group[0].Size * (group.Count - 1), group[0].Offset, group, null, null));
+        foreach (var group in files.GroupBy(f => NameOf(f.Path), StringComparer.Ordinal).Select(g => g.ToList()).Where(g => g.Count > 1))
+        {
+            if (group.Count >= 3 && group.Max(f => f.Size) > VersionsSpread * group.Min(f => f.Size))
+                continue;
+            for (int i = 1; i < group.Count; i++)
+            {
+                var later = group[i];
+                var earlier = group.Take(i).MinBy(f => Math.Abs(f.Size - later.Size))!;
+                if (Math.Abs(later.Size - earlier.Size) <= CloseInSize * Math.Max(later.Size, earlier.Size))
+                    checks.Add(new Check(Math.Min(later.Size, earlier.Size), later.Offset, group, later, earlier));
+            }
+        }
+
+        int reads = 0;
+        var buffer = new byte[EarlierEnd];
+        ulong PieceAt(long at, ulong seed)
+        {
+            image.Read(at, buffer, 0, Piece);
+            reads++;
+            return SharedPieces.Hash(buffer.AsSpan(0, Piece), seed);
+        }
+
+        // An end is read once, however many files it's compared with.
+        var ends = new Dictionary<(long, int), HashSet<ulong>>();
+        HashSet<ulong> SpotsAt(long at, int length)
+        {
+            if (ends.TryGetValue((at, length), out var spots))
+                return spots;
+            image.Read(at, buffer, 0, length);
+            reads++;
+            spots = [];
+            SharedPieces.Planner.SpotsIn(buffer.AsSpan(0, length), blockSize, spots);
+            ends[(at, length)] = spots;
+            return spots;
+        }
+        bool Alike(RomFsArchive.Entry later, RomFsArchive.Entry earlier, bool end)
+        {
+            int mine = (int)Math.Min(LaterEnd, later.Size), theirs = (int)Math.Min(EarlierEnd, earlier.Size);
+            var spots = SpotsAt(end ? later.Offset + later.Size - mine : later.Offset, mine);
+            if (spots.Count < FewestSpots)
+                return false;
+            var against = SpotsAt(end ? earlier.Offset + earlier.Size - theirs : earlier.Offset, theirs);
+            return spots.Count(against.Contains) >= EndsAlike * spots.Count;
+        }
+
+        // Before every read, as one group of files the same size can take many: once the time's up, what's left is left out.
+        bool OutOfTime() => reads >= FirstReads && clock.Elapsed.TotalSeconds > seconds;
+
+        // Where each later copy is in the list, so a near copy that turns out to be a whole one is counted as that instead.
+        var copied = new Dictionary<long, int>();
+        foreach (var check in checks.OrderByDescending(c => c.Potential).ThenBy(c => c.Offset))
+        {
+            if (OutOfTime())
+                break;
+            if (check.Later is null)
+            {
+                // The same size, then the same 4 KB from the middle, then from the start and the end: a copy of the whole file.
+                if (reads + check.Group.Count > mostReads)
+                    continue;
+                var middles = new List<(ulong Hash, RomFsArchive.Entry File)>();
+                foreach (var file in check.Group)
+                {
+                    if (OutOfTime())
+                        return copies;
+                    middles.Add((PieceAt(file.Offset + file.Size / 2 / Piece * Piece, 0), file));
+                }
+                foreach (var alike in middles.GroupBy(m => m.Hash).Select(g => g.Select(m => m.File).ToList()).Where(g => g.Count > 1).ToList())
+                {
+                    if (reads + 2 * alike.Count > mostReads)
+                        break;
+                    var both = new List<(ulong Hash, RomFsArchive.Entry File)>();
+                    foreach (var file in alike)
+                    {
+                        if (OutOfTime())
+                            return copies;
+                        both.Add((PieceAt(file.Offset, 0) ^ PieceAt(file.Offset + file.Size - Piece, 1), file));
+                    }
+                    foreach (var same in both.GroupBy(m => m.Hash).Select(g => g.Select(m => m.File).ToList()).Where(g => g.Count > 1).ToList())
+                    {
+                        foreach (var later in same.Skip(1))
+                        {
+                            var copy = new Copy(later.Offset, later.Size, Math.Max(0, later.Size - blockSize - MapBytes(repeats, blockSize, later)), false);
+                            if (copied.TryGetValue(later.Offset, out int at))
+                            {
+                                copies[at] = copy;
+                                continue;
+                            }
+                            copied[later.Offset] = copies.Count;
+                            copies.Add(copy);
+                        }
+                    }
+                }
+            }
+            else
+            {
+                // The same name, about the same size, and the end or the start much the same as the earlier one's: a near copy.
+                var later = check.Later;
+                var earlier = check.Earlier!;
+                if (copied.ContainsKey(later.Offset) || reads + 4 > mostReads)
+                    continue;
+                if (!Alike(later, earlier, true) && (OutOfTime() || !Alike(later, earlier, false)))
+                    continue;
+                long held = (long)(NearHeld * Math.Min(later.Size, earlier.Size)) - blockSize - MapBytes(repeats, blockSize, later);
+                copied[later.Offset] = copies.Count;
+                copies.Add(new Copy(later.Offset, later.Size, Math.Max(0, held), true));
+            }
+        }
+        return copies;
+    }
+
+    private static string NameOf(string path) => path[(path.LastIndexOf('/') + 1)..];
+
+    /// <summary>What of a file the update's map already has held again: those places are stored once without any of this.</summary>
+    private static long MapBytes(long[] repeats, int blockSize, RomFsArchive.Entry file)
+    {
+        long end = file.Offset + file.Size, total = 0;
+        int i = Array.BinarySearch(repeats, file.Offset - blockSize + 1);
+        for (i = i < 0 ? ~i : i; i < repeats.Length && repeats[i] < end; i++)
+            total += Math.Min(repeats[i] + blockSize, end) - Math.Max(repeats[i], file.Offset);
+        return total;
     }
 }

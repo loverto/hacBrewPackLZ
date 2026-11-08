@@ -317,14 +317,20 @@ internal sealed class Verifier
             blockSizes[l] = 1 << BinaryPrimitives.ReadInt32LittleEndian(f[(0x28 + l * 0x18)..]);
         }
 
-        // The header's master hash covers level 0, each level's hashes cover the next, and the last level is the data.
+        // The header's master hash covers level 0, each level's hashes cover the next, and the last level is the data. Of each hash level,
+        // only the blocks the data under it uses are checked, as the console does: a section its developer compressed has hash levels made for
+        // its game data uncompressed, which can end in blocks nothing uses, and those don't hold what their hashes say.
+        var used = new long[levels];
+        used[levels - 1] = (sizes[levels - 1] + blockSizes[levels - 1] - 1) / blockSizes[levels - 1];
+        for (int l = levels - 2; l >= 0; l--)
+            used[l] = Math.Min((sizes[l] + blockSizes[l] - 1) / blockSizes[l], (used[l + 1] * 0x20 + blockSizes[l] - 1) / blockSizes[l]);
         var parent = f.Slice(0xC8, 0x20).ToArray();
         for (int l = 0; l < levels; l++)
         {
             int block = blockSizes[l];
             byte[]? child = l == levels - 1 ? null : section.ReadBytes(offsets[l], (int)sizes[l]);
             var buffer = new byte[block];
-            long blocks = (sizes[l] + block - 1) / block;
+            long blocks = used[l];
             for (long b = 0; b < blocks; b++)
             {
                 int n = (int)Math.Min(block, sizes[l] - b * block);
@@ -384,13 +390,15 @@ internal sealed class Verifier
         var buffer = new byte[Lz4Encoder.MaxBlockSize];
         var decoded = new byte[Lz4Encoder.MaxBlockSize];
         long lz4 = 0, stored = 0, physicalTotal = 0;
-        long previousPhysicalEnd = 0;
+        // Data is stored in order. Where the same data is held again, an entry points back at what was stored before it instead: the very same
+        // LZ4 block, or bytes stored as they are, which can run on into what's stored next.
+        var storedPhysical = new StoredPhysical();
         foreach (var (entry, end) in tree.EnumerateAll())
         {
             long virtualSize = end - entry.VirtualOffset;
             bool isLz4 = entry.Type == CompressionType.Lz4;
             long physicalSize = isLz4 ? entry.PhysicalSize : virtualSize;
-            if (entry.PhysicalOffset < 0 || entry.PhysicalOffset < previousPhysicalEnd)
+            if (entry.PhysicalOffset < 0 || !storedPhysical.Take(entry.PhysicalOffset, physicalSize, isLz4, out long added))
             {
                 Fail($"section {index}: entry at 0x{entry.VirtualOffset:x} overlaps the previous one");
                 return null;
@@ -436,8 +444,7 @@ internal sealed class Verifier
                 Fail($"section {index}: entry at 0x{entry.VirtualOffset:x} has unexpected type {(int)entry.Type}");
                 return null;
             }
-            physicalTotal += physicalSize;
-            previousPhysicalEnd = entry.PhysicalOffset + physicalSize;
+            physicalTotal += added;
             entries.Add((entry, end));
         }
 
@@ -719,6 +726,62 @@ internal sealed class Verifier
                 bufferOffset += n;
                 count -= n;
             }
+        }
+    }
+
+    /// <summary>
+    /// What a compression table's entries have stored so far, in the order the entries come. New data only ever goes after what's stored. An
+    /// entry can also point back at what was stored, where the same data is held again: the very same LZ4 block, or bytes stored as they
+    /// are, which can run on into new bytes stored right after them.
+    /// </summary>
+    private sealed class StoredPhysical
+    {
+        private readonly Dictionary<long, long> _lz4 = [];
+        /// <summary>Bytes stored as they are, in order, those that meet joined.</summary>
+        private readonly List<(long Start, long End)> _raw = [];
+        private long _end;
+
+        /// <summary>False if the entry doesn't fit that. Added is how much of it is new.</summary>
+        public bool Take(long physical, long size, bool lz4, out long added)
+        {
+            added = 0;
+            if (lz4)
+            {
+                if (physical < _end)
+                    return _lz4.TryGetValue(physical, out long known) && known == size;
+                _lz4[physical] = size;
+                added = size;
+                _end = physical + size;
+                return true;
+            }
+            long end = physical + size;
+            if (physical < _end && !IsRaw(physical, Math.Min(end, _end)))
+                return false;
+            if (end > _end)
+            {
+                long start = Math.Max(physical, _end);
+                if (_raw.Count > 0 && _raw[^1].End == start)
+                    _raw[^1] = (_raw[^1].Start, end);
+                else
+                    _raw.Add((start, end));
+                added = end - start;
+                _end = end;
+            }
+            return true;
+        }
+
+        private bool IsRaw(long start, long end)
+        {
+            int low = 0, high = _raw.Count;
+            while (low < high)
+            {
+                int middle = (low + high) >>> 1;
+                if (_raw[middle].End <= start)
+                    low = middle + 1;
+                else
+                    high = middle;
+            }
+            return low < _raw.Count && _raw[low].Start <= start && end <= _raw[low].End;
         }
     }
 }

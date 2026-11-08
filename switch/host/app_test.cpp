@@ -2,6 +2,7 @@
 // pretend console is checked afterwards.
 //   app_test -k keys folder shots demo
 //   app_test -k keys folder shots real base.nsp update.nsp [other.nsp]
+//   app_test -k keys folder shots check [seed] [steps] base.nsp update.nsp dlc.nsp other.nsp [more...]   (see app_check.cpp)
 //
 // With UPDATE_DIR set to a folder holding what tools\sign_release.py made for a program.bin of version 9.9.9, updating gets tried too.
 #include <winsock2.h>
@@ -14,252 +15,23 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <ctime>
 #include <map>
 
 #include "../app/app.h"
+#include "../app/app_internal.h"
 #include "../core/remote.h"
+#include "app_test_support.h"
 #include "sim_console.h"
 
 using namespace hbp;
+using namespace apptest;
+
+namespace apptest {
+int runCheck(const std::string& keys, const std::string& folder, const std::string& shots, unsigned seed, int steps, const std::vector<std::string>& nsps);
+}
 
 namespace {
-
-int g_failures = 0;
-int g_passes = 0;
-
-void report(const std::string& name, bool ok, const std::string& detail = "") {
-    if (ok) {
-        g_passes++;
-        printf("PASS  %s\n", name.c_str());
-    } else {
-        g_failures++;
-        printf("FAIL  %s  %s\n", name.c_str(), detail.c_str());
-    }
-    fflush(stdout);
-}
-
-// -------------------------------------------------------------------------------------------------------------------
-// Pictures
-
-u32 crc32Of(const u8* data, size_t size, u32 crc = 0) {
-    static u32 table[256];
-    if (!table[1]) {
-        for (u32 i = 0; i < 256; i++) {
-            u32 c = i;
-            for (int k = 0; k < 8; k++)
-                c = c & 1 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
-            table[i] = c;
-        }
-    }
-    crc = ~crc;
-    for (size_t i = 0; i < size; i++)
-        crc = table[(crc ^ data[i]) & 255] ^ (crc >> 8);
-    return ~crc;
-}
-
-void writePng(const std::string& path, const u32* pixels, int width, int height) {
-    Bytes raw;
-    raw.reserve((size_t)height * (width * 3 + 1));
-    for (int y = 0; y < height; y++) {
-        raw.push_back(0);
-        for (int x = 0; x < width; x++) {
-            u32 p = pixels[(size_t)y * width + x];
-            raw.push_back((u8)p);
-            raw.push_back((u8)(p >> 8));
-            raw.push_back((u8)(p >> 16));
-        }
-    }
-
-    Bytes zlib = {0x78, 0x01};
-    u32 a = 1, b = 0;
-    for (u8 value : raw) {
-        a = (a + value) % 65521;
-        b = (b + a) % 65521;
-    }
-    for (size_t position = 0; position < raw.size();) {
-        size_t n = std::min<size_t>(65535, raw.size() - position);
-        zlib.push_back(position + n == raw.size() ? 1 : 0);
-        zlib.push_back((u8)n);
-        zlib.push_back((u8)(n >> 8));
-        zlib.push_back((u8)~n);
-        zlib.push_back((u8)(~n >> 8));
-        zlib.insert(zlib.end(), raw.begin() + position, raw.begin() + position + n);
-        position += n;
-    }
-    u32 adler = b << 16 | a;
-    for (int i = 3; i >= 0; i--)
-        zlib.push_back((u8)(adler >> (i * 8)));
-
-    FILE* file = fopen(path.c_str(), "wb");
-    if (!file)
-        throw ToolError("Can't write " + path);
-    const u8 signature[] = {0x89, 'P', 'N', 'G', 13, 10, 26, 10};
-    fwrite(signature, 1, 8, file);
-    auto chunk = [file](const char* type, const Bytes& data) {
-        u8 length[4] = {(u8)(data.size() >> 24), (u8)(data.size() >> 16), (u8)(data.size() >> 8), (u8)data.size()};
-        fwrite(length, 1, 4, file);
-        Bytes all(type, type + 4);
-        all.insert(all.end(), data.begin(), data.end());
-        fwrite(all.data(), 1, all.size(), file);
-        u32 crc = crc32Of(all.data(), all.size());
-        u8 end[4] = {(u8)(crc >> 24), (u8)(crc >> 16), (u8)(crc >> 8), (u8)crc};
-        fwrite(end, 1, 4, file);
-    };
-    Bytes header = {(u8)(width >> 24), (u8)(width >> 16), (u8)(width >> 8), (u8)width, (u8)(height >> 24), (u8)(height >> 16), (u8)(height >> 8), (u8)height, 8, 2, 0, 0, 0};
-    chunk("IHDR", header);
-    chunk("IDAT", zlib);
-    chunk("IEND", {});
-    fclose(file);
-}
-
-bool decodeJpegWithWindows(const Bytes& jpeg, Image& out) {
-    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    IWICImagingFactory* factory = nullptr;
-    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory))))
-        return false;
-    bool ok = false;
-    IWICStream* stream = nullptr;
-    IWICBitmapDecoder* decoder = nullptr;
-    IWICBitmapFrameDecode* frame = nullptr;
-    IWICBitmapSource* converted = nullptr;
-    if (SUCCEEDED(factory->CreateStream(&stream)) && SUCCEEDED(stream->InitializeFromMemory((BYTE*)jpeg.data(), (DWORD)jpeg.size())) && SUCCEEDED(factory->CreateDecoderFromStream(stream, nullptr, WICDecodeMetadataCacheOnDemand, &decoder)) && SUCCEEDED(decoder->GetFrame(0, &frame)) && SUCCEEDED(WICConvertBitmapSource(GUID_WICPixelFormat32bppRGBA, frame, &converted))) {
-        UINT w = 0, h = 0;
-        converted->GetSize(&w, &h);
-        out.w = (int)w;
-        out.h = (int)h;
-        out.pixels.resize((size_t)w * h);
-        ok = SUCCEEDED(converted->CopyPixels(nullptr, w * 4, w * h * 4, (BYTE*)out.pixels.data()));
-    }
-    if (converted)
-        converted->Release();
-    if (frame)
-        frame->Release();
-    if (decoder)
-        decoder->Release();
-    if (stream)
-        stream->Release();
-    factory->Release();
-    return ok;
-}
-
-// -------------------------------------------------------------------------------------------------------------------
-// The pretend system
-
-Bytes readWhole(const std::string& path) {
-    sys::File file(path, sys::File::Mode::Read);
-    Bytes data((size_t)file.size());
-    if (!data.empty())
-        file.read(0, data.data(), data.size());
-    return data;
-}
-
-std::string readText(const std::string& path) {
-    if (!sys::exists(path))
-        return "";
-    Bytes data = readWhole(path);
-    return std::string(data.begin(), data.end());
-}
-
-void writeText(const std::string& path, const std::string& text) {
-    sys::File file(path, sys::File::Mode::Create);
-    file.write(0, text.data(), text.size());
-}
-
-class HostPlatform : public Platform {
-public:
-    HostPlatform(std::string folder, std::string keys, ConsoleApi* console) : _folder(std::move(folder)), _keys(std::move(keys)), _console(console) {}
-
-    ConsoleApi* console() override { return _console; }
-    std::string consoleProblem() override { return "The service that lists games wouldn't start (2001-0123)."; }
-
-    void loadFonts(Font& font) override {
-        static Bytes regular = readWhole("C:/Windows/Fonts/segoeui.ttf");
-        font.addFace(regular.data(), regular.size());
-    }
-
-    bool decodeIcon(const Bytes& jpeg, Image& out) override {
-        if (jpeg.size() == 4) {
-            // A made-up icon for the made-up games: a gradient in the colour given.
-            out.w = out.h = 256;
-            out.pixels.resize(256 * 256);
-            for (int y = 0; y < 256; y++) {
-                for (int x = 0; x < 256; x++) {
-                    double light = 0.55 + 0.45 * (x + y) / 510.0;
-                    bool shape = (x - 128) * (x - 128) + (y - 128) * (y - 128) < 70 * 70;
-                    u8 r = (u8)(jpeg[0] * light), g = (u8)(jpeg[1] * light), b = (u8)(jpeg[2] * light);
-                    if (shape) {
-                        r = (u8)(255 - (255 - r) / 3);
-                        g = (u8)(255 - (255 - g) / 3);
-                        b = (u8)(255 - (255 - b) / 3);
-                    }
-                    out.pixels[(size_t)y * 256 + x] = 0xFF000000u | b << 16 | g << 8 | r;
-                }
-            }
-            return true;
-        }
-        return decodeJpegWithWindows(jpeg, out);
-    }
-
-    bool prefersDark() override { return dark; }
-    std::string dataFolder() override { return _folder + "/data"; }
-    std::string backupFolder() override { return _folder + "/config"; }
-    std::string outputFolder() override { return _folder + "/output"; }
-    std::vector<Drive> drives() override {
-        std::vector<Drive> list{{"SD card", _folder + "/sd", false}};
-        if (usb)
-            list.push_back(Drive{"USB: Test Drive (exFAT)", _folder + "/usb", true});
-        return list;
-    }
-    bool drivesChanged() override { return usbChanged.exchange(false); }
-    std::vector<std::string> foldersToSkip() override { return {_folder + "/sd/Nintendo"}; }
-    std::vector<std::string> appFolders() override { return {_folder + "/sd/switch"}; }
-    std::vector<std::string> keyLocations() override { return {_keys}; }
-    void setWorking(bool isWorking, bool isBoosted) override {
-        working = isWorking;
-        boosted = isBoosted;
-        if (isWorking)
-            workedAtAll = true;
-    }
-    int batteryPercent() override { return battery; }
-    bool isCharging() override { return false; }
-    bool memoryIsLimited() override { return limited; }
-    bool firmwareReadsCompression() override { return newFirmware; }
-    std::string aboutSystem() override { return "A PC"; }
-    bool isOnline() override { return online; }
-    Bytes download(const std::string& url, size_t limit, const std::function<bool()>&) override {
-        auto found = web.find(url);
-        if (found == web.end())
-            throw ToolError("Nothing at " + url);
-        if (found->second.size() > limit)
-            throw ToolError("Too much at " + url);
-        return found->second;
-    }
-    std::string programPath() override { return program; }
-    std::string releaseFileName() override { return "program.bin"; }
-    bool restartAfterExit(const std::string& path) override {
-        restartedAs = path;
-        return true;
-    }
-
-    bool online = false;
-    std::map<std::string, Bytes> web;
-    std::string program;
-    std::string restartedAs;
-    bool usb = false;
-    std::atomic<bool> usbChanged{false};
-    bool dark = true;
-    bool working = false;
-    bool boosted = false;
-    bool workedAtAll = false;
-    int battery = 80;
-    bool limited = false;
-    bool newFirmware = true;
-
-private:
-    std::string _folder;
-    std::string _keys;
-    ConsoleApi* _console;
-};
 
 /// Plenty of made-up games with made-up answers, for looking at how the screens fill up.
 class DemoConsole : public ConsoleApi {
@@ -311,16 +83,29 @@ public:
         return toHex(hash, 8);
     }
 
-    /// Answers as if every game had already been analyzed.
-    static void writeAnalysis(const std::string& path, DemoConsole& console) {
+    /// An answer as the app writes it, with compression on unless the settings say level 0 and block size 0, which is how it says it's off.
+    static std::string answerFor(DemoConsole& console, size_t index, double ratio, bool compressed, const std::string& generation = hbp::app::AnswerGeneration,
+                                 const char* settings = "9|65536", i64 romFs = -1, bool measured = false) {
+        InstalledGame game = console.describe(idOf(index));
+        i64 now = game.totalBytes();
+        i64 after = (i64)(now * (1 - ratio));
+        std::string answer = generation + format("%016llx|%s|%s\t%lld %lld %lld %lld %lld %d", (unsigned long long)idOf(index), fingerprintOf(game).c_str(), settings, (long long)now,
+                                                 (long long)after, (long long)(now / 100), (long long)(romFs < 0 ? now : romFs), (long long)after, compressed ? 1 : 0);
+        // 1.4.3 wrote six fields; this version writes whether it was measured, what a copy freed, whether its makers compressed it, whether
+        // it's a copy an older version made, and what a packed file takes installed.
+        if (generation != std::string("4|"))
+            answer += format(" %d 0 0 0 0 1", measured ? 1 : 0);
+        return answer + "\n";
+    }
+
+    /// Answers as if every game had already been analyzed, and those given had been found already compressed. Dark Chronicles was measured
+    /// in full, as compressing measures a game a first look can't vouch for, so what it saves is known.
+    static void writeAnalysis(const std::string& path, DemoConsole& console, const std::vector<size_t>& compressed = {}) {
         std::string text;
         auto& list = games();
-        for (size_t i = 0; i < list.size(); i++) {
-            InstalledGame game = console.describe(idOf(i));
-            i64 now = game.totalBytes();
-            i64 after = (i64)(now * (1 - list[i].ratio));
-            text += format("4|%016llx|%s|9|65536\t%lld %lld %lld %lld %lld 0\n", (unsigned long long)idOf(i), fingerprintOf(game).c_str(), (long long)now, (long long)after, (long long)(now / 100), (long long)now, (long long)after);
-        }
+        for (size_t i = 0; i < list.size(); i++)
+            text += answerFor(console, i, list[i].ratio, std::find(compressed.begin(), compressed.end(), i) != compressed.end(), hbp::app::AnswerGeneration, "9|65536", -1,
+                              startsWith(list[i].name, "Dark Chronicles"));
         writeText(path, text);
     }
 
@@ -387,242 +172,6 @@ public:
     std::unique_ptr<FirmwareView> mountLogo(Storage, const ContentId&, u64) override { throw ToolError("This is only a picture of a console"); }
 };
 
-// -------------------------------------------------------------------------------------------------------------------
-// The pretend person
-
-class Person {
-public:
-    Person(App& app, std::string shots) : _app(app), _shots(std::move(shots)), _pixels(1280 * 720) {}
-
-    /// The welcome screen only gets looked at where that's what's being tried.
-    bool readsWelcome = false;
-
-    void frame(const InputState& input = InputState()) {
-        InputState given = input;
-        if (!readsWelcome && _app.showingWelcome())
-            given.held |= ButtonPlus;
-        _app.update(given, 1 / 60.0);
-        if (_app.needsDrawing()) {
-            Canvas canvas(_pixels.data(), 1280, 720, 1280);
-            _app.draw(canvas);
-        }
-    }
-
-    void settle(int frames = 45) {
-        for (int i = 0; i < frames; i++)
-            frame();
-    }
-
-    void press(u32 button) {
-        InputState down;
-        down.held = button;
-        frame(down);
-        frame();
-        settle(20);
-    }
-
-    void waitUntilIdle(double seconds = 600) {
-        // One thing can lead to another: only a while with nothing going on counts.
-        double start = sys::now();
-        int quiet = 0;
-        while (quiet < 20 && sys::now() - start < seconds) {
-            frame();
-            quiet = _app.busy() ? 0 : quiet + 1;
-            sys::sleepMs(5);
-        }
-        settle();
-    }
-
-    /// True once the condition holds. It's looked at between frames.
-    template <typename Condition>
-    bool waitFor(Condition condition, double seconds = 600) {
-        double start = sys::now();
-        while (sys::now() - start < seconds) {
-            frame();
-            if (condition())
-                return true;
-            sys::sleepMs(10);
-        }
-        return false;
-    }
-
-    void shot(const std::string& name) {
-        Canvas canvas(_pixels.data(), 1280, 720, 1280);
-        _app.draw(canvas);
-        writePng(_shots + "/" + name + ".png", _pixels.data(), 1280, 720);
-    }
-
-private:
-    App& _app;
-    std::string _shots;
-    std::vector<u32> _pixels;
-};
-
-const App::RowView* rowNamed(const App::Snapshot& snapshot, const std::string& part) {
-    for (auto& row : snapshot.rows) {
-        if (containsNoCase(row.name, part))
-            return &row;
-    }
-    return nullptr;
-}
-
-/// The settings most of these go by, whatever a new copy of the app would start with.
-void startOver(const std::string& root) {
-    sys::removeFile(root + "/config/settings.txt");
-    sys::makeDirectories(root + "/data");
-    writeText(root + "/data/settings.txt", "welcomed=1\ninstallgamefiles=0\nminimumsaving=0\ncheckwritten=1\nhidecompressed=0\nmoresettings=1\nwritelog=1\nfrompcnetwork=0\nfrompccable=0\n");
-}
-
-/// So that a list has to be gone through from nothing, which takes long enough to see what else is going on meanwhile.
-void forgetIndex(const std::string& root) {
-    sys::removeFile(root + "/data/files.cache");
-    sys::removeFile(root + "/config/files.cache");
-}
-
-void wipeData(const std::string& root) {
-    sys::removeTree(root + "/data");
-    sys::removeTree(root + "/config");
-    startOver(root);
-}
-
-/// L and R, coming back from the settings first if they're open.
-void goToTab(Person& person, App& app, int tab) {
-    if (app.snapshot().screen == "Options")
-        person.press(ButtonB);
-    if (app.snapshot().tab != tab)
-        person.press(tab > app.snapshot().tab ? ButtonR : ButtonL);
-}
-
-bool chooseInMenu(Person& person, App& app, const std::string& part);
-
-/// The settings, from the + menu on the lists, as they're had on the console. Anywhere else, such as the welcome, it stays where it is.
-void openSettings(Person& person, App& app) {
-    if (app.snapshot().screen == "Main")
-        chooseInMenu(person, app, "Settings ...");
-}
-
-/// A PC that takes the connection and is never heard from again, as one that stops answering would be. Each connection is kept until
-/// it closes.
-class SilentPc {
-public:
-    explicit SilentPc(u16 port) {
-        WSADATA data;
-        WSAStartup(MAKEWORD(2, 2), &data);
-        _listening = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-        sockaddr_in here = {};
-        here.sin_family = AF_INET;
-        here.sin_port = htons(port);
-        here.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-        bind(_listening, (sockaddr*)&here, sizeof(here));
-        listen(_listening, 8);
-        _thread.start([this] {
-            while (true) {
-                SOCKET taken = accept(_listening, nullptr, nullptr);
-                if (taken == INVALID_SOCKET)
-                    return;
-                sys::Lock lock(_mutex);
-                _taken.push_back(taken);
-            }
-        }, -1, 1 << 16, false);
-    }
-    ~SilentPc() {
-        closesocket(_listening);
-        _thread.join();
-        for (SOCKET taken : _taken)
-            closesocket(taken);
-    }
-
-    int connections() {
-        sys::Lock lock(_mutex);
-        return (int)_taken.size();
-    }
-
-private:
-    SOCKET _listening;
-    sys::Thread _thread;
-    sys::Mutex _mutex;
-    std::vector<SOCKET> _taken;
-};
-
-/// Up and down to an option in the settings, wherever it is in the list.
-std::string optionValue(App& app, const std::string& label);
-
-void goToOption(Person& person, App& app, const std::string& label) {
-    openSettings(person, app);
-    App::Snapshot snapshot = app.snapshot();
-    for (int i = 0; i < (int)snapshot.options.size(); i++) {
-        if (snapshot.options[(size_t)i].rfind(label + ":", 0) != 0)
-            continue;
-        while (app.snapshot().optionFocus != i)
-            person.press(app.snapshot().optionFocus < i ? ButtonDown : ButtonUp);
-        return;
-    }
-    // Most settings are only there once More settings has been chosen.
-    if (label != "More settings" && optionValue(app, "More settings") != "(no such option)") {
-        goToOption(person, app, "More settings");
-        person.press(ButtonA);
-        person.settle();
-        if (optionValue(app, "More settings") == "(no such option)" || app.snapshot().options.size() > snapshot.options.size())
-            return goToOption(person, app, label);
-    }
-    throw ToolError("There's no option called " + label);
-}
-
-std::string optionValue(App& app, const std::string& label) {
-    for (auto& option : app.snapshot().options) {
-        if (option.rfind(label + ": ", 0) == 0)
-            return option.substr(label.size() + 2);
-    }
-    return "(no such option)";
-}
-
-/// Opens the + menu and leaves it open, on the row that has that in it.
-bool goToMenuRow(Person& person, App& app, const std::string& part) {
-    person.press(ButtonPlus);
-    auto goTo = [&](int i) {
-        while (app.snapshot().menuFocus != i)
-            person.press(app.snapshot().menuFocus < i ? ButtonDown : ButtonUp);
-    };
-    auto find = [&]() {
-        std::vector<std::string> rows = app.snapshot().menu;
-        for (int i = 0; i < (int)rows.size(); i++) {
-            if (containsNoCase(rows[(size_t)i], part))
-                return i;
-        }
-        return -1;
-    };
-    int found = find();
-    if (found >= 0) {
-        goTo(found);
-        return true;
-    }
-    // On one of the pages.
-    std::vector<std::string> first = app.snapshot().menu;
-    for (int i = 0; i < (int)first.size(); i++) {
-        // Settings opens a screen of its own rather than another page of the menu.
-        if (first[(size_t)i].size() < 4 || first[(size_t)i].compare(first[(size_t)i].size() - 4, 4, " ...") != 0 || first[(size_t)i] == "Settings ...")
-            continue;
-        goTo(i);
-        person.press(ButtonA);
-        found = find();
-        if (found >= 0) {
-            goTo(found);
-            return true;
-        }
-        person.press(ButtonB);
-    }
-    person.press(ButtonB);
-    return false;
-}
-
-bool chooseInMenu(Person& person, App& app, const std::string& part) {
-    if (!goToMenuRow(person, app, part)) {
-        report("the menu has " + part, false);
-        return false;
-    }
-    person.press(ButtonA);
-    return true;
-}
 
 int runDemo(const std::string& keys, const std::string& folder, const std::string& shots) {
     for (bool dark : {true, false}) {
@@ -630,6 +179,8 @@ int runDemo(const std::string& keys, const std::string& folder, const std::strin
         sys::removeTree(data);
         sys::makeDirectories(data + "/data");
         sys::makeDirectories(data + "/sd");
+        // Fresh, but for the questions asked once, which the pictures aren't of.
+        writeText(data + "/data/settings.txt", "measureall=0\ndeleteasked=1\n");
         DemoConsole console;
         DemoConsole::writeAnalysis(data + "/data/analysis.txt", console);
         HostPlatform platform(data, keys, &console);
@@ -637,6 +188,7 @@ int runDemo(const std::string& keys, const std::string& folder, const std::strin
         App app(platform);
         app.start();
         Person person(app, shots);
+        person.looksAtOverview = true;
         std::string theme = dark ? "dark" : "light";
         person.readsWelcome = true;
         person.settle();
@@ -648,7 +200,49 @@ int runDemo(const std::string& keys, const std::string& folder, const std::strin
         person.readsWelcome = false;
         person.press(ButtonPlus);
         person.waitUntilIdle();
+        person.shot(theme + "_overview");
+        report("the app opens on the overview", app.snapshot().overview, app.snapshot().headline);
+        // The pointer starts on the button that does what's ticked, which says so. A on it asks first. Choose games, beside it, opens the list.
+        auto pointedAt = [&] {
+            App::Snapshot now = app.snapshot();
+            return now.overviewFocus >= 0 && now.overviewFocus < (int)now.overviewStops.size() ? now.overviewStops[(size_t)now.overviewFocus] : App::Snapshot::Stop();
+        };
+        int toDoCount = 0;
+        for (auto& line : app.snapshot().overviewLines)
+            toDoCount = line.tab == 0 && line.kind == "ToDo" ? line.count : toDoCount;
+        report("the pointer starts on the button that compresses what's ticked", pointedAt().kind == "Act" && pointedAt().label == format("Compress %d games", toDoCount),
+               pointedAt().kind + " " + pointedAt().label + format(", %d ticked", toDoCount));
+        person.press(ButtonA);
+        // Some of the biggest don't fit in what's free, which it says, so it can ask about fewer than the button counts.
+        report("A on it asks about compressing those games", startsWith(app.snapshot().dialog, "Compress these"), app.snapshot().dialog);
+        person.shot(theme + "_overview_asked");
+        person.press(ButtonB);
+        person.settle();
+        report("and saying no stays on the overview", app.snapshot().overview && app.snapshot().dialog.empty(), app.snapshot().dialog);
+        person.press(ButtonRight);
+        report("right goes to Choose games beside it", pointedAt().kind == "Choose", pointedAt().kind);
+        person.shot(theme + "_overview_choose");
+        person.press(ButtonA);
         person.shot(theme + "_list_top");
+        report("A on that opens the list it counts", !app.snapshot().overview && app.snapshot().tab == 0);
+
+        // Changing the view keeps the game that has the focus, even going through a view with nothing in it.
+        for (int i = 0; i < 4; i++)
+            person.press(ButtonDown);
+        auto focusedName = [&] {
+            App::Snapshot now = app.snapshot();
+            return now.focus >= 0 && now.focus < (int)now.rows.size() ? now.rows[(size_t)now.focus].name : std::string("nothing");
+        };
+        std::string focused = focusedName();
+        person.press(ButtonRight);
+        person.press(ButtonRight);
+        report("changing the view keeps the game that had the focus", app.snapshot().views[0] == "Everything" && focusedName() == focused, app.snapshot().views[0] + ", " + focusedName() + " for " + focused);
+        person.shot(theme + "_list_everything");
+        person.press(ButtonLeft);
+        person.press(ButtonLeft);
+        report("and coming back too", app.snapshot().views[0] == "To do" && focusedName() == focused, app.snapshot().views[0] + ", " + focusedName() + " for " + focused);
+        for (int i = 0; i < 4; i++)
+            person.press(ButtonUp);
 
         for (int i = 0; i < 9; i++)
             person.press(ButtonDown);
@@ -677,7 +271,13 @@ int runDemo(const std::string& keys, const std::string& folder, const std::strin
         person.shot(theme + "_list_with_minimum");
 
         App::Snapshot snapshot = app.snapshot();
-        report("the rule leaves out what saves too little", rowNamed(snapshot, "Dark Chronicles") && !rowNamed(snapshot, "Dark Chronicles")->ticked);
+        report("the rule leaves out what's measured to save too little", rowNamed(snapshot, "Dark Chronicles") && !rowNamed(snapshot, "Dark Chronicles")->ticked);
+        // A first look can't say a game saves too little, only that it saves enough: one it can't vouch for isn't ticked until it's measured.
+        const App::FullRow* metro = nullptr;
+        for (auto& row : snapshot.all)
+            metro = startsWith(row.name, "Metro Exodus") ? &row : metro;
+        report("one a first look puts below the minimum isn't ticked, and says Thorough analysis measures it", metro && !metro->ticked && metro->notSure &&
+               metro->second == "May save more: Thorough analysis measures it", metro ? metro->second : "not found");
         report("the rule ticks what saves enough", rowNamed(snapshot, "Tiny Tunes") && rowNamed(snapshot, "Tiny Tunes")->ticked);
 
         person.press(ButtonPlus);
@@ -699,6 +299,13 @@ int runDemo(const std::string& keys, const std::string& folder, const std::strin
         person.press(ButtonPlus);
         person.shot(theme + "_menu_files");
         person.press(ButtonB);
+        // Looking everywhere, Where to look says which folders are left out, and how to look in one of them.
+        goToMenuRow(person, app, "What's left out");
+        person.press(ButtonA);
+        report("Where to look says which folders are left out, and how to look in one", app.snapshot().dialog == "What's left out" &&
+               app.snapshot().dialogText.find("Only look in one folder") != std::string::npos, app.snapshot().dialog + ": " + app.snapshot().dialogText);
+        person.shot(theme + "_left_out");
+        person.press(ButtonB);
         goToMenuRow(person, app, "Only look in one folder");
         person.press(ButtonA);
         person.shot(theme + "_browse");
@@ -708,6 +315,200 @@ int runDemo(const std::string& keys, const std::string& folder, const std::strin
         person.press(ButtonB);
         person.shot(theme + "_quit");
         person.press(ButtonB);
+    }
+
+    // Two games already compressed, which are under Done, and at the end of the whole list, after everything still to do. From one of them,
+    // left goes to the top of what's to do. The game isn't in it, and nothing to do comes after it on the whole list, which used to put the
+    // pointer on the last game.
+    {
+        std::string data = folder + "/demo_done";
+        sys::removeTree(data);
+        sys::makeDirectories(data + "/data");
+        sys::makeDirectories(data + "/sd");
+        writeText(data + "/data/settings.txt", "welcomed=1\nproblemsasked=1\nmeasureall=0\ndeleteasked=1\n");
+        DemoConsole console;
+        DemoConsole::writeAnalysis(data + "/data/analysis.txt", console, {1, 5});
+        HostPlatform platform(data, keys, &console);
+        App app(platform);
+        app.start();
+        Person person(app, shots);
+        person.looksAtOverview = true;
+        person.waitUntilIdle();
+        goToTab(person, app, 0);
+        for (int i = 0; i < 3; i++)
+            person.press(ButtonDown);
+        person.press(ButtonRight);
+        App::Snapshot done = app.snapshot();
+        person.press(ButtonDown);
+        person.press(ButtonLeft);
+        App::Snapshot toDo = app.snapshot();
+        report("left from a game that's done goes to the top of what's to do, not its last game",
+               done.views[0] == "Done" && done.rows.size() == 2 && toDo.views[0] == "To do" && toDo.rows.size() > 1 && toDo.focus == 0,
+               format("%s with %d, then %s, on %d of %d", done.views[0].c_str(), (int)done.rows.size(), toDo.views[0].c_str(), toDo.focus, (int)toDo.rows.size()));
+        person.shot("todo_from_done");
+    }
+
+    // On the overview, the games under a line take the pointer as the lines do. Down from the line goes onto them, A opens their list with
+    // the pointer on the game, X does just that game, and a tap puts the pointer on one, a second tap opening it.
+    {
+        std::string data = folder + "/demo_overview";
+        sys::removeTree(data);
+        sys::makeDirectories(data + "/data");
+        sys::makeDirectories(data + "/sd");
+        writeText(data + "/data/settings.txt", "welcomed=1\nproblemsasked=1\nmeasureall=0\ndeleteasked=1\n");
+        DemoConsole console;
+        DemoConsole::writeAnalysis(data + "/data/analysis.txt", console, {1, 5});
+        HostPlatform platform(data, keys, &console);
+        App app(platform);
+        app.start();
+        Person person(app, shots);
+        person.looksAtOverview = true;
+        person.waitUntilIdle();
+        auto pointedAt = [&] {
+            App::Snapshot now = app.snapshot();
+            return now.overviewFocus >= 0 && now.overviewFocus < (int)now.overviewStops.size() ? now.overviewStops[(size_t)now.overviewFocus] : App::Snapshot::Stop();
+        };
+        auto lineText = [&](const App::Snapshot::Stop& stop) {
+            App::Snapshot now = app.snapshot();
+            return stop.line >= 0 && stop.line < (int)now.overviewLines.size() ? now.overviewLines[(size_t)stop.line].text : std::string();
+        };
+        auto focusedRow = [&] {
+            App::Snapshot now = app.snapshot();
+            return now.focus >= 0 && now.focus < (int)now.rows.size() ? now.rows[(size_t)now.focus].name : std::string("nothing");
+        };
+        auto ticks = [&] {
+            std::string all;
+            for (auto& row : app.snapshot().all)
+                all += row.ticked ? "1" : "0";
+            return all;
+        };
+        auto tap = [&](const App::Snapshot::Stop& stop) {
+            InputState touch;
+            touch.touching = true;
+            touch.touchX = stop.x + stop.w / 2;
+            touch.touchY = stop.y + stop.h / 2;
+            person.frame(touch);
+            person.frame();
+            person.settle(20);
+        };
+        std::vector<App::Snapshot::Stop> games;
+        for (auto& stop : app.snapshot().overviewStops) {
+            if (stop.tab == 0 && !stop.game.empty())
+                games.push_back(stop);
+        }
+        // The ones saving the most, as many as there's room for above the lines at the card's bottom.
+        int shownOnCard = 0;
+        for (auto& line : app.snapshot().overviewLines)
+            shownOnCard = line.tab == 0 && line.kind == "ToDo" ? line.shown : shownOnCard;
+        report("the games under Installed games' line are places the pointer stops", games.size() >= 2 && (int)games.size() <= shownOnCard,
+               format("%d stops, %d saving the most", (int)games.size(), shownOnCard));
+        if (games.size() >= 2) {
+            person.press(ButtonDown);
+            report("down from the line goes onto the first of them", pointedAt().game == games[0].game, pointedAt().game + " for " + games[0].game);
+            person.press(ButtonDown);
+            report("and down again onto the next", pointedAt().game == games[1].game, pointedAt().game + " for " + games[1].game);
+            person.shot("overview_on_game");
+            std::string before = ticks();
+            person.press(ButtonX);
+            App::Snapshot asked = app.snapshot();
+            report("X on a game does what the card's button does, as the button shows", startsWith(asked.dialog, "Compress these"), asked.dialog);
+            person.press(ButtonB);
+            person.settle();
+            report("and saying no leaves the ticks as they were, on the overview", ticks() == before && app.snapshot().overview);
+            person.press(ButtonA);
+            App::Snapshot opened = app.snapshot();
+            report("A on a game opens its list on what's to do, with the pointer on it", !opened.overview && opened.tab == 0 && opened.views[0] == "To do" && focusedRow() == games[1].game,
+                   opened.views[0] + ", " + focusedRow());
+            person.shot("list_from_overview_game");
+            person.press(ButtonL);
+            report("L goes back to the overview, still on the game", app.snapshot().overview && pointedAt().game == games[1].game, pointedAt().game);
+            // The pointer is on the second, so the first is the one to tap.
+            const App::Snapshot::Stop other = games[0];
+            tap(other);
+            report("a tap on a game puts the pointer on it", app.snapshot().overview && pointedAt().game == other.game, pointedAt().game);
+            tap(other);
+            report("and a second tap opens its list on it", !app.snapshot().overview && focusedRow() == other.game, focusedRow());
+            person.press(ButtonL);
+            for (int i = 0; i < 6; i++)
+                person.press(ButtonDown);
+            report("down past the games goes on to what's done, at the bottom of the card, and stops there", pointedAt().game.empty() && lineText(pointedAt()) == "2 done",
+                   pointedAt().game + lineText(pointedAt()));
+            // Above it, the games a first look can't vouch for, which Thorough analysis measures. A on it says compressing leaves them as they are,
+            // and how analysis can measure them by itself.
+            person.press(ButtonUp);
+            report("above that, a line counts the games that may save more", lineText(pointedAt()) == "1 may save more: Thorough analysis measures it", lineText(pointedAt()));
+            person.shot("overview_on_not_sure");
+            person.press(ButtonA);
+            App::Snapshot said = app.snapshot();
+            report("and A on it says compressing leaves it as it is, and how analysis can measure it by itself", said.dialog == "A game may save more" &&
+                   said.dialogText.find("compressing leaves it as it is") != std::string::npos && said.dialogText.find("Analysis, in Settings") != std::string::npos,
+                   said.dialog + ": " + said.dialogText);
+            person.shot("overview_measure_said");
+            person.press(ButtonB);
+            person.settle();
+        }
+    }
+
+    // What 1.4.3 worked out, as it wrote it. Since then, a piece of the original game that an update holds more than once is stored once, and
+    // game data under 1 MB is left as it is, so its answers for a game with an update or DLC, with that little game data, or with little or nothing
+    // to gain, are worked out again. The rest are still good, as is anything worked out with compression off, and whether a game was rebuilt. The
+    // pretend console can't be read, so a game that's worked out again can't be analyzed, which doesn't matter here.
+    {
+        std::string data = folder + "/demo_previous";
+        sys::removeTree(data);
+        sys::makeDirectories(data + "/data");
+        sys::makeDirectories(data + "/sd");
+        writeText(data + "/data/settings.txt", "welcomed=1\nproblemsasked=1\nmeasureall=0\ndeleteasked=1\n");
+        DemoConsole console;
+        auto& games = DemoConsole::games();
+        std::string text;
+        // Tiny Tunes has under 1 MB of game data, and Animal Gardens, with its DLC, saves plenty. Celestial Peak was already compressed, which
+        // is looked at again, for what it freed and which version made it.
+        for (size_t i = 0; i < games.size(); i++)
+            text += DemoConsole::answerFor(console, i, i == 11 ? 0.3 : games[i].ratio, i == 5, "4|", "9|65536", i == 9 ? 900000 : -1);
+        std::string offAnswer = DemoConsole::answerFor(console, 3, 0.01, false, "4|", "0|0");
+        std::string rebuilt = DemoConsole::fingerprintOf(console.describe(DemoConsole::idOf(0)));
+        std::string offKey = "5" + offAnswer.substr(1, offAnswer.find('\t'));
+        // The first time with nothing else remembered, and then with the list as it was, whose games are only known to have an update or DLC
+        // once they've been looked at again.
+        for (const char* when : {"with nothing else remembered", "with the list remembered from last time"}) {
+            if (std::string(when).find("last time") != std::string::npos)
+                report("the list from the first time is there to start from", sys::exists(data + "/data/list.cache"));
+            for (const char* where : {"/data/analysis.txt", "/config/analysis.txt"})
+                sys::removeFile(data + where);
+            writeText(data + "/data/analysis.txt", text + offAnswer + "4|rebuilt|" + rebuilt + "\t0\n");
+            {
+                HostPlatform platform(data, keys, &console);
+                App app(platform);
+                app.start();
+                Person person(app, shots);
+                person.looksAtOverview = true;
+                person.waitUntilIdle();
+                App::Snapshot s = app.snapshot();
+                std::string kept, again, wrong;
+                for (size_t i = 0; i < games.size(); i++) {
+                    if (*games[i].blocked)
+                        continue;
+                    const App::FullRow* row = nullptr;
+                    for (auto& r : s.all) {
+                        if (r.tab == 0 && r.key == format("%016llx", (unsigned long long)DemoConsole::idOf(i)))
+                            row = &r;
+                    }
+                    bool stillGood = i == 1 || i == 3 || i == 7;
+                    bool recalled = row && row->hasEstimate;
+                    (recalled ? kept : again) += std::string(games[i].name).substr(0, 14) + "; ";
+                    if (!row || recalled != stillGood)
+                        wrong += format("%s %s; ", games[i].name, recalled ? "was kept" : "wasn't kept");
+                }
+                report(std::string("answers 1.4.3 worked out are kept where nothing since changes them, and worked out again where something could, ") + when, wrong.empty(),
+                       wrong + "| kept: " + kept + "| again: " + again);
+                person.shot("previous_answers");
+            }
+            std::string saved = readText(data + "/data/analysis.txt");
+            report(std::string("what's kept is saved as this version's, compression off and rebuilt too, and none is left as the version before's, ") + when,
+                   saved.rfind("4|", 0) != 0 && saved.find("\n4|") == std::string::npos && saved.find(offKey) != std::string::npos && saved.find("5|rebuilt|" + rebuilt + "\t0\n") != std::string::npos,
+                   saved);
+        }
     }
 
     // No keys yet.
@@ -734,7 +535,10 @@ int runDemo(const std::string& keys, const std::string& folder, const std::strin
         App app(platform);
         app.start();
         Person person(app, shots);
+        person.looksAtOverview = true;
         person.waitUntilIdle();
+        person.shot("noconsole_overview");
+        goToTab(person, app, 1);
         person.shot("noconsole_files");
         person.press(ButtonL);
         person.shot("noconsole_installed");
@@ -956,7 +760,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             // Nothing else on the list, and the settings as they are to begin with: PCs are looked in, and game files get installed.
             sys::removeTree(root + "/sd/games");
             sys::makeDirectories(root + "/sd/games");
-            writeText(root + "/data/settings.txt", "welcomed=1\nwritelog=1\n");
+            writeText(root + "/data/settings.txt", "welcomed=1\nproblemsasked=1\nmeasureall=0\ndeleteasked=1\nwritelog=1\n");
             SimConsole console(root + "/console8", keyset);
             HostPlatform platform(root, keys, &console);
             App app(platform);
@@ -1073,11 +877,14 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
     auto waitingOnPc = [&] {
         auto console = freshConsole();
         sys::removeTree(root + "/sd/games");
-        // Whatever an earlier test left the settings at, PCs on the network are looked in.
+        // Whatever an earlier test left the settings at, PCs on the network are looked in, and afterwards the settings are as they were,
+        // as what comes next looks through its lists before it's analyzing.
+        std::vector<std::pair<std::string, std::string>> settingsWere;
         for (const std::string& path : {root + "/data/settings.txt", root + "/config/settings.txt"}) {
             if (!sys::exists(path))
                 continue;
             std::string text = readText(path);
+            settingsWere.push_back({path, text});
             size_t at = text.find("frompcnetwork=0");
             if (at != std::string::npos)
                 writeText(path, text.replace(at, 15, "frompcnetwork=1"));
@@ -1111,8 +918,244 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
                 _putenv_s("HBP_TEST_PC_NAME", "");
             }
             person.waitUntilIdle();
+            {
+                // A PC that had stopped sharing, which doesn't even answer the connection: connecting to it has to give way too. Waiting on
+                // one kept a real console's app from answering for minutes. Nothing ever answers at this address, as it's kept for examples.
+                _putenv_s("HBP_TEST_PC", "192.0.2.1:25891");
+                _putenv_s("HBP_TEST_PC_NAME", "Gone-PC");
+                goToTab(person, app, 1);
+                person.waitUntilIdle();
+                chooseInMenu(person, app, "Refresh the list");
+                person.waitFor([&] { return app.snapshot().scanning; }, 10);
+                sys::sleepMs(1000);
+                goToTab(person, app, 0);
+                double started = sys::now();
+                person.press(ButtonX);
+                person.waitFor([&] { return !app.snapshot().dialog.empty(); }, 60);
+                double waited = sys::now() - started;
+                report("with the list connecting to a PC that never answers, compressing asks straight away", app.snapshot().dialog.find("Compress") == 0 && waited < 5,
+                    format("%s after %.1f s", app.snapshot().dialog.c_str(), waited));
+                person.press(ButtonB);
+                person.waitUntilIdle();
+                report("and connecting to it gives up by itself", !app.snapshot().scanning);
+                _putenv_s("HBP_TEST_PC", before.c_str());
+                _putenv_s("HBP_TEST_PC_NAME", "");
+            }
+            person.waitUntilIdle();
         }
+        for (auto& [path, text] : settingsWere)
+            writeText(path, text);
     };
+
+    // As after a power cut, but the next time the app opens, the system turns its own files down for a while, as a real console has been seen
+    // to for a few seconds at start-up. That's taken to mean neither that it's being set up afresh, nor that the last job left nothing to deal with.
+    auto refusedAtStart = [&] {
+        auto console = freshConsole();
+        {
+            HostPlatform platform(root, keys, console.get());
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            person.waitUntilIdle();
+            person.press(ButtonX);
+            person.press(ButtonA);
+            person.waitFor([&] { return app.snapshot().label.find("Checking every byte") == 0 || !app.busy(); }, 600);
+            console->losePowerAt(1);
+            person.waitUntilIdle();
+        }
+        console->losePowerAt(0);
+        std::string settingsHere = root + "/data/settings.txt", journalHere = root + "/data/journal/journal.txt";
+        report("a power cut while checking leaves a journal", sys::exists(journalHere));
+        // The app keeps its settings in two places, and the other one isn't turned down.
+        if (!sys::exists(root + "/config/settings.txt"))
+            writeText(root + "/config/settings.txt", readText(settingsHere));
+        _putenv_s("HBP_TEST_REFUSE", (settingsHere + "|" + journalHere).c_str());
+        auto restarted = std::make_unique<SimConsole>(consoleFolder, keyset);
+        appearance(*restarted);
+        HostPlatform platform(root, keys, restarted.get());
+        App app(platform);
+        app.start();
+        Person person(app, shots);
+        person.settle();
+        person.waitUntilIdle();
+        report("with its own files turned down as it opens, the welcome doesn't come back", app.snapshot().screen != "Welcome", app.snapshot().screen);
+        report("it says what the last job left will be dealt with before anything is replaced", app.snapshot().dialogText.find("before anything is replaced") != std::string::npos,
+            app.snapshot().dialog + ": " + app.snapshot().dialogText);
+        person.shot("real_refused_at_start");
+        _putenv_s("HBP_TEST_REFUSE", "");
+        report("and the journal is still there", sys::exists(journalHere));
+        if (!app.snapshot().dialog.empty())
+            person.press(ButtonA);
+        person.waitUntilIdle();
+        // Once the files are let through, the next job deals with the last one first.
+        person.press(ButtonX);
+        person.waitFor([&] { return !app.snapshot().dialog.empty(); }, 60);
+        bool asked = app.snapshot().dialog.find("Compress") == 0;
+        report("compressing again is asked about", asked, app.snapshot().dialog);
+        if (asked) {
+            person.press(ButtonA);
+            person.waitUntilIdle();
+        }
+        healthy(*restarted, "once its files are let through and a job has run");
+        // Back to the list from what the job did.
+        if (app.snapshot().screen == "Results") {
+            person.press(ButtonA);
+            person.settle();
+        }
+
+        // A folder the system turns down while the SD card is gone through is tried again at the end, and if it's still turned down, the log
+        // names it rather than passing it off as empty.
+        std::string turnedDown = root + "/sd/turned down";
+        sys::makeDirectories(turnedDown);
+        _putenv_s("HBP_TEST_REFUSE", turnedDown.c_str());
+        goToTab(person, app, 1);
+        person.waitUntilIdle();
+        chooseInMenu(person, app, "Refresh the list");
+        person.waitFor([&] { return app.snapshot().scanning; }, 10);
+        person.waitUntilIdle();
+        _putenv_s("HBP_TEST_REFUSE", "");
+        std::string log = readText(root + "/data/log.txt");
+        report("a folder the system turns down is tried again at the end", log.find("Trying 1 folders again that the system turned down") != std::string::npos);
+        report("and the log names it rather than passing it off as empty", log.find("Couldn't look in 1 folders") != std::string::npos && log.find("turned down") != std::string::npos);
+        sys::removeTree(turnedDown);
+    };
+
+    // A game file installed from here is done, until its game goes from the console, whether it's uninstalled from here or from anywhere else:
+    // then it's to do again, ticked, without the list being looked for again. It used to stay as installed until then.
+    auto goneFromConsole = [&] {
+        wipeData(root);
+        std::string games = root + "/sd/games", consoleHere = root + "/console_gone", keptAside = root + "/games kept aside";
+        // What's on the card for the other checks is put back afterwards, as they go on from it.
+        sys::removeTree(keptAside);
+        if (sys::isDirectory(games))
+            sys::renameFile(games, keptAside);
+        sys::removeTree(games);
+        sys::removeTree(consoleHere);
+        sys::makeDirectories(games);
+        {
+            Bytes bytes = readWhole(nsps.size() > 2 ? nsps[2] : nsps[0]);
+            sys::File out(games + "/Gone Test.nsp", sys::File::Mode::Create);
+            out.write(0, bytes.data(), bytes.size());
+        }
+        writeText(root + "/data/settings.txt", "welcomed=1\nproblemsasked=1\nmeasureall=0\ndeleteasked=1\ninstallgamefiles=0\nminimumsaving=0\ncheckwritten=0\nhidecompressed=0\nwritelog=1\n"
+                                               "frompcnetwork=0\nfrompccable=0\nnspfolder=" + games + "\n");
+        auto fileRow = [&](App& app) {
+            for (auto& row : app.snapshot().all) {
+                if (row.tab == 1 && row.mainFile.find("[LZ4]") != std::string::npos)
+                    return row;
+            }
+            return App::FullRow{};
+        };
+        auto said = [](const App::FullRow& row) {
+            return format("%s: %s, %s, ticked %d, to do %d, done %d", row.mainFile.c_str(), row.second.c_str(), row.status.c_str(), row.ticked ? 1 : 0, row.inToDo ? 1 : 0, row.inDone ? 1 : 0);
+        };
+        // X waits for whatever's going on to give way before it asks, so the question is waited for, and what was asked is said.
+        auto doTheTicked = [&](Person& person, App& app) {
+            person.press(ButtonX);
+            person.waitFor([&] { return !app.snapshot().dialog.empty(); }, 60);
+            std::string asked = app.snapshot().dialog;
+            person.press(ButtonA);
+            person.waitUntilIdle();
+            std::string outcome = app.snapshot().resultsTitle;
+            for (auto& line : app.snapshot().results)
+                outcome += " | " + line;
+            if (app.snapshot().screen == "Results")
+                person.press(ButtonA);
+            person.settle();
+            return asked + " -> " + outcome;
+        };
+        {
+            auto console = std::make_unique<SimConsole>(consoleHere, keyset);
+            HostPlatform platform(root, keys, console.get());
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            person.waitUntilIdle();
+            goToTab(person, app, 1);
+            person.waitUntilIdle();
+            person.settle();
+            // A compressed NSP of it first, then installed from that.
+            std::string made = doTheTicked(person, app);
+            report("gone from the console: a compressed NSP of the game gets made", made.find("-> Finished") != std::string::npos, made);
+            goToOption(person, app, "Game files and folders");
+            person.press(ButtonRight);
+            goToTab(person, app, 1);
+            person.waitUntilIdle();
+            person.settle();
+            App::FullRow row = fileRow(app);
+            report("it's ready to install", row.status == "Ready to install" && row.ticked, said(row));
+            std::string installed = doTheTicked(person, app);
+            row = fileRow(app);
+            report("installed, it's done", row.inDone && !row.inToDo && console->listApplications().size() == 1, installed + "; " + said(row));
+
+            goToTab(person, app, 0);
+            person.waitUntilIdle();
+            person.settle();
+            chooseInMenu(person, app, "Uninstall this game");
+            person.press(ButtonRight);
+            person.press(ButtonA);
+            person.waitUntilIdle();
+            if (app.snapshot().screen == "Results")
+                person.press(ButtonA);
+            person.settle();
+            goToTab(person, app, 1);
+            person.waitUntilIdle();
+            person.settle();
+            row = fileRow(app);
+            report("uninstalled from here, its file is to do again, and ticked", console->listApplications().empty() && row.inToDo && !row.inDone && row.ticked &&
+                row.status == "Ready to install", said(row));
+
+            std::string again = doTheTicked(person, app);
+            report("installed again", console->listApplications().size() == 1, again + "; " + said(fileRow(app)));
+        }
+        // Then uninstalled while the app is closed, as from the HOME menu.
+        {
+            SimConsole console(consoleHere, keyset);
+            for (u64 application : console.listApplications()) {
+                InstalledGame game = console.describe(application);
+                console.setRecords(application, {});
+                std::set<std::string> gone;
+                for (auto& meta : game.metas) {
+                    console.removeMeta(meta.storage, meta.key);
+                    for (auto& content : meta.contents) {
+                        if (gone.insert(content.id.hex()).second && console.hasContent(meta.storage, content.id))
+                            console.deleteContent(meta.storage, content.id);
+                    }
+                }
+            }
+        }
+        {
+            auto console = std::make_unique<SimConsole>(consoleHere, keyset);
+            HostPlatform platform(root, keys, console.get());
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            person.waitUntilIdle();
+            goToTab(person, app, 1);
+            person.waitUntilIdle();
+            person.settle();
+            App::FullRow row = fileRow(app);
+            report("uninstalled elsewhere, its file is to do again as the app opens, without looking again", console->listApplications().empty() && row.inToDo &&
+                !row.inDone && row.ticked && row.status == "Ready to install", said(row));
+        }
+        sys::removeTree(consoleHere);
+        sys::removeTree(games);
+        if (sys::isDirectory(keptAside))
+            sys::renameFile(keptAside, games);
+    };
+
+    if (getenv("HBP_TEST_ONLY_GONE")) {
+        goneFromConsole();
+        printf("%d passed, %d failed\n", g_passes, g_failures);
+        return g_failures > 0 ? 1 : 0;
+    }
+
+    // Only that, for when that's all that needs trying.
+    if (getenv("HBP_TEST_ONLY_REFUSED")) {
+        refusedAtStart();
+        printf("%d passed, %d failed\n", g_passes, g_failures);
+        return g_failures > 0 ? 1 : 0;
+    }
 
     // Only that, for when that's all that needs trying.
     if (getenv("HBP_TEST_ONLY_WAITING")) {
@@ -1296,7 +1339,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
     {
         std::string kept = readText(root + "/data/settings.txt");
         std::string keptElsewhere = readText(root + "/config/settings.txt");
-        writeText(root + "/data/settings.txt", "welcomed=1\ninstallgamefiles=0\nfrompcnetwork=0\nfrompccable=0\n");
+        writeText(root + "/data/settings.txt", "welcomed=1\nproblemsasked=1\nmeasureall=0\ndeleteasked=1\ninstallgamefiles=0\nfrompcnetwork=0\nfrompccable=0\n");
         sys::removeFile(root + "/config/settings.txt");
         int games;
         {
@@ -1315,12 +1358,29 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
                 noneShown = noneShown && !row.compressed;
             report("games already compressed are hidden to begin with", noneShown, format("%d shown, %d hidden of %d", (int)snapshot.rows.size(), hiddenNow, games));
             person.shot("real_all_compressed_hidden");
-            bool offered = goToMenuRow(person, app, format("Show the games that are done (%d)", hiddenNow));
-            report("and the + menu offers to show them", offered);
-            if (offered) {
-                person.press(ButtonB);
-                person.press(ButtonB);
-            }
+            // Going down the list with the stick, it's easily pushed a little to one side, which mustn't change the view.
+            InputState diagonal;
+            diagonal.held = ButtonDown;
+            person.frame(diagonal);
+            diagonal.held = ButtonDown | ButtonRight;
+            person.frame(diagonal);
+            person.settle(20);
+            person.press(ButtonDown | ButtonLeft);
+            report("pushing right or left on the way down doesn't change the view", app.snapshot().views[0] == "To do", app.snapshot().views[0]);
+            person.press(ButtonRight);
+            App::Snapshot done = app.snapshot();
+            bool allDone = (int)done.rows.size() == hiddenNow;
+            for (auto& row : done.rows)
+                allDone = allDone && row.compressed;
+            report("right shows them, under Done", done.views[0] == "Done" && allDone, format("%s, %d shown of %d", done.views[0].c_str(), (int)done.rows.size(), hiddenNow));
+            person.shot("real_done_view");
+            person.press(ButtonRight);
+            report("and then everything", app.snapshot().views[0] == "Everything" && (int)app.snapshot().rows.size() == games);
+            person.press(ButtonRight);
+            report("and nothing further right", app.snapshot().views[0] == "Everything");
+            person.press(ButtonLeft);
+            person.press(ButtonLeft);
+            report("and left goes back to what's to do", app.snapshot().views[0] == "To do" && app.snapshot().rows.size() == snapshot.rows.size());
             goToOption(person, app, "Hide games that are done");
             person.press(ButtonRight);
             goToTab(person, app, 0);
@@ -1332,7 +1392,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
 
         // What's just been compressed goes the same way.
         auto console = freshConsole();
-        writeText(root + "/data/settings.txt", "welcomed=1\ninstallgamefiles=0\nminimumsaving=0\nfrompcnetwork=0\nfrompccable=0\n");
+        writeText(root + "/data/settings.txt", "welcomed=1\nproblemsasked=1\nmeasureall=0\ndeleteasked=1\ninstallgamefiles=0\nminimumsaving=0\nfrompcnetwork=0\nfrompccable=0\n");
         sys::removeFile(root + "/config/settings.txt");
         games = (int)console->listApplications().size();
         HostPlatform platform(root, keys, console.get());
@@ -1398,9 +1458,11 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         raw[0x0C] = Cnmt::MetaApplication;
         wr16(&raw[0x0E], 0x10);
         wr32(&raw[0x2C], 0x50000);
+        raw[0x14] = Cnmt::AttributeCompacted | 1;
         ContentMeta meta = ContentMeta::parse(raw, "a made up one");
         Bytes rebuilt = meta.rebuild(0, 0, {});
         report("a rebuilt game doesn't ask for a newer version of itself", rd32(&rebuilt[0x2C]) == 0, format("%u", rd32(&rebuilt[0x2C])));
+        report("or say it needs its update to be whole", rebuilt[0x14] == 1, format("%02x", rebuilt[0x14]));
 
         auto console = freshConsole();
         HostPlatform platform(root, keys, console.get());
@@ -1421,7 +1483,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         sys::removeFile(root + "/data/settings.txt");
         sys::removeFile(root + "/data/settings.txt.new");
         sys::makeDirectories(root + "/config");
-        writeText(root + "/config/settings.txt", "welcomed=1\ninstallgamefiles=0\nend\n");
+        writeText(root + "/config/settings.txt", "welcomed=1\nproblemsasked=1\nmeasureall=0\ndeleteasked=1\ninstallgamefiles=0\nend\n");
         HostPlatform platform(root, keys, console.get());
         App app(platform);
         app.start();
@@ -1554,7 +1616,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
     // Settings and the menu stay short to begin with.
     {
         auto console = freshConsole();
-        writeText(root + "/data/settings.txt", "welcomed=1\ninstallgamefiles=0\nfrompcnetwork=0\nfrompccable=0\n");
+        writeText(root + "/data/settings.txt", "welcomed=1\nproblemsasked=1\nmeasureall=0\ndeleteasked=1\ninstallgamefiles=0\nfrompcnetwork=0\nfrompccable=0\n");
         sys::removeFile(root + "/config/settings.txt");
         HostPlatform platform(root, keys, console.get());
         App app(platform);
@@ -1565,7 +1627,8 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         person.shot("real_options_short");
         size_t few = app.snapshot().options.size();
         report("there's a log to begin with", sys::exists(root + "/data/log.txt"));
-        report("the settings are short to begin with", few <= 8 && optionValue(app, "Compression level") == "(no such option)", format("%d", (int)few));
+        // Analysis is among them, as what a first look isn't sure of may save more, and that's where a thorough one is chosen.
+        report("the settings are short to begin with", few <= 9 && optionValue(app, "Compression level") == "(no such option)", format("%d", (int)few));
         goToOption(person, app, "More settings");
         person.press(ButtonA);
         person.settle();
@@ -1720,6 +1783,44 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         startOver(root);
     }
 
+    // An NSP saved of an installed game leaves the game as it was, on the list, and the NSP is on Game files ready to install, as the
+    // installed game isn't compressed. Done games hidden, as they are to begin with.
+    {
+        auto console = freshConsole();
+        sys::renameFile(root + "/sd/games", root + "/games kept aside");
+        sys::makeDirectories(root + "/sd/games");
+        writeText(root + "/data/settings.txt", "welcomed=1\nproblemsasked=1\nmeasureall=0\ndeleteasked=1\nreplace=0\ninstallgamefiles=1\nminimumsaving=0\ncheckwritten=1\nhidecompressed=1\nmoresettings=1\nwritelog=1\nfrompcnetwork=0\nfrompccable=0\nnspfolder=" + root + "/sd/games\n");
+        HostPlatform platform(root, keys, console.get());
+        App app(platform);
+        app.start();
+        Person person(app, shots);
+        person.waitUntilIdle();
+        size_t before = app.snapshot().rows.size();
+        if (app.snapshot().tickHint == "Tick all")
+            person.press(ButtonY);
+        person.press(ButtonX);
+        person.waitFor([&] { return !app.snapshot().dialog.empty(); }, 30);
+        person.press(ButtonA);
+        person.waitUntilIdle();
+        person.press(ButtonA);
+        person.waitUntilIdle();
+        report("installed games an NSP was saved of are still on the list", app.snapshot().rows.size() == before, format("%d of %d", (int)app.snapshot().rows.size(), (int)before));
+        goToTab(person, app, 1);
+        person.waitUntilIdle();
+        int ready = 0;
+        std::string seen;
+        for (auto& row : app.snapshot().rows) {
+            seen += row.name + ": " + row.note + " / " + row.detail + "; ";
+            ready += row.ticked ? 1 : 0;
+        }
+        report("and the NSPs are on Game files, ticked to install", ready > 0, seen);
+        report("where X says Install, which is what it does", app.snapshot().actionWord == "Install", app.snapshot().actionWord);
+        person.shot("real_saved_then_listed");
+        sys::removeTree(root + "/sd/games");
+        sys::renameFile(root + "/games kept aside", root + "/sd/games");
+        startOver(root);
+    }
+
     // Stopping part way through.
     {
         auto console = freshConsole();
@@ -1780,6 +1881,8 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         person.press(ButtonA);
         healthy(*restarted, "after a power cut");
     }
+    refusedAtStart();
+    goneFromConsole();
 
     // The rule, and ticking by hand.
     {
@@ -1792,7 +1895,8 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             person.waitUntilIdle();
         }
 
-        // These games save too much for the rule to apply, so the answers are made smaller than they were.
+        // These games save too much for the rule to apply, so the answers are made smaller than they were. They're taken as measured: a
+        // first look under the minimum doesn't leave a game out, it leaves it not sure yet, unticked until it's measured.
         std::string answers = readText(root + "/data/analysis.txt"), changed;
         size_t position = 0;
         while (position < answers.size()) {
@@ -1802,7 +1906,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             long long input, output, margin, romfs, stored;
             size_t tab = line.find('\t');
             if (tab != std::string::npos && sscanf(line.c_str() + tab + 1, "%lld %lld %lld %lld %lld", &input, &output, &margin, &romfs, &stored) == 5)
-                line = line.substr(0, tab + 1) + format("%lld %lld %lld %lld %lld 0", input, input * 8 / 10, margin, romfs, stored);
+                line = line.substr(0, tab + 1) + format("%lld %lld %lld %lld %lld 0 1", input, input * 8 / 10, margin, romfs, stored);
             changed += line + "\n";
         }
         writeText(root + "/data/analysis.txt", changed);
@@ -2120,6 +2224,27 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
                 planted = line;
         }
         writeText(root + "/data/opening.txt", "Opening\n" + planted + "\n");
+        // Atmosphère's reports of what crashed: a recent one with half a key in a register and the whole of it in what it
+        // copied out of memory, one of a fatal error, and one from long ago.
+        std::string headerKey;
+        for (char c : planted.substr(planted.find('=') + 1)) {
+            if (isxdigit((unsigned char)c))
+                headerKey += (char)toupper((unsigned char)c);
+        }
+        std::string backwards;
+        for (size_t i = 16; i >= 2; i -= 2)
+            backwards += headerKey.substr(i - 2, 2);
+        std::string dump = "    0000000000000000:";
+        for (size_t i = 0; i + 2 <= headerKey.size() && i < 32; i += 2)
+            dump += " " + headerKey.substr(i, 2);
+        long long now = (long long)time(nullptr);
+        sys::makeDirectories(root + "/atmosphere/crash_reports");
+        sys::makeDirectories(root + "/atmosphere/fatal_reports");
+        writeText(root + format("/atmosphere/crash_reports/%011lld_0100000000001000.log", now - 60),
+            "Atmosph\xC3\xA8re Crash Report (v1.12.1)\nCrash Report:\n    Title ID:          0100000000001000\nCrashed Thread Info:\n    Registers:\n        X0:  0x" +
+            backwards + "\n        X1:  0x0000000000000001\n    Stack Dump:\n" + dump + "\n");
+        writeText(root + format("/atmosphere/fatal_reports/%011lld_010041544d530000.log", now - 120), "Atmosph\xC3\xA8re Fatal Report (v1.12.1):\nResult: 0x1ffe (2162-0002)\n");
+        writeText(root + format("/atmosphere/crash_reports/%011lld_0100000000002000.log", now - 90LL * 24 * 3600), "Long ago\n");
         HostPlatform platform(root, keys, console.get());
         App app(platform);
         app.start();
@@ -2131,7 +2256,27 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         person.shot("real_help_topic");
         person.press(ButtonA);
 
+        // Cancelling the keyboard cancels the report, and B on the question after it neither sends nor saves it: B on the keyboard had it go.
+        auto confirmReport = [&](const char* asked) {
+            bool ok = app.snapshot().dialog == asked;
+            report(std::string("it's asked first: ") + asked, ok, app.snapshot().dialog);
+            if (ok)
+                person.press(ButtonA);
+        };
+        sys::removeFile(root + "/data/report.txt");
+        platform.keyboardCancelled = true;
         chooseInMenu(person, app, "Report a problem");
+        person.settle();
+        report("cancelling the keyboard cancels the report", app.snapshot().dialog.empty() && !sys::exists(root + "/data/report.txt"), app.snapshot().dialog);
+        platform.keyboardCancelled = false;
+        chooseInMenu(person, app, "Report a problem");
+        report("a report is asked about before it goes anywhere", app.snapshot().dialog == "Save this report?", app.snapshot().dialog);
+        person.shot("real_report_asked");
+        person.press(ButtonB);
+        person.settle();
+        report("and B there doesn't save or send it", app.snapshot().dialog.empty() && !sys::exists(root + "/data/report.txt"), app.snapshot().dialog);
+        chooseInMenu(person, app, "Report a problem");
+        confirmReport("Save this report?");
         report("a report gets saved", app.snapshot().dialog == "Report saved", app.snapshot().dialog + ": " + app.snapshot().dialogText);
         person.shot("real_report_saved");
         person.press(ButtonA);
@@ -2146,10 +2291,471 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         }
         report("with the version, the lists and what was said", saved.find(std::string("hacBrewPackLZ ") + AppVersion) == 0 && saved.find("== Installed games") != std::string::npos && saved.find("== The last") != std::string::npos);
         report("and no key in it, even one put where it's read from", !planted.empty() && leaked.empty() && saved.find("[key left out]") != std::string::npos, leaked);
+        std::string lowerKey = headerKey, lowerBackwards = backwards;
+        for (auto* s : {&lowerKey, &lowerBackwards}) {
+            for (auto& c : *s)
+                c = (char)tolower((unsigned char)c);
+        }
+        report("with what Atmosph\xC3\xA8re says crashed lately, both kinds", saved.find("Crash Report:") != std::string::npos && saved.find("Result: 0x1ffe") != std::string::npos);
+        report("but not long ago", saved.find("Long ago") == std::string::npos);
+        report("and without what it copied out of memory, or a register holding part of a key",
+            saved.find("lines copied out of memory left out") != std::string::npos && lower.find(lowerBackwards) == std::string::npos &&
+                lower.find(lowerKey.substr(0, 2) + " " + lowerKey.substr(2, 2) + " " + lowerKey.substr(4, 2)) == std::string::npos &&
+                saved.find("X0:  0x[left out]") != std::string::npos && saved.find("X1:  0x0000000000000001") != std::string::npos,
+            format("dump left out %d, register %d %d, bytes %d, X1 %d", saved.find("lines copied out of memory left out") != std::string::npos,
+                lower.find(lowerBackwards) == std::string::npos, saved.find("X0:  0x[left out]") != std::string::npos,
+                lower.find(lowerKey.substr(0, 2) + " " + lowerKey.substr(2, 2) + " " + lowerKey.substr(4, 2)) == std::string::npos,
+                saved.find("X1:  0x0000000000000001") != std::string::npos));
+        // With the report service there, it goes straight to it, with what was typed on the keyboard, and no key in that either.
+        _putenv_s("HBP_TEST_REPORT_SITE", "https://reports.test");
+        platform.online = true;
+        platform.typed = "It froze while compressing";
+        auto outcome = [&](const char* title) {
+            person.waitFor([&] { return !platform.posted.empty() || app.snapshot().dialog == title; }, 30);
+            if (app.snapshot().dialog == "Sending the report")
+                person.press(ButtonA);
+            person.waitFor([&] { return app.snapshot().dialog == title; }, 30);
+            return app.snapshot().dialog == title;
+        };
+        chooseInMenu(person, app, "Report a problem");
+        confirmReport("Send this report?");
+        bool sentOk = outcome("Report sent");
+        std::string sent = platform.posted.empty() ? "" : platform.posted.back().second;
+        report("with the report service there, a report goes to it", sentOk && !platform.posted.empty() && platform.posted.back().first == "https://reports.test/report" &&
+            app.snapshot().dialogText.find("report 1") != std::string::npos, app.snapshot().dialog + ": " + app.snapshot().dialogText);
+        person.shot("real_report_sent");
+        report("with what was typed, and what it is", sent.find("\"said\":\"It froze while compressing\"") != std::string::npos &&
+            sent.find("\"platform\":\"Switch\"") != std::string::npos && sent.find("\"kind\":\"manual\"") != std::string::npos, sent.substr(0, 200));
+        std::string sentLower = sent;
+        for (auto& c : sentLower)
+            c = (char)tolower((unsigned char)c);
+        std::string sentLeak;
+        for (auto& secret : secrets) {
+            if (sentLower.find(secret) != std::string::npos)
+                sentLeak = secret.substr(0, 4) + "...";
+        }
+        report("and no key in what's sent either", sentLeak.empty() && sent.find("[key left out]") != std::string::npos, sentLeak);
+        person.press(ButtonA);
+
+        platform.postReply = "{\"status\":\"fixed\",\"fixedIn\":\"1.5.1\",\"issue\":42,\"id\":2}";
+        platform.posted.clear();
+        chooseInMenu(person, app, "Report a problem");
+        confirmReport("Send this report?");
+        report("a known problem says what fixes it", outcome("A known problem") && app.snapshot().dialogText.find("1.5.1") != std::string::npos,
+            app.snapshot().dialog + ": " + app.snapshot().dialogText);
+        person.press(ButtonA);
+
+        platform.postCode = 429;
+        platform.postReply = "{\"error\":\"too many reports for now, try again later\"}";
+        platform.posted.clear();
+        sys::removeFile(root + "/data/report.txt");
+        chooseInMenu(person, app, "Report a problem");
+        confirmReport("Send this report?");
+        bool turnedAway = outcome("Report saved instead");
+        std::string savedInstead = sys::exists(root + "/data/report.txt") ? readText(root + "/data/report.txt") : "";
+        report("turned away, it says why and saves it, with what was typed first", turnedAway && app.snapshot().dialogText.find("too many reports") != std::string::npos &&
+            savedInstead.rfind("What I was doing: It froze while compressing", 0) == 0, app.snapshot().dialog + ": " + app.snapshot().dialogText);
+        person.press(ButtonA);
+
+        platform.online = false;
+        platform.postCode = 200;
+        sys::removeFile(root + "/data/report.txt");
+        chooseInMenu(person, app, "Report a problem");
+        confirmReport("Save this report?");
+        std::string offline = sys::exists(root + "/data/report.txt") ? readText(root + "/data/report.txt") : "";
+        report("with no internet, it's saved as before", app.snapshot().dialog == "Report saved" && offline.rfind("What I was doing: It froze while compressing", 0) == 0,
+            app.snapshot().dialog);
+        person.press(ButtonA);
+        _putenv_s("HBP_TEST_REPORT_SITE", "none");
+        platform.typed.clear();
+        sys::removeTree(root + "/atmosphere");
         sys::removeFile(root + "/data/opening.txt");
     }
 
-    // An official update installed over a game this rebuilt stops it starting, which the list says, and nothing is made of it.
+    // Whoever had the welcome before sending problems to the developer was on it, as on 1.4.3, is asked the once, and either answer is kept.
+    {
+        auto console = freshConsole();
+        std::string settingsPath = root + "/data/settings.txt";
+        std::string settingsWere = sys::exists(settingsPath) ? readText(settingsPath) : "";
+        for (bool send : {false, true}) {
+            // As 1.4.3 left them: welcomed, and nothing said about sending problems. The app goes by either copy, so there's one.
+            writeText(settingsPath, "welcomed=1\ninstallgamefiles=0\nfrompcnetwork=0\nfrompccable=0\n");
+            sys::removeFile(root + "/config/settings.txt");
+            {
+                HostPlatform platform(root, keys, console.get());
+                App app(platform);
+                app.start();
+                Person person(app, shots);
+                person.waitFor([&] { return !app.snapshot().dialog.empty(); }, 10);
+                std::string asked = app.snapshot().dialog;
+                if (!send)
+                    person.shot("real_send_problems_question");
+                report(send ? "asked again, it's the same question" : "someone who had the welcome before is asked about sending problems",
+                    asked == "Send problem reports?", asked + ": " + app.snapshot().dialogText);
+                if (!send)
+                    person.press(ButtonRight);
+                person.press(ButtonA);
+                person.waitUntilIdle();
+                std::string saved = readText(settingsPath);
+                report(send ? "Send them turns it on, and that's kept" : "No thanks leaves it off, and that's kept",
+                    saved.find("problemsasked=1") != std::string::npos && saved.find(send ? "sendproblems=1" : "sendproblems=0") != std::string::npos, saved);
+            }
+            {
+                HostPlatform platform(root, keys, console.get());
+                App app(platform);
+                app.start();
+                Person person(app, shots);
+                person.waitUntilIdle();
+                report(send ? "and then it isn't asked again either" : "and then it isn't asked again", app.snapshot().dialog.empty(), app.snapshot().dialog);
+            }
+        }
+        writeText(settingsPath, settingsWere);
+        sys::removeFile(root + "/config/settings.txt");
+    }
+
+    // Problems the app finds itself go to the developer by itself, once that's agreed to: a game that couldn't be done straight away, and the
+    // app having stopped, or having stopped answering until it was closed, the next time it opens. Each once a version, and counted after
+    // that. A compressed game that stopped with an error since the app was last open is asked about, as is one the console's play history has
+    // closing within moments of starting. Turned off, what was waiting is dropped.
+    if (!nsps.empty()) {
+        auto console = freshConsole();
+        std::string settingsPath = root + "/data/settings.txt";
+        std::string settingsWere = sys::exists(settingsPath) ? readText(settingsPath) : "";
+        writeText(settingsPath, "welcomed=1\nproblemsasked=1\nmeasureall=0\ndeleteasked=1\ninstallgamefiles=0\nminimumsaving=0\nhidecompressed=0\nfrompcnetwork=0\nfrompccable=0\nwritelog=1\nsendproblems=1\n");
+        // The app goes by either copy of its settings, so the other one goes, as it may say otherwise.
+        sys::removeFile(root + "/config/settings.txt");
+        sys::removeTree(root + "/data/reports waiting");
+        sys::removeFile(root + "/data/problems sent.txt");
+        sys::removeTree(root + "/atmosphere");
+        sys::makeDirectories(root + "/atmosphere/crash_reports");
+        _putenv_s("HBP_TEST_REPORT_SITE", "https://reports.test");
+        auto sentTo = [](HostPlatform& platform, const char* where) {
+            std::vector<std::string> found;
+            for (auto& post : platform.posted) {
+                if (post.first == std::string("https://reports.test") + where)
+                    found.push_back(post.second);
+            }
+            return found;
+        };
+        auto opened = [&](HostPlatform& platform, App& app, Person& person, size_t expected) {
+            person.waitFor([&] { return platform.posted.size() >= expected; }, 15);
+            person.waitUntilIdle();
+            sys::sleepMs(300);
+        };
+
+        // Not answering, until it was closed: the note it left goes the next time it opens.
+        writeText(root + "/data/not answering.txt", "Stopped answering while compressing\n\nThe last 2 lines of what the app said:\n[1] Compressing a game\n[2] Writing\n");
+        {
+            HostPlatform platform(root, keys, console.get());
+            platform.online = true;
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            opened(platform, app, person, 1);
+            auto reports = sentTo(platform, "/report");
+            std::string sent = reports.empty() ? "" : reports[0];
+            report("a freeze the app never came out of goes to the developer the next time it opens", reports.size() == 1 && sent.find("\"kind\":\"freeze\"") != std::string::npos &&
+                sent.find("\"title\":\"Stopped answering while compressing\"") != std::string::npos && sent.find("Writing") != std::string::npos &&
+                !sys::exists(root + "/data/not answering.txt"), sent.substr(0, 300));
+        }
+
+        // Stopping on something it didn't expect, which Atmosphère wrote up, goes the next time it opens, with no registers in what it says.
+        long long now = (long long)time(nullptr);
+        std::string crash = "Atmosph\xC3\xA8re Crash Report (v1.7):\nResult:                          0x4A8 (2168-0002)\n\nException Info:\n    Type:                        Data Abort\n"
+            "Crashed Thread Info:\n    Registers:\n        X[00]:                   00000000DEADBEEF\n        LR:                      0000000012345678 (hacBrewPackLZ + 0x1645a0)\n"
+            "        PC:                      0000000012345600 (hacBrewPackLZ + 0x164460)\nModule Info:\n    Module 00:\n        Name:                    hacBrewPackLZ\n";
+        writeText(root + "/data/running.txt", std::to_string(now - 100));
+        writeText(root + format("/atmosphere/crash_reports/%011lld_050e2a436f15f000.log", now - 50), crash);
+        std::string crashFingerprint;
+        {
+            HostPlatform platform(root, keys, console.get());
+            platform.online = true;
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            opened(platform, app, person, 1);
+            auto reports = sentTo(platform, "/report");
+            std::string sent = reports.empty() ? "" : reports[0];
+            std::string summary = sent.substr(0, sent.find("\\n\\n"));
+            report("the app having stopped goes the next time it opens, as what Atmosph\xC3\xA8re says of it",
+                reports.size() == 1 && sent.find("\"kind\":\"crash\"") != std::string::npos &&
+                    sent.find("\"title\":\"Stopped: Data Abort at hacBrewPackLZ + 0x164460 (2168-0002)\"") != std::string::npos &&
+                    summary.find("PC: hacBrewPackLZ + 0x164460") != std::string::npos && summary.find("DEADBEEF") == std::string::npos,
+                sent.substr(0, 400));
+            size_t at = sent.find("\"fingerprint\":\"");
+            crashFingerprint = at == std::string::npos ? "" : sent.substr(at + 15, sent.find('"', at + 15) - at - 15);
+        }
+        // The same again, in the same version, is only counted, which goes as a count.
+        writeText(root + "/data/running.txt", std::to_string(now - 20));
+        writeText(root + format("/atmosphere/crash_reports/%011lld_050e2a436f15f000.log", now - 10), crash);
+        {
+            HostPlatform platform(root, keys, console.get());
+            platform.online = true;
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            opened(platform, app, person, 1);
+            auto counted = sentTo(platform, "/seen");
+            report("the same problem again is only counted", sentTo(platform, "/report").empty() && counted.size() == 1 &&
+                counted[0].find("\"count\":1") != std::string::npos && !crashFingerprint.empty() && counted[0].find(crashFingerprint) != std::string::npos,
+                counted.empty() ? std::string("nothing") : counted[0]);
+        }
+        sys::removeTree(root + "/atmosphere");
+        sys::makeDirectories(root + "/atmosphere/crash_reports");
+
+        // Not answering for a while leaves a note, which goes once it answers again.
+        _putenv_s("HBP_TEST_FREEZE_SECONDS", "1");
+        {
+            HostPlatform platform(root, keys, console.get());
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            person.waitUntilIdle();
+            sys::sleepMs(3500);
+            bool noted = sys::exists(root + "/data/not answering.txt");
+            std::string note = noted ? readText(root + "/data/not answering.txt") : "";
+            person.waitUntilIdle();
+            sys::sleepMs(800);
+            person.waitUntilIdle();
+            report("not answering for a while leaves a note of what it was doing, gone once it answers again",
+                noted && note.rfind("Stopped answering while ", 0) == 0 && !sys::exists(root + "/data/not answering.txt"), note.substr(0, 120));
+        }
+        _putenv_s("HBP_TEST_FREEZE_SECONDS", "");
+        report("closing as it should leaves nothing to tell next time", !sys::exists(root + "/data/running.txt") && !sys::exists(root + "/data/not answering.txt"));
+
+        // A game a job can't do goes straight away.
+        _putenv_s("HBP_TEST_PROBLEM", "job");
+        {
+            HostPlatform platform(root, keys, console.get());
+            platform.online = true;
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            person.waitUntilIdle();
+            if (app.snapshot().tickHint == "Tick all")
+                person.press(ButtonY);
+            person.press(ButtonX);
+            person.waitFor([&] { return !app.snapshot().dialog.empty(); }, 30);
+            person.press(ButtonA);
+            person.waitUntilIdle();
+            opened(platform, app, person, 1);
+            auto reports = sentTo(platform, "/report");
+            std::string sent = reports.empty() ? "" : reports[0];
+            report("a game a job couldn't do goes to the developer straight away, without the names of files",
+                reports.size() == 1 && sent.find("\"kind\":\"failed-job\"") != std::string::npos &&
+                    sent.find("\"title\":\"Couldn't write '...' (2002-0002), for the tests") != std::string::npos,
+                sent.substr(0, 300));
+            person.press(ButtonA);
+            person.waitUntilIdle();
+        }
+        _putenv_s("HBP_TEST_PROBLEM", "");
+
+        // A file system the system says is damaged stops the job at the game it happened on, with what to do about it, and nothing more
+        // is written: the other games aren't gone on to.
+        _putenv_s("HBP_TEST_PROBLEM", "damaged");
+        {
+            HostPlatform platform(root, keys, console.get());
+            // Its report goes out here, rather than waiting for the next app, which has a report of its own to check.
+            platform.online = true;
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            person.waitUntilIdle();
+            if (app.snapshot().tickHint == "Tick all")
+                person.press(ButtonY);
+            int ticked = 0;
+            for (auto& row : app.snapshot().rows)
+                ticked += row.ticked ? 1 : 0;
+            person.press(ButtonX);
+            person.waitFor([&] { return !app.snapshot().dialog.empty(); }, 30);
+            person.press(ButtonA);
+            person.waitUntilIdle();
+            auto s = app.snapshot();
+            person.shot("damaged_file_system");
+            report("a damaged file system stops the job at the first game, saying what to do", ticked > 1 && s.resultsTitle == "Stopped: a damaged file system" &&
+                s.results.size() == 1 && s.results[0].find("(2002-4690). The system says the file system it was writing to is damaged") != std::string::npos &&
+                s.results[0].find("H2testw") != std::string::npos,
+                format("%d ticked, %s | %s", ticked, s.resultsTitle.c_str(), s.results.empty() ? "" : s.results[0].c_str()));
+            person.press(ButtonA);
+            person.waitUntilIdle();
+        }
+        // Found by the check that this console reads what's made, nothing is changed, and it says what to do.
+        _putenv_s("HBP_TEST_PROBLEM", "damaged check");
+        {
+            HostPlatform platform(root, keys, console.get());
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            person.waitUntilIdle();
+            if (app.snapshot().tickHint == "Tick all")
+                person.press(ButtonY);
+            person.press(ButtonX);
+            person.waitFor([&] { return !app.snapshot().dialog.empty(); }, 30);
+            person.press(ButtonA);
+            person.waitUntilIdle();
+            auto s = app.snapshot();
+            person.shot("damaged_at_the_check");
+            report("a damaged file system found by the console check changes nothing, saying what to do",
+                s.resultsTitle == "Nothing was changed" && s.results.empty() && s.resultsAdvice.find("is damaged, so nothing more was written") != std::string::npos,
+                s.resultsTitle + " | " + s.resultsDetail + " | " + s.resultsAdvice);
+            person.press(ButtonA);
+            person.waitUntilIdle();
+        }
+        _putenv_s("HBP_TEST_PROBLEM", "");
+
+        // A compressed game that stopped with an error since the app was last open is asked about, and not starting goes to the developer.
+        u64 application = console->listApplications().at(0);
+        {
+            HostPlatform platform(root, keys, console.get());
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            person.waitUntilIdle();
+            if (app.snapshot().tickHint == "Tick all")
+                person.press(ButtonY);
+            person.press(ButtonX);
+            person.waitFor([&] { return !app.snapshot().dialog.empty(); }, 30);
+            person.press(ButtonA);
+            person.waitUntilIdle();
+            person.press(ButtonA);
+            person.waitUntilIdle();
+        }
+        sys::sleepMs(1100);
+        writeText(root + format("/atmosphere/crash_reports/%011lld_%016llx.log", (long long)time(nullptr), (unsigned long long)application),
+            "Atmosph\xC3\xA8re Crash Report (v1.7):\nResult:                          0x4A8 (2168-0002)\n");
+        {
+            HostPlatform platform(root, keys, console.get());
+            platform.online = true;
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            person.waitFor([&] { return app.snapshot().dialog.rfind("Did ", 0) == 0; }, 60);
+            std::string asked = app.snapshot().dialog;
+            person.shot("real_did_it_start");
+            report("a compressed game that stopped with an error since last time is asked about", asked.rfind("Did ", 0) == 0 && asked.back() == '?',
+                asked + ": " + app.snapshot().dialogText);
+            person.press(ButtonRight);
+            person.press(ButtonA);
+            person.waitFor([&] { return !sentTo(platform, "/report").empty(); }, 15);
+            auto reports = sentTo(platform, "/report");
+            std::string sent = reports.empty() ? "" : reports[0];
+            report("not starting says what usually helps, and goes to the developer with the game's name, known by its title ID",
+                app.snapshot().dialog == "What usually helps" && sent.find("\"kind\":\"game-didnt-start\"") != std::string::npos &&
+                    sent.find(format("[%016llX] didn't start after being compressed", (unsigned long long)application)) != std::string::npos &&
+                    sent.find(format("\"fingerprint\":\"game-didnt-start|%016llx\"", (unsigned long long)application)) != std::string::npos,
+                app.snapshot().dialog + " / " + sent.substr(0, 300));
+            person.shot("real_what_usually_helps");
+            person.press(ButtonA);
+            person.waitUntilIdle();
+        }
+        {
+            HostPlatform platform(root, keys, console.get());
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            person.waitUntilIdle();
+            report("and it's only asked the once", app.snapshot().dialog.empty(), app.snapshot().dialog);
+        }
+
+        // A compressed game the console's play history has closing a few seconds after it started is asked about too, though Atmosphère wrote
+        // nothing down, as with the system's error screen or a game that closes by itself. One played for minutes isn't, and it's asked the
+        // once. Each time but the last, the app was last open ten minutes ago, before all the history holds.
+        sys::removeTree(root + "/atmosphere");
+        sys::makeDirectories(root + "/atmosphere/crash_reports");
+        long long tenMinutesAgo = (long long)time(nullptr) - 600;
+        GamePlayed playedForMinutes{application, tenMinutesAgo + 100, tenMinutesAgo + 220};
+        GamePlayed closedSoon{application, tenMinutesAgo + 300, tenMinutesAgo + 303};
+        writeText(root + "/data/last opened.txt", std::to_string(tenMinutesAgo));
+        {
+            HostPlatform platform(root, keys, console.get());
+            platform.played = {playedForMinutes};
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            person.waitUntilIdle();
+            person.settle(120);
+            report("a compressed game the play history has playing for minutes isn't asked about", app.snapshot().dialog.empty(), app.snapshot().dialog);
+        }
+        writeText(root + "/data/last opened.txt", std::to_string(tenMinutesAgo));
+        {
+            HostPlatform platform(root, keys, console.get());
+            platform.played = {playedForMinutes, closedSoon};
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            person.waitFor([&] { return app.snapshot().dialog.rfind("Did ", 0) == 0; }, 60);
+            std::string asked = app.snapshot().dialog, said = app.snapshot().dialogText;
+            person.shot("real_did_it_start_play_history");
+            report("a compressed game the play history has closing 3 seconds after it started is asked about, with nothing from Atmosph\xC3\xA8re",
+                asked.rfind("Did ", 0) == 0 && asked.back() == '?' && said.find("closing 3 seconds after it started") != std::string::npos &&
+                    said.find("Atmosph") == std::string::npos && said.find("Another") == std::string::npos,
+                asked + ": " + said);
+            person.press(ButtonA);
+            person.waitUntilIdle();
+        }
+        {
+            HostPlatform platform(root, keys, console.get());
+            platform.played = {playedForMinutes, closedSoon};
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            person.waitUntilIdle();
+            person.settle(120);
+            report("and that's only asked the once too", app.snapshot().dialog.empty(), app.snapshot().dialog);
+        }
+
+        // With sending off, not starting offers to send it, which goes in the one press, without the keyboard: there's nothing more to say.
+        writeText(settingsPath, "welcomed=1\nproblemsasked=1\nmeasureall=0\ndeleteasked=1\ninstallgamefiles=0\nfrompcnetwork=0\nfrompccable=0\nsendproblems=0\n");
+        sys::removeFile(root + "/config/settings.txt");
+        sys::sleepMs(1100);
+        writeText(root + format("/atmosphere/crash_reports/%011lld_%016llx.log", (long long)time(nullptr), (unsigned long long)application),
+            "Atmosph\xC3\xA8re Crash Report (v1.7):\nResult:                          0x4A8 (2168-0002)\n");
+        {
+            HostPlatform platform(root, keys, console.get());
+            platform.online = true;
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            person.waitFor([&] { return app.snapshot().dialog.rfind("Did ", 0) == 0; }, 60);
+            person.press(ButtonRight);
+            person.press(ButtonA);
+            report("with sending off, not starting offers to send it", app.snapshot().dialog == "What usually helps", app.snapshot().dialog);
+            person.press(ButtonA);
+            person.waitFor([&] { return !sentTo(platform, "/report").empty(); }, 15);
+            auto reports = sentTo(platform, "/report");
+            std::string sent = reports.empty() ? "" : reports[0];
+            report("which goes in the one press, without the keyboard", platform.keyboardOpened == 0 && sent.find("\"kind\":\"game-didnt-start\"") != std::string::npos &&
+                sent.find(format("\"fingerprint\":\"game-didnt-start|%016llx\"", (unsigned long long)application)) != std::string::npos &&
+                sent.find("\"said\":\"\"") != std::string::npos, format("keyboard %d, ", platform.keyboardOpened) + sent.substr(0, 300));
+            person.waitFor([&] { return app.snapshot().dialog == "Report sent"; }, 15);
+            person.press(ButtonA);
+            person.waitUntilIdle();
+        }
+
+        // Turned off, what was waiting is dropped, and nothing goes.
+        sys::makeDirectories(root + "/data/reports waiting");
+        writeText(root + "/data/reports waiting/crash-0123456789ab.txt", "kind=crash\nfingerprint=crash|0123456789ab\ntitle=Stopped\nversion=1\n\nwhat happened\n");
+        writeText(settingsPath, "welcomed=1\nproblemsasked=1\nmeasureall=0\ndeleteasked=1\ninstallgamefiles=0\nfrompcnetwork=0\nfrompccable=0\nsendproblems=0\n");
+        sys::removeFile(root + "/config/settings.txt");
+        {
+            HostPlatform platform(root, keys, console.get());
+            platform.online = true;
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            person.waitFor([&] { return !sys::exists(root + "/data/reports waiting"); }, 10);
+            person.waitUntilIdle();
+            report("turned off, what was waiting is dropped, and nothing goes", !sys::exists(root + "/data/reports waiting") && platform.posted.empty(),
+                format("%d sent", (int)platform.posted.size()));
+        }
+        _putenv_s("HBP_TEST_REPORT_SITE", "none");
+        sys::removeTree(root + "/atmosphere");
+        writeText(settingsPath, settingsWere);
+        sys::removeFile(root + "/config/settings.txt");
+    }
+
+    // An official update installed over a game this rebuilt that's in it already only stops it starting, which the list says, and nothing is
+    // made of it.
     if (nsps.size() >= 4) {
         auto console = freshConsole();
         {
@@ -2179,14 +2785,259 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             std::string seen;
             for (auto& row : app.snapshot().rows) {
                 seen += row.name + ": " + row.note + "; ";
-                if (row.note.find("official update went in") != std::string::npos) {
+                if (row.note.find("no newer than what's in it") != std::string::npos) {
                     flagged++;
                     ticked += row.ticked ? 1 : 0;
                 }
             }
             person.shot("real_updated_over_rebuilt");
-            report("an official update installed over a game this rebuilt is said to stop it starting, on that game alone", flagged == 1 && ticked == 0, seen);
+            report("an official update installed over a game this rebuilt, that's in it already, is said to stop it starting, on that game alone", flagged == 1 && ticked == 0, seen);
         }
+    }
+
+    // A newer official update installed over a game this compressed, the way any installer puts one in, stops it starting until compressing
+    // the game makes it part of it, from the copy, without the original game's file: one title at the update's version, with nothing of the
+    // update left beside it, whose game data is byte for byte what the original game and the update make.
+    if (nsps.size() >= 4) {
+        sys::renameFile(root + "/sd/games", root + "/games kept aside");
+        if (sys::isDirectory(root + "/output"))
+            sys::renameFile(root + "/output", root + "/output kept aside");
+        sys::removeTree(root + "/console11");
+        sys::makeDirectories(root + "/sd/games");
+        wipeData(root);
+        std::string settings = "welcomed=1\nproblemsasked=1\nmeasureall=0\ndeleteasked=1\ncheckwritten=1\nhidecompressed=0\nwritelog=1\nfrompcnetwork=0\nfrompccable=0\n";
+        writeText(root + "/data/settings.txt", settings + "minimumsaving=0\n");
+        SimConsole console(root + "/console11", keyset);
+        console.install({nsps[2]}, Storage::Sd);
+        u64 application = console.listApplications().at(0);
+        std::string key = format("%016llx", (unsigned long long)application);
+        auto installedRow = [&](App& app, App::FullRow& out) {
+            for (auto& row : app.snapshot().all) {
+                if (row.tab == 0 && row.key == key) {
+                    out = row;
+                    return true;
+                }
+            }
+            return false;
+        };
+        auto versions = [&](u32& base, u32& update, bool& patchLeft) {
+            base = update = 0;
+            patchLeft = false;
+            for (auto& meta : console.describe(application).metas) {
+                if (meta.key.type == Cnmt::MetaApplication)
+                    base = meta.key.version;
+                if (meta.key.type == Cnmt::MetaPatch) {
+                    patchLeft = true;
+                    update = meta.key.version;
+                }
+            }
+        };
+        {
+            HostPlatform platform(root, keys, &console);
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            person.waitUntilIdle();
+            person.press(ButtonX);
+            person.waitFor([&] { return !app.snapshot().dialog.empty(); }, 30);
+            person.press(ButtonA);
+            person.waitUntilIdle();
+            report("the base game alone gets compressed, before an update goes in over it", app.snapshot().resultsTitle == "Finished", app.snapshot().resultsTitle);
+        }
+        // The update by itself, as an installer would put it in.
+        console.install({nsps[3]}, Storage::Sd);
+        u32 copyVersion = 0, updateVersion = 0;
+        bool patched = false;
+        versions(copyVersion, updateVersion, patched);
+        // However little making it part of it saves, it's to do: the game doesn't start as it is.
+        writeText(root + "/data/settings.txt", settings + "minimumsaving=50\n");
+        {
+            HostPlatform platform(root, keys, &console);
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            person.waitUntilIdle();
+            App::FullRow before;
+            bool found = installedRow(app, before);
+            report("a newer update installed over a game this compressed is to do and ticked, saying it won't start until it's made part of it",
+                patched && updateVersion > copyVersion && found && before.inToDo && before.ticked && !before.blocked && before.state == "Ready" && before.hasEstimate &&
+                    before.second == "Won't start until its update is made part of it",
+                format("v%u over v%u, ", updateVersion, copyVersion) + before.state + ", " + before.second + format(", ticked %d, saves %s", (int)before.ticked, before.saved.c_str()));
+            person.shot("real_update_installed_over_copy");
+            person.press(ButtonX);
+            person.waitFor([&] { return !app.snapshot().dialog.empty(); }, 30);
+            person.press(ButtonA);
+            person.waitUntilIdle();
+            std::string said;
+            for (auto& line : app.snapshot().results)
+                said += line + "; ";
+            u32 base = 0, update = 0;
+            bool patchLeft = true;
+            versions(base, update, patchLeft);
+            report("and compressing it makes it one title at the update's version, with nothing of the update left beside it",
+                app.snapshot().resultsTitle == "Finished" && base == updateVersion && !patchLeft && console.launchVersions[application] == updateVersion,
+                app.snapshot().resultsTitle + ": " + said + format(" installed v%u, update left %d, launch version %u", base, (int)patchLeft, console.launchVersions[application]));
+            person.shot("real_update_installed_over_copy_done");
+            App::FullRow after;
+            report("and the game's done", installedRow(app, after) && after.inDone && after.state == "Done", after.state + ", " + after.second);
+        }
+        {
+            // What the original game and the update make, read from their files.
+            TitleSet set(keyset);
+            set.add(std::make_shared<FileArchive>(nsps[2]));
+            set.add(std::make_shared<FileArchive>(nsps[3]));
+            set.group();
+            SourcePtr expected;
+            for (auto& job : set.jobs) {
+                for (auto& content : job.contents) {
+                    SectionSource source;
+                    for (int i = 0; i < NcaFile::SectionCount && !expected; i++) {
+                        if (content.type == Cnmt::ContentTypeProgram && job.update && content.sectionAt(i, source) && source.section->fsType() == NcaFsSection::FsRomFs)
+                            expected = source.owner->openRomFsImage(*source.section, source.original);
+                    }
+                }
+            }
+            // What the console has now.
+            SourcePtr installed;
+            TicketStore none(keyset);
+            std::shared_ptr<NcaFile> program;
+            for (auto& meta : console.describe(application).metas) {
+                for (auto& content : meta.contents) {
+                    if (meta.key.type != Cnmt::MetaApplication || content.type != Cnmt::ContentTypeProgram)
+                        continue;
+                    program = std::make_shared<NcaFile>(console.openContent(meta.storage, content.id, content.size), content.id.hex() + ".nca", keyset, none);
+                    for (int i = 0; i < NcaFile::SectionCount && !installed; i++) {
+                        if (program->section(i) && program->section(i)->fsType() == NcaFsSection::FsRomFs)
+                            installed = program->openRomFsImage(*program->section(i), nullptr);
+                    }
+                }
+            }
+            i64 differ = -1;
+            if (expected && installed && expected->length() == installed->length()) {
+                Bytes a(1 << 20), b(1 << 20);
+                for (i64 at = 0; at < expected->length() && differ < 0; at += (i64)a.size()) {
+                    size_t n = (size_t)std::min<i64>((i64)a.size(), expected->length() - at);
+                    expected->read(at, a.data(), n);
+                    installed->read(at, b.data(), n);
+                    if (memcmp(a.data(), b.data(), n) != 0)
+                        differ = at;
+                }
+            }
+            report("and its game data is byte for byte what the original game and the update make", expected && installed && expected->length() == installed->length() && differ < 0,
+                format("%lld and %lld bytes, first difference in the MB at %lld", (long long)(expected ? expected->length() : -1), (long long)(installed ? installed->length() : -1), (long long)differ));
+        }
+        healthy(console, "after an update installed over a compressed game was made part of it");
+        sys::removeTree(root + "/sd/games");
+        sys::renameFile(root + "/games kept aside", root + "/sd/games");
+        sys::removeTree(root + "/output");
+        if (sys::isDirectory(root + "/output kept aside"))
+            sys::renameFile(root + "/output kept aside", root + "/output");
+        sys::removeTree(root + "/console11");
+        startOver(root);
+    }
+
+    // An update file for a game that's installed goes in made part of it, compressed, without the original game's file: over the original
+    // as installed, and over a copy of it this compressed.
+    if (nsps.size() >= 4) {
+        // What's on the card for the other tests is put aside meanwhile, and so is what they made, which has games extracted from
+        // the same game in it, which would be the game.
+        sys::renameFile(root + "/sd/games", root + "/games kept aside");
+        if (sys::isDirectory(root + "/output"))
+            sys::renameFile(root + "/output", root + "/output kept aside");
+        for (bool compressedFirst : {false, true}) {
+            std::string label = compressedFirst ? "over a compressed copy" : "over the original";
+            sys::removeTree(root + "/console10");
+            sys::removeTree(root + "/sd/games");
+            sys::makeDirectories(root + "/sd/games");
+            wipeData(root);
+            writeText(root + "/data/settings.txt", "welcomed=1\nproblemsasked=1\nmeasureall=0\ndeleteasked=1\ninstallgamefiles=1\nminimumsaving=0\ncheckwritten=1\nhidecompressed=0\nmoresettings=1\nwritelog=1\nfrompcnetwork=0\nfrompccable=0\n");
+            SimConsole console(root + "/console10", keyset);
+            console.install({nsps[2]}, Storage::Sd);
+            u64 application = console.listApplications().at(0);
+            if (compressedFirst) {
+                HostPlatform platform(root, keys, &console);
+                App app(platform);
+                app.start();
+                Person person(app, shots);
+                person.waitUntilIdle();
+                person.press(ButtonX);
+                person.waitFor([&] { return !app.snapshot().dialog.empty(); }, 30);
+                person.press(ButtonA);
+                person.waitUntilIdle();
+                report("the base game alone gets compressed first", app.snapshot().resultsTitle == "Finished", app.snapshot().resultsTitle);
+            }
+            {
+                Bytes update = readWhole(nsps[3]);
+                sys::File out(root + "/sd/games/the update.nsp", sys::File::Mode::Create);
+                out.write(0, update.data(), update.size());
+            }
+            HostPlatform platform(root, keys, &console);
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            person.waitUntilIdle();
+            goToTab(person, app, 1);
+            person.waitUntilIdle();
+            std::string seen;
+            bool listed = false;
+            for (auto& row : app.snapshot().rows) {
+                seen += row.name + ": " + row.detail + "; ";
+                listed = listed || row.detail.find("for the installed game") != std::string::npos;
+            }
+            report("an update for an installed game is on Game files, " + label, listed, seen);
+            person.shot(compressedFirst ? "real_update_over_copy" : "real_update_over_original");
+            person.press(ButtonX);
+            person.waitFor([&] { return !app.snapshot().dialog.empty(); }, 30);
+            person.press(ButtonA);
+            person.waitUntilIdle();
+            std::string said;
+            for (auto& line : app.snapshot().results)
+                said += line + "; ";
+            InstalledGame game = console.describe(application);
+            u32 baseVersion = 0;
+            bool patchLeft = false;
+            for (auto& meta : game.metas) {
+                if (meta.key.type == Cnmt::MetaApplication)
+                    baseVersion = meta.key.version;
+                patchLeft = patchLeft || meta.key.type == Cnmt::MetaPatch;
+            }
+            report("and goes in made part of the game, " + label, app.snapshot().resultsTitle == "Finished" && baseVersion > 0 && !patchLeft,
+                app.snapshot().resultsTitle + ": " + said + format(" installed v%u", baseVersion));
+            healthy(console, "after an update went in " + label);
+        }
+        sys::removeTree(root + "/sd/games");
+        sys::renameFile(root + "/games kept aside", root + "/sd/games");
+        sys::removeTree(root + "/output");
+        if (sys::isDirectory(root + "/output kept aside"))
+            sys::renameFile(root + "/output kept aside", root + "/output");
+        sys::removeTree(root + "/console10");
+        startOver(root);
+    }
+
+    // Changing compression works out every game again, one unticked by hand too, and one done already: not only what's ticked.
+    {
+        auto console = freshConsole();
+        HostPlatform platform(root, keys, console.get());
+        App app(platform);
+        app.start();
+        Person person(app, shots);
+        person.waitUntilIdle();
+        person.press(ButtonA);
+        report("a game can be unticked before compression is changed", !app.snapshot().rows.empty() && !app.snapshot().rows[0].ticked);
+        goToOption(person, app, "Compression");
+        person.press(ButtonRight);
+        person.press(ButtonB);
+        person.waitUntilIdle();
+        std::string without;
+        for (auto& row : app.snapshot().rows) {
+            if (!row.hasEstimate)
+                without += row.name + "; ";
+        }
+        report("turning compression off works out every game again, ticked or not", !app.snapshot().rows.empty() && without.empty(), without);
+        goToOption(person, app, "Compression");
+        person.press(ButtonRight);
+        person.press(ButtonB);
+        person.waitUntilIdle();
     }
 
     // Checking for damage.
@@ -2460,7 +3311,66 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         sys::removeFile(root + "/data/list.cache");
     }
 
-    // With compression off, a game with no update has nothing to gain, but it may be ticked for something else.
+    // With compression off, a game in one piece has nothing to gain from a repack, whether it was repacked here or never had an update, so
+    // once repacked, a game is still under Done when the app opens again. Only what had been done since it opened used to be.
+    {
+        auto console = freshConsole();
+        writeText(root + "/data/settings.txt", readText(root + "/data/settings.txt") + "compress=0\n");
+        auto count = [](App& app, int& toDo, int& done, std::string& seen) {
+            toDo = done = 0;
+            seen.clear();
+            for (auto& row : app.snapshot().all) {
+                if (row.tab != 0)
+                    continue;
+                toDo += row.inToDo ? 1 : 0;
+                done += row.inDone ? 1 : 0;
+                seen += row.name + ": " + row.second + (row.ticked ? ", ticked" : "") + "; ";
+            }
+        };
+        int toDo = 0, done = 0;
+        std::string seen;
+        {
+            HostPlatform platform(root, keys, console.get());
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            person.waitUntilIdle();
+            goToTab(person, app, 0);
+            person.waitUntilIdle();
+            person.settle();
+            count(app, toDo, done, seen);
+            report("with compression off, installed games with their update beside them are to do", toDo == 2 && done == 0, seen);
+            person.press(ButtonX);
+            person.waitFor([&] { return !app.snapshot().dialog.empty(); }, 60);
+            report("and repacking them is asked about", app.snapshot().dialog.find("Repack") == 0, app.snapshot().dialog);
+            person.press(ButtonA);
+            person.waitUntilIdle();
+            if (app.snapshot().screen == "Results")
+                person.press(ButtonA);
+            person.settle();
+            count(app, toDo, done, seen);
+            report("once repacked, they're done", toDo == 0 && done == 2, seen);
+        }
+        {
+            HostPlatform platform(root, keys, console.get());
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            person.waitUntilIdle();
+            goToTab(person, app, 0);
+            person.waitUntilIdle();
+            person.settle();
+            count(app, toDo, done, seen);
+            report("and when the app opens again, they're still done, in one piece with nothing to gain", toDo == 0 && done == 2 && seen.find("no update") != std::string::npos, seen);
+            person.shot("real_repacked_reopened");
+        }
+        healthy(*console, "after repacking with compression off and opening again");
+        startOver(root);
+        sys::removeFile(root + "/data/list.cache");
+    }
+
+    // With compression off, a game with no update has nothing to gain: it starts unticked, under Done, saying why. Ticked by hand, it may be
+    // for something else, so it's asked about.
     {
         const std::string& alone = nsps.size() > 2 ? nsps[2] : nsps[0];
         sys::removeTree(root + "/sd/games");
@@ -2483,13 +3393,30 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         goToTab(person, app, 1);
         person.waitUntilIdle();
         person.settle();
+        App::FullRow lone;
+        for (auto& row : app.snapshot().all) {
+            if (row.tab == 1 && row.mainFile == copied)
+                lone = row;
+        }
+        // The row says where the file is, so it only has room for the start of why: the rest is in About this game.
+        report("with compression off, a game with no update starts unticked, under Done, saying why", lone.mainFile == copied && !lone.ticked && lone.inDone && !lone.inToDo &&
+            lone.second.find("Nothing to gain") == 0, format("ticked %d, to do %d, done %d: %s", lone.ticked ? 1 : 0, lone.inToDo ? 1 : 0, lone.inDone ? 1 : 0, lone.second.c_str()));
+        // It starts on Everything, as games that are done aren't hidden here, and Done is just to the left of it.
+        std::string from = app.snapshot().views[1];
+        person.press(ButtonLeft);
+        std::string went = app.snapshot().views[1];
+        person.press(ButtonRight);
+        report("and Done is there to go to, with compression off too", from == "Everything" && went == "Done" && app.snapshot().views[1] == "Everything", from + " -> " + went);
         // With nothing saved to go by, Y only goes between all and none, and four times round leaves it as it was.
         std::string offered;
         for (int i = 0; i < 4; i++) {
             offered += app.snapshot().tickHint + "; ";
             person.press(ButtonY);
         }
-        report("with compression off, Y doesn't offer what's worth it", offered.find("Worth it") == std::string::npos && !app.snapshot().rows.empty() && app.snapshot().rows[0].ticked, offered);
+        report("with compression off, Y doesn't offer what's worth it", offered.find("Worth it") == std::string::npos && !app.snapshot().rows.empty() && !app.snapshot().rows[0].ticked, offered);
+        // Ticked by hand, then.
+        person.press(ButtonA);
+        report("it can be ticked by hand", !app.snapshot().rows.empty() && app.snapshot().rows[0].ticked);
         person.press(ButtonX);
         App::Snapshot asked = app.snapshot();
         report("a game with no update gets asked about", asked.dialog.find("no update") != std::string::npos, asked.dialog);
@@ -2571,9 +3498,10 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             person.waitUntilIdle();
             person.settle();
             report("a compressed copy as new takes the original's place", app.snapshot().rows.size() == 1 && app.snapshot().rows[0].compressed && app.snapshot().rows[0].notes == 1);
-            chooseInMenu(person, app, "Hide the games that are done");
+            for (int i = 0; i < 3 && app.snapshot().views[1] != "To do"; i++)
+                person.press(ButtonLeft);
             person.settle();
-            report("and hiding compressed games hides it", app.snapshot().rows.empty() && app.snapshot().compressedHidden == 1,
+            report("and showing what's to do leaves it off", app.snapshot().rows.empty() && app.snapshot().compressedHidden == 1,
                    [&] {
                        std::string what = format("%d rows, %d hidden", (int)app.snapshot().rows.size(), app.snapshot().compressedHidden);
                        for (auto& row : app.snapshot().rows)
@@ -2678,6 +3606,28 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         person.waitUntilIdle();
         person.settle();
         report("only what was made of it is left", app.snapshot().rows.size() == 1, format("%d", (int)app.snapshot().rows.size()));
+
+        // With compression off, repacking it would only uncompress it: it says how big that comes out, starts unticked, and ticked by
+        // hand, it isn't asked about as coming out the same size.
+        goToOption(person, app, "Compression");
+        person.press(ButtonRight);
+        goToTab(person, app, 1);
+        person.waitUntilIdle();
+        person.settle();
+        App::Snapshot off = app.snapshot();
+        bool grows = off.rows.size() == 1 && off.rows[0].hasEstimate && off.rows[0].after > off.rows[0].now;
+        report("with compression off, a compressed file says it would grow", grows && !off.rows[0].ticked && off.rows[0].note.find("grow") != std::string::npos,
+               off.rows.empty() ? std::string("none") : format("%lld now, %lld after, ticked %d: %s", (long long)off.rows[0].now, (long long)off.rows[0].after, off.rows[0].ticked ? 1 : 0, off.rows[0].note.c_str()));
+        person.press(ButtonA);
+        person.press(ButtonX);
+        report("and ticked by hand, it isn't called the same size", app.snapshot().dialog.find("no update") == std::string::npos && !app.snapshot().dialog.empty(), app.snapshot().dialog);
+        person.press(ButtonB);
+        goToOption(person, app, "Compression");
+        person.press(ButtonRight);
+        goToTab(person, app, 1);
+        person.waitUntilIdle();
+        person.settle();
+
         person.press(ButtonY);
         if (!app.snapshot().rows.empty() && !app.snapshot().rows[0].ticked)
             person.press(ButtonY);
@@ -3040,7 +3990,8 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             App app(platform);
             app.start();
             Person person(app, shots);
-            person.waitFor([&] { return app.snapshot().analyzing; }, 60);
+            // While a list is still being looked through, B stops that, so it waits for the lists, with analyzing still going.
+            person.waitFor([&] { return app.snapshot().analyzing && !app.snapshot().scanning; }, 60);
             person.press(ButtonB);
             report("B while it's analyzing asks", app.snapshot().dialog == "Quit hacBrewPackLZ?" && app.snapshot().dialogText.find("analyzing") != std::string::npos, app.snapshot().dialog);
             person.shot("real_quit_question");
@@ -3119,10 +4070,10 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
                 report("refreshing finds what's new", app.snapshot().rows.size() == 1, format("%d", (int)app.snapshot().rows.size()));
             }
 
-            // L and R only go between the lists: the settings are only come to on purpose, from the + menu.
+            // L and R only go between the overview and the lists: the settings are only come to on purpose, from the + menu.
             goToTab(person, app, 0);
             person.press(ButtonL);
-            report("L from the first list goes round to the other list, not the settings", app.snapshot().tab == 1 && app.snapshot().screen == "Main", app.snapshot().screen);
+            report("L from the first list goes to the overview, not the settings", app.snapshot().overview && app.snapshot().screen == "Main", app.snapshot().screen);
             person.press(ButtonR);
             report("and R back round", app.snapshot().tab == 0, format("%d", app.snapshot().tab));
             report("the + menu has the settings", chooseInMenu(person, app, "Settings ...") && app.snapshot().screen == "Options", app.snapshot().screen);
@@ -3359,7 +4310,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             platform.online = true;
             platform.program = program;
             sys::makeDirectories(root + "/data");
-            writeText(root + "/data/settings.txt", "updates=0\nmoresettings=1\nwritelog=1\n");
+            writeText(root + "/data/settings.txt", "updates=0\nmoresettings=1\nwritelog=1\nmeasureall=0\ndeleteasked=1\n");
             std::string text = "[{\"name\":\"hacBrewPackLZ 9.9.9\",\"tag_name\":\"v9.9.9\",\"description\":\"\"}]";
             platform.web[listing] = Bytes(text.begin(), text.end());
             platform.web[base + "hacbrewpacklz-update.txt"] = readWhole(dir + "/hacbrewpacklz-update.txt");
@@ -3664,6 +4615,8 @@ int main(int argc, char** argv) {
         else
             plain.push_back(arg);
     }
+    // Nowhere to send reports, other than the stand-in a test gives it.
+    _putenv_s("HBP_TEST_REPORT_SITE", "none");
     try {
         if (plain.size() == 2 && plain[0] == "icon")
             return writeIcon(plain[1]);
@@ -3679,6 +4632,18 @@ int main(int argc, char** argv) {
         sys::makeDirectories(plain[1]);
         if (plain[2] == "demo")
             return runDemo(keys, plain[0], plain[1]);
+        if (plain[2] == "check") {
+            // An optional seed and number of steps, then the files.
+            size_t next = 3;
+            auto number = [&](unsigned fallback) {
+                if (next < plain.size() && !plain[next].empty() && std::all_of(plain[next].begin(), plain[next].end(), ::isdigit))
+                    return (unsigned)strtoul(plain[next++].c_str(), nullptr, 10);
+                return fallback;
+            };
+            unsigned seed = number(1);
+            int steps = (int)number(12);
+            return runCheck(keys, plain[0], plain[1], seed, steps, std::vector<std::string>(plain.begin() + (long)next, plain.end()));
+        }
         return runReal(keys, plain[0], plain[1], std::vector<std::string>(plain.begin() + 3, plain.end()));
     } catch (const std::exception& e) {
         printf("FAIL  %s\n", e.what());

@@ -68,6 +68,14 @@ i64 replaceAll(SimConsole& console, const Keyset& keyset, const std::string& jou
 
 }  // namespace
 
+void setTestEnv(const char* name, const std::string& value) {
+#ifdef _WIN32
+    _putenv_s(name, value.c_str());
+#else
+    setenv(name, value.c_str(), 1);
+#endif
+}
+
 int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IOLBF, 1 << 16);
     std::string keys, folder;
@@ -279,6 +287,45 @@ int main(int argc, char** argv) {
         }
     }
     printf("  power cut at %d different steps\n", cuts);
+
+    // The system turning the journal down for a while, as a real console has been seen to with the app's own files at start-up: that's no
+    // reason to take it there's none, and clear it away with the only record of a game left half replaced.
+    {
+        bool tried = false;
+        for (int cut : {steps / 2, steps * 3 / 4, steps - 3}) {
+            if (cut < 1)
+                continue;
+            auto console = freshConsole("refused");
+            console->losePowerAt(cut);
+            try {
+                replaceAll(*console, keyset, journal, application, options);
+            } catch (const PowerCut&) {
+            }
+            console->losePowerAt(0);
+            std::string journalFile = journal + "/journal.txt";
+            if (!sys::exists(journalFile))
+                continue;
+            tried = true;
+            auto restarted = std::make_unique<SimConsole>(folder + "/refused", keyset);
+            setTestEnv("HBP_TEST_REFUSE", journalFile);
+            std::string error;
+            try {
+                Replacer(*restarted, journal).recover();
+            } catch (const ToolError& e) {
+                error = e.what();
+            }
+            setTestEnv("HBP_TEST_REFUSE", "");
+            report(format("with the journal turned down after a power cut at step %d, recovering says it couldn't check", cut), error.find("Couldn't check") != std::string::npos, error);
+            report("and the journal is still there", sys::exists(journalFile));
+            Replacer(*restarted, journal).recover();
+            sys::removeTree(options.tempDir);
+            std::string problem = restarted->checkConsistent(keyset);
+            report("once it's let through, the game is put right", problem.empty(), problem);
+            report("and the journal is gone", !sys::exists(journalFile));
+            break;
+        }
+        report("a power cut left a journal to be turned down", tried);
+    }
 
     // The power goes while recovering from a power cut.
     for (int first : {steps / 2, steps - 3, steps - 8}) {

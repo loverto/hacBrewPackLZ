@@ -10,11 +10,14 @@ into the work folder, which should have a few GB free.
 """
 import ctypes
 import ctypes.wintypes as wt
+import http.server
+import json
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -52,6 +55,8 @@ WM_LBUTTONDOWN = 0x0201
 WM_LBUTTONUP = 0x0202
 SWP_NOMOVE = 2
 SWP_NOZORDER = 4
+# Resizing without it brings the window to the front, where whatever someone is typing elsewhere would go to it.
+SWP_NOACTIVATE = 0x10
 VK_ESCAPE = 0x1B
 IDOK = 1
 IDCANCEL = 2
@@ -237,6 +242,13 @@ class Layout:
     def stop(self):
         return self.middle('stop')
 
+    def back_to_list(self):
+        return self.middle('back_to_list')
+
+    def heading(self):
+        """What the list says along its top: a job's headline, or the views with how many each has, the one shown starred."""
+        return self.text('heading') or ''
+
     def add_files(self):
         return self.middle('add_files')
 
@@ -244,16 +256,18 @@ class Layout:
         return self.middle('search')
 
 
-def write_settings(*lines, welcomed=True):
-    """Every run but the welcome's own is one where the welcome has been and gone."""
+def write_settings(*lines, welcomed=True, asked=True):
+    """Every run but the welcome's own is one where the welcome has been and gone, and with it the question about sending problems."""
     with open(settings, 'w', encoding='utf-8') as f:
-        f.write('\n'.join([*lines, *(['welcomed=1'] if welcomed else [])]) + '\n')
+        f.write('\n'.join([*lines, *(['welcomed=1'] if welcomed else []), *(['problemsasked=1'] if welcomed and asked else [])]) + '\n')
 
 
 def open_gui(tool, cwd, inputs, **env):
     environment = dict(os.environ)
     environment['HACBREWPACKLZ_SETTINGS'] = settings
     environment['HACBREWPACKLZ_GUI_LAYOUT'] = layout_file
+    # Nowhere to send reports, other than a stand-in a walk gives it, so a test never reaches the real report service.
+    environment['HACBREWPACKLZ_REPORT_SITE'] = 'none'
     if os.path.exists(layout_file):
         os.remove(layout_file)
     environment.update(env)
@@ -296,6 +310,7 @@ def walk_welcome(tool, keys):
         time.sleep(0.1)
     report('the first run opens on the welcome', layout.text('start') == 'Start', str(layout.text('start')))
     report('with nothing of the list showing yet', layout.text('add_files') is None and layout.text('options') is None)
+    report('and all of it fits without scrolling', layout.text('welcome_overflow') == '0', str(layout.text('welcome_overflow')))
     shot(window, 'welcome')
     with open(settings, encoding='utf-8') as f:
         report('it waits for Start before counting as seen', 'welcomed' not in f.read())
@@ -326,6 +341,34 @@ def walk_welcome(tool, keys):
         click(window, *layout.middle('start'))
         report('and start goes back to the list', wait_for_name(layout, 'add_files'))
     finish(process, window)
+    write_settings()
+
+
+def walk_problems_question(tool, keys):
+    """Whoever had the welcome before sending problems to the developer was on it, as on 1.4.3, is asked the once, in the main window, and
+    the answer is kept."""
+    write_settings('--noautoupdate=1', asked=False)
+    process, window = open_gui(tool, keys, [])
+    if not window:
+        report('the main window opens for the question', False)
+        return
+    time.sleep(0.8)
+    layout = Layout(window)
+    report('someone who had the welcome before is asked about sending problems', wait_for_name(layout, 'no_thanks') and layout.text('send_problems') == 'Send them',
+           str(layout.text('send_problems')))
+    shot(window, 'problems_question')
+    click(window, *layout.middle('no_thanks'))
+    report('no thanks goes on to the list', wait_for_name(layout, 'add_files'))
+    with open(settings, encoding='utf-8') as f:
+        saved = f.read()
+    report('and that is kept, with sending left off', 'problemsasked=1' in saved and '--sendproblems=1' not in saved, saved)
+    report('closes after the question', finish(process, window))
+    process, window = open_gui(tool, keys, [])
+    if window:
+        time.sleep(0.8)
+        layout = Layout(window)
+        report('and it is not asked again', wait_for_name(layout, 'add_files') and layout.text('no_thanks') is None)
+        finish(process, window)
     write_settings()
 
 
@@ -401,18 +444,24 @@ def walk_empty(tool, keys):
         time.sleep(0.3)
         shot(window, 'help_topic')
         click(window, *layout.middle('report'))
+        # A page of its own, with the report to read through. With nowhere to send it, saving it is all there is, so that's the one button.
+        report('report a problem opens its page, with saving it the one thing to do', wait_for_name(layout, 'send') and layout.text('send') == 'Save it'
+               and layout.text('save') is None, f"{layout.text('send')} / {layout.text('save')}")
+        shot(window, 'report_page')
         saved = os.path.join(reports, 'hacBrewPackLZ report.txt')
+        SendText(edit_at(window, *layout.middle('said')), WM_SETTEXT, 0, 'It froze')
+        click(window, *layout.middle('send'))
         deadline = time.time() + 5
         while not os.path.exists(saved) and time.time() < deadline:
             time.sleep(0.1)
-        report('report a problem saves a report', os.path.exists(saved), str(os.listdir(reports)))
-        deadline = time.time() + 3
-        while layout.text('report') != 'Open GitLab' and time.time() < deadline:
-            time.sleep(0.1)
-        report('and then offers where to post it', layout.text('report') == 'Open GitLab', str(layout.text('report')))
-        shot(window, 'help_reported')
-        click(window, *layout.middle('back'))
-        report('back goes back to the list from help', wait_for_name(layout, 'add_files'))
+        report('save it saves the report', os.path.exists(saved), str(os.listdir(reports)))
+        text = open(saved, encoding='utf-8').read() if os.path.exists(saved) else ''
+        report('with what was typed first', text.startswith('What I was doing: It froze'), text[:60])
+        report('then the button is Done', wait_until(lambda: layout.text('send') == 'Done', 3), str(layout.text('send')))
+        shot(window, 'report_saved')
+        # A page takes the place of the one before, so the way back from one is to the list.
+        click(window, *layout.middle('send'))
+        report('done goes back to the list', wait_for_name(layout, 'add_files') and layout.text('send') is None)
     shutil.rmtree(reports, ignore_errors=True)
 
     click(window, *layout.more())
@@ -426,6 +475,76 @@ def walk_empty(tool, keys):
         report('back goes back to the list', wait_for_name(layout, 'add_files'))
 
     report('closes when asked', finish(process, window))
+
+
+def key_values(keys):
+    """The keys' values, to look for in what's sent. Never printed."""
+    values = []
+    key_file = os.path.join(keys, 'prod.keys') if os.path.isdir(keys) else keys
+    for line in open(key_file, encoding='utf-8', errors='replace'):
+        value = ''.join(c for c in line.partition('=')[2] if c in '0123456789abcdefABCDEF').lower()
+        if len(value) >= 16:
+            values.append(value)
+    return values
+
+
+def walk_report_sent(tool, keys):
+    """With a report service there, a stand-in on this PC, the report page sends the report with what was typed, and says what came of it."""
+    received = []
+
+    class Service(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers.get('content-length', 0)))
+            received.append((self.path, json.loads(body)))
+            data = b'{"status":"received","id":7}'
+            self.send_response(200)
+            self.send_header('content-type', 'application/json')
+            self.send_header('content-length', str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Service)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    reports = tempfile.mkdtemp(prefix='hbplz_reports_')
+    process, window = open_gui(tool, keys, [], HACBREWPACKLZ_REPORT_FOLDER=reports, HACBREWPACKLZ_REPORT_SITE=f'http://127.0.0.1:{server.server_address[1]}')
+    try:
+        report('the main window opens with a report service', bool(window))
+        if not window:
+            return
+        time.sleep(0.8)
+        layout = Layout(window)
+        click(window, *layout.more())
+        popup = find(POPUP_CLASS, '', 3)
+        if popup:
+            click(popup, 60, 4 + 32 + 16)
+        if not wait_for_name(layout, 'report'):
+            report('help opens with a report service', False)
+            return
+        click(window, *layout.middle('report'))
+        report('with a report service, the page sends it, or saves it instead', wait_for_name(layout, 'send') and layout.text('send') == 'Send'
+               and layout.text('save') == 'Save instead', f"{layout.text('send')} / {layout.text('save')}")
+        SendText(edit_at(window, *layout.middle('said')), WM_SETTEXT, 0, 'It froze while compressing')
+        click(window, *layout.middle('send'))
+        report('send sends it, then the button is Done', wait_until(lambda: layout.text('send') == 'Done', 40) and len(received) == 1, f"{layout.text('send')}, {len(received)} received")
+        shot(window, 'report_sent')
+        where, sent = received[-1] if received else ('', {})
+        report('to the service, with what was typed, and what it is', where == '/report' and sent.get('said') == 'It froze while compressing'
+               and sent.get('kind') == 'manual' and sent.get('platform') == 'Windows' and '== ' in sent.get('report', ''),
+               json.dumps({k: v for k, v in sent.items() if k != 'report'}))
+        values = key_values(keys)
+        report('and no key in it', bool(sent) and not any(v in json.dumps(sent).lower() for v in values), 'a key value was in what was sent')
+        report('nothing is saved, as it went', not os.listdir(reports), str(os.listdir(reports)))
+        click(window, *layout.middle('send'))
+        report('done goes back to the list after sending', wait_for_name(layout, 'add_files') and layout.text('send') is None)
+        report('closes after sending a report', finish(process, window))
+    finally:
+        if process.poll() is None:
+            stop_process(process)
+        server.shutdown()
+        shutil.rmtree(reports, ignore_errors=True)
 
 
 def walk_search(tool, keys, location):
@@ -454,8 +573,8 @@ def walk_search(tool, keys, location):
 
     # Add what's chosen, which goes back to the list with it.
     click(window, *layout.middle('add_chosen'))
-    time.sleep(4)
-    report('search adds what was chosen', layout.text('add_chosen') is None and layout.text('add') is not None)
+    # However long adding takes on a busy PC: a fixed wait was sometimes too short.
+    report('search adds what was chosen', wait_until(lambda: layout.text('add_chosen') is None and layout.text('add') is not None, 15))
     shot(window, 'after_search')
     finish(process, window)
 
@@ -487,13 +606,38 @@ def walk_titles(tool, keys, nsp, extra):
         user32.PostMessageW(popup, WM_KEYDOWN, VK_ESCAPE, 0)
         time.sleep(0.2)
 
-    user32.SetWindowPos(window, None, 0, 0, 676, 499, SWP_NOMOVE | SWP_NOZORDER)
+    user32.SetWindowPos(window, None, 0, 0, 676, 499, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE)
     time.sleep(0.3)
     shot(window, 'small')
-    user32.SetWindowPos(window, None, 0, 0, 1200, 760, SWP_NOMOVE | SWP_NOZORDER)
+    user32.SetWindowPos(window, None, 0, 0, 1200, 760, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE)
     time.sleep(0.3)
     shot(window, 'large')
     report('closes with a list', finish(process, window))
+
+    # With compression off, Done is still there, and holds what a repack gains nothing from, as on the Switch: a game with no update, such as
+    # this one, found in a folder rather than picked on its own.
+    write_settings('--nocompress=1')
+    alone = tempfile.mkdtemp(prefix='hbplz_alone_')
+    shutil.copy(nsp, alone)
+    process, window = open_gui(tool, keys, [alone])
+    if window:
+        layout = Layout(window)
+        report('with compression off, the views are To do, Done and Everything', wait_until(lambda: layout.heading().startswith('*To do'), 8)
+               and layout.text('view_done') is not None, layout.heading())
+        report('and a game with no update is under Done, as a repack gains nothing', wait_until(lambda: 'Done 0' not in layout.heading(), 8), layout.heading())
+        shot(window, 'no_compression')
+        report('closes with compression off', finish(process, window))
+    write_settings()
+    shutil.rmtree(alone, ignore_errors=True)
+
+
+def wait_until(test, seconds=10):
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        if test():
+            return True
+        time.sleep(0.2)
+    return False
 
 
 def walk_compress(tool, keys, nsp):
@@ -503,7 +647,10 @@ def walk_compress(tool, keys, nsp):
         return
     time.sleep(3)
     layout = Layout(window)
+    report('the list starts on To do, with the game in it', layout.heading().startswith('*To do 1') and 'Done 0' in layout.heading(), layout.heading())
     click(window, *layout.compress())
+    report('compressing shows the job on its own', wait_until(lambda: layout.heading().startswith('Compressing 1 game'), 10) or layout.heading().startswith('Compressed'),
+           layout.heading())
 
     folder = os.path.dirname(nsp)
     deadline = time.time() + 120
@@ -515,6 +662,10 @@ def walk_compress(tool, keys, nsp):
         time.sleep(0.3)
     time.sleep(1)
     report('compressing makes an NSP beside the input', len(made) == 1, str(os.listdir(folder)))
+    # What came of it, with the way back to the list, and sending what it made as the main thing to do next.
+    report('then it says what came of it', wait_until(lambda: layout.heading().startswith('Compressed 1 game'), 10), layout.heading())
+    report('with a way back to the list', layout.text('back_to_list') == 'Back to the list', str(layout.text('back_to_list')))
+    report('and sending what it made as the next thing', layout.text('compress') == 'Send to Switch', str(layout.text('compress')))
     shot(window, 'compressed')
 
     # The log is a text box of its own lying over the list, so it has to really go when Details is clicked again.
@@ -531,7 +682,21 @@ def walk_compress(tool, keys, nsp):
     time.sleep(0.3)
     report('and clicking again opens it', bool(log) and bool(user32.IsWindowVisible(log)))
 
-    # With everything compressed, the big button sends it to the Switch instead, and Stop in its place ends that.
+    click(window, *layout.details())
+    time.sleep(0.3)
+
+    # Back on the list, the game is done: To do has nothing left, and Done has it, ready to send.
+    click(window, *layout.back_to_list())
+    report('back on the list, the compressed game is under Done', wait_until(lambda: layout.heading().startswith('*To do 0') and 'Done 1' in layout.heading(), 5),
+           layout.heading())
+    report('with nothing left to compress, and no way back left over', layout.text('compress') is None and layout.text('back_to_list') is None,
+           f"{layout.text('compress')} / {layout.text('back_to_list')}")
+    shot(window, 'back_to_list')
+    click(window, *layout.middle('view_done'))
+    report('Done shows it, with sending it to the Switch next', wait_until(lambda: layout.heading().startswith('To do 0 | *Done 1'), 5) and layout.text('compress') == 'Send to Switch',
+           f"{layout.heading()} / {layout.text('compress')}")
+
+    # The big button sends it to the Switch, and Stop in its place ends that.
     shot(window, 'send_next')
     click(window, *layout.compress())
     time.sleep(1.5)
@@ -570,8 +735,9 @@ def walk_minimum(tool, keys, nsp):
     report('an unticked title is not compressed', not made(), str(made()))
     finish(process, window)
 
-    # It should save far less than this, so the minimum leaves it out.
-    write_settings('--minsaving=50%')
+    # It saves far less than this. Quick, a first look can't say so, so it isn't ticked, and compressing makes nothing; ticked by hand, it's
+    # compressed whatever it saves.
+    write_settings('--minsaving=50%', '--measure=0')
     process, window = open_gui(tool, keys, [nsp])
     if not window:
         report('the main window opens with a minimum', False)
@@ -583,7 +749,7 @@ def walk_minimum(tool, keys, nsp):
     shot(window, 'below_minimum')
     click(window, *layout.compress())
     time.sleep(3)
-    report('a title below the minimum is left out', not made(), str(made()))
+    report('quick, a title a first look puts under the minimum isn\'t ticked, so compressing makes nothing', not made(), str(made()))
 
     click(window, *FIRST_TICK)
     time.sleep(0.3)
@@ -594,10 +760,34 @@ def walk_minimum(tool, keys, nsp):
     time.sleep(1)
     report('ticking it by hand compresses it anyway', len(made()) == 1, str(os.listdir(folder)))
     shot(window, 'ticked_by_hand')
+    # Esc goes back too, as on the home screen.
+    if wait_until(lambda: layout.text('back_to_list') is not None, 10):
+        user32.PostMessageW(window, WM_KEYDOWN, VK_ESCAPE, 0)
+    report('Esc goes back to the list from what came of it', wait_until(lambda: layout.heading().startswith('*To do'), 5), layout.heading())
     report('closes after ticking', finish(process, window))
-    write_settings()
     for old in made():
         os.remove(os.path.join(folder, old))
+
+    # Thorough, as it is to begin with, Analyze goes on to read every title in full, writing nothing, leaving nothing more to analyze, and the
+    # title is left out with what it was measured to save.
+    write_settings('--minsaving=50%')
+    process, window = open_gui(tool, keys, [nsp])
+    if not window:
+        report('the main window opens with a thorough analysis', False)
+        return
+    time.sleep(3)
+    layout = Layout(window)
+    click(window, *layout.analyze())
+    time.sleep(1)
+    # Compress is there while it measures, as measuring goes on behind the list, so it's Stop going that says it's done.
+    idle = wait_until(lambda: layout.text('stop') is None, 120)
+    time.sleep(1)
+    shot(window, 'thorough_analyzed')
+    report('thorough, Analyze goes on to read it in full, leaving nothing more to analyze', idle and layout.text('analyze') is None,
+           f"idle {idle}, analyze {layout.text('analyze')}")
+    report('and nothing is written', not made(), str(made()))
+    report('closes after a thorough analysis', finish(process, window))
+    write_settings()
 
 
 def walk_stop(tool, keys, large, work):
@@ -622,6 +812,10 @@ def walk_stop(tool, keys, large, work):
     shot(window, 'stopped')
     left = os.listdir(folder)
     report('Stop leaves nothing behind', not left, str(left))
+    report('it says it stopped, with going back to the list as the main thing to do', layout.text('back_to_list') == 'Back to the list' and layout.text('compress') is None,
+           f"{layout.heading()} / {layout.text('back_to_list')} / {layout.text('compress')}")
+    click(window, *layout.back_to_list())
+    report('back on the list, the game is still to do', wait_until(lambda: layout.heading().startswith('*To do 1'), 5), layout.heading())
 
     # Now the same again, by closing the window and answering yes.
     click(window, *layout.compress())
@@ -784,7 +978,9 @@ def main():
     shutil.copyfile(source, nsp)
     try:
         walk_welcome(tool, keys)
+        walk_problems_question(tool, keys)
         walk_empty(tool, keys)
+        walk_report_sent(tool, keys)
         walk_search(tool, keys, os.path.dirname(os.path.dirname(large)))
         walk_dialog(tool, keys, nsp)
         walk_no_keys(tool, nsp, work)

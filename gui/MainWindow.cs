@@ -19,6 +19,8 @@ internal sealed class MainWindow : AppWindow
     private readonly Button _stop;
     private readonly Button _details;
     private readonly Button _showOutput;
+    /// <summary>From what a job came to, back to the list, where what it compressed is under Done.</summary>
+    private readonly Button _backToList;
     private readonly ProgressLine _progress;
     private readonly LogView _log;
     private int _refreshPending;
@@ -44,10 +46,11 @@ internal sealed class MainWindow : AppWindow
     {
         _session = session;
         _state = session.Snapshot();
-        CreateTopLevel(AppInfo.Name, 1020, 640, null);
+        // Tall enough for the welcome to fit without scrolling.
+        CreateTopLevel(AppInfo.Name, 1020, 680, null);
 
         _list = Add(new TitleList(row => _session.Toggle(row), all => _session.SelectAll(all), row => _session.Remove(row), issue => _session.Remove(issue), Explorer.Show,
-            ShowNotes, ShowHidden));
+            ShowNotes, view => _session.SetView(view)));
         _addFiles = Add(new Button("Add files", ButtonStyle.Secondary, AddFiles, Glyph.Add));
         _addFolder = Add(new Button("Add folder", ButtonStyle.Secondary, AddFolder, Glyph.Folder));
         _search = Add(new Button("Search a location", ButtonStyle.Secondary, OpenSearch, Glyph.Search));
@@ -61,11 +64,14 @@ internal sealed class MainWindow : AppWindow
         _send = Add(new Button("Send to Switch", ButtonStyle.Secondary, SendToSwitch, Glyph.Send));
         _stop = Add(new Button("Stop", ButtonStyle.Secondary, () => _session.Stop()));
         _showOutput = Add(new Button("Show in folder", ButtonStyle.Ghost, ShowLastOutput, Glyph.FolderOpen));
+        _backToList = Add(new Button("Back to the list", ButtonStyle.Secondary, () => _session.BackToList(), Glyph.Back));
         _progress = Add(new ProgressLine());
         _log = Add(new LogView { Visible = false });
         _back = Add(new Button("", ButtonStyle.Ghost, ClosePage, Glyph.Back) { Visible = false });
         if (!session.Settings.Welcomed)
             _page = new WelcomePage(this, session);
+        else if (session.Settings.AskAboutProblems)
+            _page = new ProblemsQuestionPage(this, session);
 
         session.Changed += () =>
         {
@@ -174,7 +180,8 @@ internal sealed class MainWindow : AppWindow
 
     protected override bool OnClosing()
     {
-        if (!_state.IsBusy || _state.Activity is SessionActivity.Reading or SessionActivity.Analyzing)
+        // Reading and measuring write nothing, so there's nothing to finish first.
+        if (!_state.IsBusy || _state.Activity is SessionActivity.Reading or SessionActivity.Analyzing or SessionActivity.Measuring)
             return true;
         if (Win32.MessageBoxW(Handle, "A job is still running. Stop it and close?\n\nTitles that have finished are kept.", AppInfo.Name, Win32.MB_YESNO | Win32.MB_ICONWARNING) != Win32.IDYES)
             return false;
@@ -205,6 +212,12 @@ internal sealed class MainWindow : AppWindow
             _session.Stop();
             return true;
         }
+        // From what a job came to, Esc goes back to the list, as on the home screen.
+        if (key == Win32.VK_ESCAPE && _state.Job is { Running: false })
+        {
+            _session.BackToList();
+            return true;
+        }
         return false;
     }
 
@@ -217,14 +230,17 @@ internal sealed class MainWindow : AppWindow
         bool sendNext = !canCompress && state.Rows.Any(r => r.Selected && (r.IsDone(BatchMode.Convert) || r.IsCompressed));
         string compressLabel = sendNext ? "Send to Switch"
             : (_session.Settings.Get("--nocompress") == "1" ? "Repack" : "Compress") + (ticked < state.Rows.Length && ticked > 0 ? $" {ticked}" : "");
-        bool analyzable = state.Rows.Any(r => r.Selected && r.NeedsEstimate && !r.IsCompressed);
-        bool layoutChanged = compressLabel != _compress.Text || sendNext != _sendNext || analyzable != _analyze.Visible || state.Rows.Length > 0 != _state.Rows.Length > 0 || state.IsBusy != _state.IsBusy || state.Activity != _state.Activity
-            || _list.IsEmpty != (state.Rows.Length == 0 && state.Issues.Length == 0 && state.Notes.Length == 0) || (state.Log.Length > 0) != (_state.Log.Length > 0)
+        bool analyzable = Analyzable(state);
+        bool layoutChanged = compressLabel != _compress.Text || sendNext != _sendNext || analyzable != _analyze.Visible
+            || state.Rows.Length > 0 != _state.Rows.Length > 0 || state.IsBusy != _state.IsBusy || state.Activity != _state.Activity
+            || state.ShowingJob != _state.ShowingJob || state.Job?.Running != _state.Job?.Running
+            || _list.IsEmpty != (state.EverythingCount == 0 && state.Issues.Length == 0 && state.Notes.Length == 0) || (state.Log.Length > 0) != (_state.Log.Length > 0)
             || (state.KeyProblem is null) != (_state.KeyProblem is null) || (state.Summary is null) != (_state.Summary is null)
             || (state.LastOutput is null) != (_state.LastOutput is null) || (state.Issues.Length == 0) != (_state.Issues.Length == 0);
 
         _state = state;
         _sendNext = sendNext;
+        _list.Repacking = !Compressing;
         _list.SetData(state);
         _log.SetLines(state.Log);
         _compress.Text = compressLabel;
@@ -234,13 +250,21 @@ internal sealed class MainWindow : AppWindow
         bool sliding = state.IsBusy && ProgressFraction(state) is null;
         _progress.Sliding = sliding;
         Animate(sliding);
+        // What the bar says may need more room, or less, than it has.
+        layoutChanged |= _barShown && _page is null && BarHeight(_statusWidth) != _bar.H;
         if (layoutChanged)
             Relayout();
+        else
+            WriteTestLayout();
         Invalidate();
 
         if (_closeWhenIdle && !state.IsBusy)
             Win32.DestroyWindow(Handle);
     }
+
+    /// <summary>Analyze is there while a ticked game has no answer yet, or a thorough analysis has games left to read in full.</summary>
+    private bool Analyzable(SessionSnapshot state) =>
+        state.Rows.Any(r => r.Selected && r.NeedsEstimate && !r.IsCompressed) || (!state.IsBusy && state.Rows.Length > 0 && _session.CanMeasure);
 
     /// <summary>How far along the job is, for the bar along the bottom and the taskbar. While sending, that's the file the Switch is reading.</summary>
     private static double? ProgressFraction(SessionSnapshot state)
@@ -251,7 +275,10 @@ internal sealed class MainWindow : AppWindow
                 return (double)sent.read / sent.length;
             return null;
         }
-        if (state.Activity is SessionActivity.Compressing or SessionActivity.Extracting or SessionActivity.Verifying or SessionActivity.Analyzing
+        // A job's own view goes by all of it together, as the game being done shows how far it's got in its row.
+        if (state.Job is { Running: true } job)
+            return job.Overall;
+        if (state.Activity is SessionActivity.Compressing or SessionActivity.Extracting or SessionActivity.Verifying or SessionActivity.Analyzing or SessionActivity.Measuring
             && state.Progress is { Total: > 0 } progress)
             return (double)progress.Done / progress.Total;
         return null;
@@ -260,10 +287,14 @@ internal sealed class MainWindow : AppWindow
     private void UpdateEnabled()
     {
         bool idle = !_state.IsBusy;
-        _addFiles.Enabled = _addFolder.Enabled = _search.Enabled = _options.Enabled = _more.Enabled = _add.Enabled = idle;
-        _analyze.Enabled = _send.Enabled = idle;
+        // Measuring goes on behind the list, and gives way to anything asked for.
+        bool free = idle || (_state.Activity == SessionActivity.Measuring && !_state.ShowingJob);
+        _addFiles.Enabled = _addFolder.Enabled = _search.Enabled = _options.Enabled = _more.Enabled = _add.Enabled = free;
+        _analyze.Enabled = idle;
+        _send.Enabled = free;
+        _backToList.Enabled = _state.Job is { Running: false };
         // The arrow still works when the big button has nothing to do.
-        _compress.Enabled = idle && _state.Rows.Length > 0;
+        _compress.Enabled = free && _state.Rows.Length > 0;
         _compress.MainEnabled = _sendNext || _state.Rows.Any(r => r.LeftToCompress(Compressing));
     }
 
@@ -273,7 +304,7 @@ internal sealed class MainWindow : AppWindow
             return;
         bool paged = _page is not null;
         _back.Visible = paged && _page!.CanGoBack;
-        foreach (var widget in new Widget[] { _list, _add, _options, _more, _chooseKeys, _analyze, _compress, _send, _stop, _details, _showOutput, _progress, _log, _addFiles, _addFolder, _search })
+        foreach (var widget in new Widget[] { _list, _add, _options, _more, _chooseKeys, _analyze, _compress, _send, _stop, _details, _showOutput, _backToList, _progress, _log, _addFiles, _addFolder, _search })
             widget.Visible = !paged;
         if (paged)
         {
@@ -311,14 +342,21 @@ internal sealed class MainWindow : AppWindow
         _barShown = _state.Rows.Length + _state.Issues.Length > 0 || busy && _state.Activity != SessionActivity.Reading;
 
         bool listed = _state.Rows.Length > 0;
+        // A job's own view has only what goes with it: stopping it, and once it's over, sending what it made and going back to the list.
+        bool job = _state.ShowingJob;
         // Reading games onto an empty list has no bar, so its Stop goes under what it says in the middle.
         bool readingAlone = !_barShown && _state.Activity == SessionActivity.Reading;
         _stop.Visible = busy && (_barShown || readingAlone);
-        _compress.Visible = !busy && listed;
+        // Measuring goes on behind the list, which can be compressed or sent meanwhile.
+        bool blocked = busy && _state.Activity != SessionActivity.Measuring;
+        _compress.Visible = !blocked && listed && (!job || _sendNext);
         // Once Compress has become Send to Switch, it's said once.
-        _send.Visible = !busy && listed && !_sendNext;
-        // Only while a ticked game can use it, rather than greyed out.
-        _analyze.Visible = !busy && _state.Rows.Any(r => r.Selected && r.NeedsEstimate && !r.IsCompressed);
+        _send.Visible = !blocked && listed && !_sendNext && !job;
+        // Only while a ticked game can use it, or there's more to read in full, rather than greyed out.
+        _analyze.Visible = !busy && !job && Analyzable(_state);
+        _backToList.Visible = job && _state.Job is { Running: false };
+        // The main thing to do next is the one in the accent colour: sending what was made, or else going back to the list.
+        _backToList.Style = _compress.Visible ? ButtonStyle.Secondary : ButtonStyle.Primary;
         _details.Visible = _barShown && (busy || _state.Log.Length > 0);
         _showOutput.Visible = _barShown && !busy && _state.LastOutput is not null;
         _progress.Visible = busy && _barShown;
@@ -328,16 +366,20 @@ internal sealed class MainWindow : AppWindow
         {
             // Along the bottom, as wide as the list: what's going on on the left, and what can be done next on the right,
             // the main thing at the far end. In a narrow window, Details and Show in folder become icons first, so what's
-            // said keeps its room.
-            int barHeight = S(84);
-            _bar = new Rect(pad, bottom - barHeight, width - pad * 2, barHeight);
-            bottom = _bar.Y - S(12);
+            // said keeps its room, and the bar is as tall as all of what it says takes, so none of it is cut short.
+            _bar = new Rect(pad, bottom - S(84), width - pad * 2, S(84));
             int statusLeft = _bar.X + S(20);
-            int x = PlaceBarButtons(compact: false);
+            bool compact = false;
+            int x = PlaceBarButtons(compact);
             if (x - statusLeft < S(300))
-                x = PlaceBarButtons(compact: true);
+                x = PlaceBarButtons(compact = true);
             // While a job runs, its progress goes along the bottom of what's said about it, inside the bar.
             int statusWidth = Math.Max(x - S(24) - statusLeft, 0);
+            _statusWidth = statusWidth;
+            int barHeight = BarHeight(statusWidth);
+            _bar = new Rect(pad, bottom - barHeight, width - pad * 2, barHeight);
+            PlaceBarButtons(compact);
+            bottom = _bar.Y - S(12);
             _progress.Bounds = new Rect(statusLeft, _bar.Bottom - S(18), statusWidth, S(4));
             _statusArea = new Rect(statusLeft, _bar.Y + S(12), statusWidth, barHeight - S(24) - (busy ? S(14) : 0));
         }
@@ -379,8 +421,15 @@ internal sealed class MainWindow : AppWindow
             _stop.Bounds = new Rect(card.X + (card.W - stopWidth) / 2, card.Y + card.H / 2 + S(22), stopWidth, S(36));
         }
 
-        TestLayout.Write(this, ("add", _add), ("options", _options), ("more", _more), ("compress", _compress), ("analyze", _analyze),
-            ("stop", _stop), ("send", _send), ("details", _details), ("show_output", _showOutput), ("add_files", _addFiles), ("add_folder", _addFolder), ("search", _search));
+        WriteTestLayout();
+    }
+
+    private void WriteTestLayout()
+    {
+        if (_page is not null)
+            return;
+        TestLayout.Write(this, _list.TestParts(), ("add", _add), ("options", _options), ("more", _more), ("compress", _compress), ("analyze", _analyze),
+            ("stop", _stop), ("send", _send), ("details", _details), ("show_output", _showOutput), ("back_to_list", _backToList), ("add_files", _addFiles), ("add_folder", _addFolder), ("search", _search));
     }
 
     /// <summary>A page's card where the list goes, and the bar along the bottom with its buttons, the way the list has them.</summary>
@@ -395,7 +444,7 @@ internal sealed class MainWindow : AppWindow
         _back.Bounds = new Rect(pad, S(16), S(36), S(34));
         var card = new Rect(pad, top, width - pad * 2, Math.Max(_bar.Y - S(12) - top, S(40)));
         _page!.Layout(card, _bar);
-        TestLayout.Write(this, [("back", _back), .. _page.Named]);
+        TestLayout.Write(this, _page.TestParts, [("back", _back), .. _page.Named]);
     }
 
     private Rect PageCard => new(S(20), S(62), ClientWidth - S(40), Math.Max(_bar.Y - S(12) - S(62), S(40)));
@@ -410,7 +459,7 @@ internal sealed class MainWindow : AppWindow
         _send.Text = compact ? "" : "Send to Switch";
         int x = _bar.Right - S(16);
         int y = _bar.Y + (_bar.H - S(36)) / 2;
-        foreach (var button in new[] { _stop, _compress, _send, _analyze, _details, _showOutput })
+        foreach (var button in new[] { _stop, _compress, _backToList, _send, _analyze, _details, _showOutput })
         {
             if (!button.Visible)
                 continue;
@@ -464,7 +513,17 @@ internal sealed class MainWindow : AppWindow
         }
     }
 
-    /// <summary>A line that says what's going on, and below it a word more, over two lines if it needs them.</summary>
+    /// <summary>The bar's height for what it says at a width: its line, and all of what's below it, however many lines that takes.</summary>
+    private int BarHeight(int width)
+    {
+        var (first, _, _, second) = StatusText();
+        int said = (first.Length > 0 ? S(22) : 0) + (second.Length > 0 && width > 0 ? (first.Length > 0 ? S(2) : 0) + TextHeight(second, Fonts.Small, width) : 0);
+        return Math.Max(S(84), said + S(24) + (_state.IsBusy ? S(14) : 0));
+    }
+
+    private int _statusWidth;
+
+    /// <summary>A line that says what's going on, and below it a word more, over as many lines as it needs.</summary>
     private void PaintStatus(Gfx g)
     {
         var p = Theme.P;
@@ -474,7 +533,7 @@ internal sealed class MainWindow : AppWindow
             return;
         int lineHeight = S(22);
         int room = area.H - (first.Length > 0 ? lineHeight + S(2) : 0);
-        int secondHeight = second.Length == 0 ? 0 : Math.Min(Math.Min(TextHeight(second, Fonts.Small, area.W), S(36)), Math.Max(room, 0));
+        int secondHeight = second.Length == 0 ? 0 : Math.Min(TextHeight(second, Fonts.Small, area.W), Math.Max(room, 0));
         // Measured against a line of the font itself: two lines of it come out under any fixed guess, and were then cut to one.
         bool oneLine = secondHeight <= TextHeight("Ag", Fonts.Small, area.W);
         int used = (first.Length > 0 ? lineHeight : 0) + (first.Length > 0 && secondHeight > 0 ? S(2) : 0) + secondHeight;
@@ -498,11 +557,35 @@ internal sealed class MainWindow : AppWindow
         if (s.Activity == SessionActivity.Sending)
             return SendingText(s);
 
+        // A job's own view: the game it's on and all of it together while it runs, which the bar shows. Once it's over, what it came to, and
+        // where the games are once the list is gone back to.
+        if (s.Job is { } job)
+        {
+            if (job.Running)
+            {
+                _progress.Fraction = job.Overall;
+                string doing = s.CurrentCount > 1 ? $"{job.Doing} {s.CurrentIndex} of {s.CurrentCount}: {s.CurrentTitle}" : $"{job.Doing} {s.CurrentTitle}";
+                return (doing, p.Text, Fonts.Strong, $"All together {job.Overall * 100:0}%  ·  {job.Progress}");
+            }
+            var made = s.Rows.Where(r => r.State == RowState.Done).ToList();
+            if (made.Count == 0)
+                return (s.Summary ?? job.Headline("→").what, job.Outcome == UiLevel.Error ? p.Bad : p.Warn, Fonts.Strong,
+                    "Back on the list, what wasn't done is still to do." + (job.Failed > 0 ? " Details says what happened." : ""));
+            if (job.Kind == SessionActivity.Extracting)
+                return (s.Summary ?? job.Headline("→").what, p.Good, Fonts.Strong, "Show in folder opens where the files are.");
+            string sizes = $"{ProgressReporter.Format(made.Sum(r => r.InputBytes))} → {ProgressReporter.Format(made.Sum(r => r.OutputBytes))}";
+            if (job.Repacking)
+                return (s.Summary ?? job.Headline("→").what, p.Good, Fonts.Strong, sizes + ".");
+            return (job.SavedBytes > 0 ? $"{ProgressReporter.Format(job.SavedBytes)} saved" : job.Headline("→").what, job.Outcome == UiLevel.Success ? p.Good : p.Warn, Fonts.Strong,
+                $"{sizes}. Back on the list, they're under Done.");
+        }
+
         if (s.IsBusy)
         {
             string name = s.Activity switch
             {
                 SessionActivity.Analyzing => "Analyzing",
+                SessionActivity.Measuring => "Measuring",
                 SessionActivity.Compressing => _session.Settings.Get("--nocompress") == "1" ? "Repacking" : "Compressing",
                 SessionActivity.Extracting => "Extracting",
                 _ => "Checking",
@@ -538,20 +621,31 @@ internal sealed class MainWindow : AppWindow
         // Everything ticked is compressed already, so what's left is putting it on the Switch, which the big button then offers.
         if (_sendNext)
             return ("Ready for the Switch", p.Text, Fonts.Strong, "Send to Switch shares the games with the Switch, which installs them from here.");
+        // Games a first look isn't sure of aren't ticked, and may save more than it seems: a thorough analysis reads them in full, and ticks the
+        // ones worth it. Compressing only does what's ticked.
+        int notSure = s.Rows.Count(r => r.NotSure && !r.Selected && !r.IsDone(BatchMode.Convert) && !r.IsFolder);
+        string maybe = notSure == 0 ? "" : $"{(notSure == 1 ? "1 game" : $"{notSure} games")} not sure yet may save more: Thorough analysis reads {(notSure == 1 ? "it" : "them")} in full. ";
         if (s.Rows.Length > 0 && !s.Rows.Any(r => r.Selected))
-            return ("Nothing is ticked", p.Text, Fonts.Strong, $"Tick the games you want to work on.  {output}.");
+            return ("Nothing is ticked", p.Text, Fonts.Strong, $"{maybe}Tick the games you want to work on.  {output}.");
 
         var known = s.Rows.Where(r => r.Selected && r.Estimate is not null).ToList();
+        if (known.Count > 0 && known.All(r => r.NotSure))
+        {
+            // Ticked by hand: nothing to add up until they're measured, and compressing does them whatever they save.
+            return (known.Count == 1 ? "Not sure yet what it saves" : "Not sure yet what they save", p.Text, Fonts.Strong,
+                $"Ticked, {(known.Count == 1 ? "it's" : "they're")} compressed whatever {(known.Count == 1 ? "it saves" : "they save")}.  {output}.");
+        }
         if (known.Count > 0)
         {
+            // What they're sure to save, as the list has it, which is all an estimate can promise: a game can save more. One that isn't sure
+            // yet counts as staying as it is.
             long before = known.Sum(r => r.InputBytes);
-            long after = known.Sum(r => r.Estimate!.OutputBytes);
-            long margin = (long)Math.Sqrt(known.Sum(r => (double)r.Estimate!.MarginBytes * r.Estimate.MarginBytes));
+            long after = known.Sum(r => r.SureAfterBytes!.Value);
+            bool atLeast = known.Any(r => r.Estimate!.AtLeast);
             string scope = known.Count == s.Rows.Length ? "" : $" for {known.Count} of {s.Rows.Length} games";
-            string change = after <= before ? $"{TitleList.Percent(before, after)} smaller" : $"{TitleList.Percent(before, after).TrimStart('+')} larger";
-            string about = margin > 0 ? "about " : "";
-            string estimate = margin > 0 ? $"Estimate, give or take {ProgressReporter.Format(margin)}. " : "";
-            return ($"{ProgressReporter.Format(before)} to {about}{ProgressReporter.Format(after)}, {change}{scope}", p.Text, Fonts.Strong, $"{estimate}Nothing has been written.  {output}.");
+            string change = after <= before ? $"{(atLeast ? "at least " : "")}{TitleList.Percent(before, after)} smaller" : $"{TitleList.Percent(before, after).TrimStart('+')} larger";
+            string estimate = atLeast ? "An estimate, and a game can save more. " : "";
+            return ($"{ProgressReporter.Format(before)} to {ProgressReporter.Format(after)}, {change}{scope}", p.Text, Fonts.Strong, $"{estimate}{maybe}Nothing has been written.  {output}.");
         }
 
         return s.Rows.Length > 0
@@ -603,13 +697,10 @@ internal sealed class MainWindow : AppWindow
     }
 
     /// <summary>What there is to know about a title, below its info button.</summary>
-    private void ShowNotes(TitleRow row, Rect button)
+    private void ShowNotes(string[] lines, Rect button)
     {
-        _ = new NotePopup(this, button, row.Notes);
+        _ = new NotePopup(this, button, lines);
     }
-
-    /// <summary>What the list's notes say is hidden, compressed games or files that can't be used, shown or hidden again.</summary>
-    private void ShowHidden(string flag, bool show) => _session.ShowHidden(flag, show);
 
     private void AddFiles()
     {

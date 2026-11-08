@@ -1,20 +1,23 @@
 namespace HacBrewPackLz;
 
-/// <summary>The list on the main window: a title per row, then anything that couldn't be used, and then how many are hidden. What there is to
-/// know about a title is behind the info button at the end of its row.</summary>
+/// <summary>The list on the main window: a title per row, then anything that couldn't be used, and then the notes. Along the top, what it shows:
+/// what's to do, what's done or everything, as on the Switch. A job has a view of its own: only its games, how each is going and then what came
+/// of it, with what it's doing along the top. Whatever a row has no room for, and what there is to know about a title, is behind the info button
+/// at the end of its row.</summary>
 internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll, Action<TitleRow> remove, Action<InputIssue> removeIssue, Action<string> showOutput,
-    Action<TitleRow, Rect> showNotes, Action<string, bool> showHidden) : Widget
+    Action<string[], Rect> showNotes, Action<GamesShown> setView) : Widget
 {
     private const int TickColumn = 40;
     private const int TickSize = 18;
     private const int IconSize = 40;
-    private const int HeaderHeight = 34;
+    private const int HeaderHeight = 42;
     private const int RowHeight = 56;
     private const int NoteHeight = 34;
     private const int ButtonSize = 28;
     private const int ColumnNow = 96;
-    private const int ColumnAfter = 104;
-    private const int ColumnSaved = 68;
+    private const int ColumnAfter = 96;
+    // Wide enough for "Saves at least" to stand as far from "After" as the other headings do from each other.
+    private const int ColumnSaved = 110;
     private const int ColumnActions = 104;
 
     private enum Part
@@ -26,7 +29,7 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
         Remove,
         Output,
         Info,
-        Hidden,
+        View,
         ScrollBar,
     }
 
@@ -34,9 +37,18 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
     private TitleRow[] _rows = [];
     private InputIssue[] _issues = [];
     private string[] _notes = [];
-    /// <summary>Which of the notes says how many compressed games are hidden or shown, with a link at its end to change that.</summary>
-    /// <summary>The notes about what's hidden, by where they are among the notes: what the link says, and the setting it changes.</summary>
-    private readonly Dictionary<int, (string link, string flag, bool show)> _links = [];
+    private GamesShown _view;
+    /// <summary>The views there are, and how many games each has: with compression off there's no Done.</summary>
+    private GamesShown[] _views = [GamesShown.ToDo, GamesShown.Done, GamesShown.Everything];
+
+    /// <summary>Compression is off, which changes what Done holds: games with nothing for a repack to gain.</summary>
+    public bool Repacking { get; set; }
+    private readonly int[] _counts = new int[3];
+    private int _everything;
+    private int _done;
+    /// <summary>A job's own view while it's up, and the step the game being done is on.</summary>
+    private JobSnapshot? _job;
+    private ProgressSnapshot? _step;
     private bool _busy;
     /// <summary>What's being read, while files are, so an empty list says so rather than asking for files.</summary>
     private string? _reading;
@@ -45,6 +57,10 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
     private int _hoverIndex = -1;
     private Part _hoverPart;
     private int _selected = -1;
+    /// <summary>The game the pointer was on when the list was changed for another, and how far down the list's area it was, to find it there
+    /// again. None if nothing was selected.</summary>
+    private string? _anchor;
+    private int _anchorOnScreen;
 
     /// <summary>Space kept free at the bottom of the card for the buttons that add more.</summary>
     public int FooterHeight { get; set; }
@@ -52,7 +68,8 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
     /// <summary>Files are being held over the window.</summary>
     public bool DropHover { get; set; }
 
-    public bool IsEmpty => _rows.Length == 0 && _issues.Length == 0 && _notes.Length == 0;
+    /// <summary>Nothing at all, in any view: what's asked for then is files.</summary>
+    public bool IsEmpty => _everything == 0 && _issues.Length == 0 && _notes.Length == 0 && _job is null;
 
     public override bool CanFocus => !IsEmpty;
 
@@ -60,31 +77,26 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
 
     public void SetData(SessionSnapshot state)
     {
+        // Another view, or a job's own view starting or ending, is another list. The game the pointer's on goes with it, as on the Switch, or
+        // in a view with nothing in it, the one it was on before, so going through that view doesn't lose it.
+        bool otherList = state.View != _view || (state.Job is null) != (_job is null);
+        if (otherList && _rows.Length > 0)
+        {
+            _anchor = _selected >= 0 ? _rows[_selected].Key : null;
+            _anchorOnScreen = _selected >= 0 ? ItemTop(_selected) - _scroll.Offset : 0;
+        }
         _rows = state.Rows;
         _issues = state.Issues;
-        _notes = state.Notes;
-        _links.Clear();
-        var hidden = new List<string>();
-        void Linked(string text, string link, string flag, bool show)
-        {
-            _links[_notes.Length + hidden.Count] = (link, flag, show);
-            hidden.Add(text);
-        }
-        int compressed = state.HiddenCompressed > 0 ? state.HiddenCompressed : state.ShownCompressed;
-        if (compressed > 0 && !state.IsBusy)
-            Linked($"{compressed} already compressed {(compressed == 1 ? "game is" : "games are")} {(state.HiddenCompressed > 0 ? "hidden" : "shown")}. ",
-                state.HiddenCompressed > 0 ? "Show them" : "Hide them", "--showcompressed", state.HiddenCompressed > 0);
-        int unusable = state.HiddenUnusable > 0 ? state.HiddenUnusable : state.ShownUnusable;
-        if (unusable > 0 && !state.IsBusy)
-            Linked($"{unusable} {(unusable == 1 ? "file" : "files")} found in folders can't be used, and {(unusable == 1 ? "is" : "are")} {(state.HiddenUnusable > 0 ? "hidden" : "shown")}. ",
-                state.HiddenUnusable > 0 ? "Show them" : "Hide them", "--showunusable", state.HiddenUnusable > 0);
-        int small = state.HiddenSmall > 0 ? state.HiddenSmall : state.ShownSmall;
-        if (small > 0 && !state.IsBusy)
-            Linked($"{small} {(small == 1 ? "game" : "games")} under 1 MB {(small == 1 ? "is" : "are")} {(state.HiddenSmall > 0 ? "hidden" : "shown")}. ",
-                state.HiddenSmall > 0 ? "Show them" : "Hide them", "--hidesmall", state.HiddenSmall > 0);
-        // Said even when nothing else is listed, as a list with every game hidden would otherwise look as if nothing had been found.
-        if (hidden.Count > 0)
-            _notes = [.. _notes, .. hidden];
+        // Below a job's games, once it's over, what to know about what it made, wrapped as the notes are.
+        _notes = state.Job is { } job ? job.Said : state.Notes;
+        _view = state.View;
+        _views = state.ViewsOffered;
+        for (int i = 0; i < _views.Length; i++)
+            _counts[i] = state.CountOf(_views[i]);
+        _everything = state.EverythingCount;
+        _done = state.DoneCount;
+        _job = state.Job;
+        _step = state.Progress;
         _busy = state.IsBusy;
         _reading = state.Activity == SessionActivity.Reading ? state.ReadingText : null;
         _send = state.Activity == SessionActivity.Sending ? state.Send : null;
@@ -97,6 +109,15 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
             _pictures.Remove(key);
         }
         Measure();
+
+        // If the new list has the game, it stays where it was on the screen. Otherwise the list starts at its top, with the pointer there if
+        // it was anywhere: where a game this list doesn't have was says nothing about where anything in it is.
+        if (otherList)
+        {
+            int found = _anchor is null ? -1 : Array.FindIndex(_rows, r => r.Key == _anchor);
+            _selected = found >= 0 ? found : _anchor is not null && _rows.Length > 0 ? 0 : -1;
+            _scroll.ScrollBy((found >= 0 ? ItemTop(found) - _anchorOnScreen : 0) - _scroll.Offset);
+        }
     }
 
     /// <summary>A title's icon at the size it's shown, made the first time it's needed.</summary>
@@ -150,7 +171,7 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
                 _tailHeights[i] = Math.Max(S(RowHeight), Window.TextHeight(_issues[i].Message, Fonts.Small, IssueText(probe).W) + S(12));
             // A note with a link stays on one line, as it's short: only the others can need more.
             for (int i = 0; i < _notes.Length; i++)
-                _tailHeights[_issues.Length + i] = _links.ContainsKey(i) ? S(NoteHeight) : Math.Max(S(NoteHeight), Window.TextHeight(_notes[i], Fonts.Small, NoteText(probe).W) + S(16));
+                _tailHeights[_issues.Length + i] = Math.Max(S(NoteHeight), Window.TextHeight(_notes[i], Fonts.Small, NoteText(probe).W) + S(16));
         }
         _scroll.Measure(ItemTop(ItemCount), Math.Max(ListArea.H, 1));
     }
@@ -166,23 +187,55 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
         }
 
         var (columnNow, columnAfter, columnSaved) = Columns();
-        if (_rows.Length > 0)
-            PaintTick(g, TickBox(new Rect(Bounds.X, Bounds.Y, Bounds.W, S(HeaderHeight))), _rows.All(r => r.Selected), _rows.Any(r => r.Selected), _hoverPart == Part.TickAll && !_busy);
-        // How many there are and how many are ticked, where a column would only say "Title".
-        int ticked = _rows.Count(r => r.Selected);
-        string games = $"{_rows.Length} {(_rows.Length == 1 ? "game" : "games")}";
-        string count = _rows.Length == 0 ? "" : ticked == _rows.Length ? games : $"{games}  ·  {ticked} ticked";
-        int countLeft = Bounds.X + S(TickColumn) + S(6) + S(IconSize) + S(12);
-        g.Text(count, new Rect(countLeft, Bounds.Y, Math.Max((columnNow > 0 ? columnNow : columnAfter) - countLeft, 0), S(HeaderHeight)), Fonts.Small, p.SubText, TextFlags.Line);
+        if (_job is { } job)
+        {
+            PaintJobHeading(g, job, (columnNow > 0 ? columnNow : columnAfter) - S(12));
+        }
+        else
+        {
+            if (_rows.Length > 0)
+                PaintTick(g, TickBox(new Rect(Bounds.X, Bounds.Y, Bounds.W, S(HeaderHeight))), _rows.All(r => r.Selected), _rows.Any(r => r.Selected), _hoverPart == Part.TickAll && !_busy);
+            // What's shown, with how many games each view has, as one control over the game column where a column would only say "Title":
+            // the one shown is filled in, as on the Switch, so it doesn't read as one more column heading, and each can be clicked.
+            var control = ViewsControl();
+            g.FillRound(control, control.H / 2f, Theme.IsDark ? p.Background : p.Hover);
+            g.StrokeRound(control, control.H / 2f, p.Border);
+            for (int i = 0; i < _views.Length; i++)
+            {
+                var at = ViewArea(i);
+                bool shown = _views[i] == _view;
+                bool hovered = _hoverPart == Part.View && _hoverIndex == i && !_busy;
+                if (shown)
+                    g.FillRound(at, at.H / 2f, Theme.IsDark ? p.Pressed : Rgb.Hex(0xFAFBFC));
+                g.Text(ViewLabel(i), at, shown ? Fonts.Strong : Fonts.Body, shown || hovered ? p.Text : p.SubText, TextFlags.Line | TextFlags.Center);
+            }
+        }
         var header = new Rect(0, Bounds.Y, 0, S(HeaderHeight));
         if (columnNow > 0)
             g.Text("Now", header with { X = columnNow, W = S(ColumnNow) }, Fonts.Small, p.Faint, TextFlags.Line | TextFlags.Right);
         g.Text("After", header with { X = columnAfter, W = S(ColumnAfter) }, Fonts.Small, p.Faint, TextFlags.Line | TextFlags.Right);
+        // Where what's saved is an estimate, it's what each is sure to save, and the column says so.
         if (columnSaved > 0)
-            g.Text("Saved", header with { X = columnSaved, W = S(ColumnSaved) }, Fonts.Small, p.Faint, TextFlags.Line | TextFlags.Right);
+            g.Text(_rows.Any(r => r.State != RowState.Done && r.Estimate is { AtLeast: true }) ? "Saves at least" : "Saved", header with { X = columnSaved, W = S(ColumnSaved) },
+                Fonts.Small, p.Faint, TextFlags.Line | TextFlags.Right);
         g.Fill(new Rect(Bounds.X, Bounds.Y + S(HeaderHeight) - 1, Bounds.W, 1), p.Border);
 
         var area = ListArea;
+        if (ItemCount == 0)
+        {
+            // This view has nothing in it, but another does: which, and how to get there.
+            int middle = area.Y + area.H / 2;
+            bool done = _view == GamesShown.Done;
+            string title = done ? "Nothing here is done yet" : "Everything here is done";
+            string detail = done
+                ? Repacking ? "Games show up here once they're repacked, and so do games with no update to make part of them."
+                    : "Games show up here once they're compressed, and so do games that already were when they're added."
+                : Repacking ? $"{_done} {(_done == 1 ? "game has" : "games have")} nothing for a repack to gain, under Done."
+                    : $"{_done} {(_done == 1 ? "game is" : "games are")} compressed, under Done.";
+            g.Icon(done ? Glyph.Info : Glyph.Check, new Rect(area.X, middle - S(70), area.W, S(40)), 28, done ? p.Faint : p.Good);
+            g.Text(title, new Rect(area.X, middle - S(26), area.W, S(28)), Fonts.Hero, p.Text, TextFlags.Line | TextFlags.Center);
+            g.Text(detail, new Rect(area.X + S(40), middle + S(4), area.W - S(80), S(66)), Fonts.Body, p.SubText, TextFlags.Wrapped | TextFlags.Center);
+        }
         g.Clip(area);
         for (int i = 0; i < ItemCount; i++)
         {
@@ -256,17 +309,22 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
     {
         var p = Theme.P;
         bool hovered = _hoverIndex == index;
+        bool working = _job is not null && row.State == RowState.Working;
         if (hovered && !_busy)
             g.Fill(r, p.Hover);
         else if (index == _selected && IsFocused && Window.KeyboardCues)
             g.Fill(r, p.Hover);
+        else if (working)
+            g.Fill(r, p.Hover);
 
-        int textRight = (columnNow > 0 ? columnNow : columnAfter) - S(8);
+        var name = NameArea(r, columnNow, columnAfter);
         var icon = new Rect(r.X + S(TickColumn) + S(6), r.Y + (r.H - S(IconSize)) / 2, S(IconSize), S(IconSize));
-        int textLeft = icon.Right + S(12);
-        var name = new Rect(textLeft, r.Y + S(8), textRight - textLeft, S(22));
         var detail = name with { Y = r.Y + S(29), H = S(18) };
-        PaintTick(g, TickBox(r), row.Selected, row.Selected, hovered && _hoverPart == Part.Tick && !_busy);
+        // On a job's own view, how it's going in place of the tick, as ticks are for what's chosen on the list.
+        if (_job is not null)
+            PaintMark(g, TickBox(r), row);
+        else
+            PaintTick(g, TickBox(r), row.Selected, row.Selected, hovered && _hoverPart == Part.Tick && !_busy);
         if (PictureOf(row) is { } picture)
         {
             g.Image(picture, icon);
@@ -276,27 +334,44 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
             g.FillRound(icon, S(6), p.Hover);
             g.Icon(row.IsFolder ? Glyph.Folder : Glyph.Document, icon, 16, p.Faint);
         }
-        g.Text(row.Name, name, Fonts.Strong, row.Selected ? p.Text : p.Faint);
-        bool failed = row.State == RowState.Failed && row.Failure is not null;
-        g.Text(failed ? row.Failure! : Capitalized(row.DetailWithEstimate), detail, Fonts.Small, failed ? p.Bad : row.BelowMinimum is not null ? p.Warn : p.SubText);
+        g.Text(row.Name, name, Fonts.Strong, row.Selected || _job is not null ? p.Text : p.Faint);
+        var (said, saidColor) = Said(row);
+        g.Text(said, detail, Fonts.Small, saidColor);
 
         var numbers = new Rect(0, r.Y, 0, r.H);
         if (columnNow > 0)
             g.Text(ProgressReporter.Format(row.InputBytes), numbers with { X = columnNow, W = S(ColumnNow) }, Fonts.Body, p.SubText, TextFlags.Line | TextFlags.Right);
 
         var (after, afterColor, saved, savedColor) = Result(row);
-        g.Text(after, numbers with { X = columnAfter, W = S(ColumnAfter) }, Fonts.Body, row.Selected ? afterColor : p.Faint, TextFlags.Line | TextFlags.Right);
+        bool shown = row.Selected || _job is not null;
+        g.Text(after, numbers with { X = columnAfter, W = S(ColumnAfter) }, Fonts.Body, shown ? afterColor : p.Faint, TextFlags.Line | TextFlags.Right);
         if (columnSaved > 0)
-            g.Text(saved, numbers with { X = columnSaved, W = S(ColumnSaved) }, Fonts.Strong, row.Selected ? savedColor : p.Faint, TextFlags.Line | TextFlags.Right);
+        {
+            // How much smaller as a bar too, as the Switch shows it, once it's known, and for the game being done, how far it's got.
+            double share = working ? StepFraction() ?? 0
+                : row.AfterBytes is { } afterBytes && row.InputBytes > 0 && row.State != RowState.Working && !(row.NotSure && row.State == RowState.Ready) ? 1 - (double)afterBytes / row.InputBytes : 0;
+            if (share > 0.005)
+            {
+                g.Text(saved, numbers with { X = columnSaved, Y = r.Y + S(8), W = S(ColumnSaved), H = S(22) }, Fonts.Strong, shown ? savedColor : p.Faint, TextFlags.Line | TextFlags.Right);
+                var bar = new Rect(columnSaved + S(ColumnSaved) - S(56), r.Y + S(33), S(56), S(4));
+                g.FillRound(bar, bar.H / 2, p.Border);
+                g.FillRound(bar with { W = Math.Max(bar.H, (int)Math.Round(bar.W * Math.Min(share, 1))) }, bar.H / 2, shown ? savedColor : p.Faint);
+            }
+            else
+            {
+                g.Text(saved, numbers with { X = columnSaved, W = S(ColumnSaved) }, Fonts.Strong, shown ? savedColor : p.Faint, TextFlags.Line | TextFlags.Right);
+            }
+        }
 
-        // The info button is always there when there's something to say, so it's seen without looking for it.
-        if (row.Notes.Length > 0)
+        // The info button is always there when there's something more to read, so it's seen without looking for it.
+        if (MoreAbout(row, detail.W).Length > 0)
             PaintRowButton(g, InfoButton(r), Glyph.Info, hovered && _hoverPart == Part.Info);
         if (hovered && !_busy)
         {
             if (row.OutputPath is not null)
                 PaintRowButton(g, OutputButton(r), Glyph.FolderOpen, _hoverPart == Part.Output);
-            PaintRowButton(g, RemoveButton(r), Glyph.Close, _hoverPart == Part.Remove);
+            if (_job is null)
+                PaintRowButton(g, RemoveButton(r), Glyph.Close, _hoverPart == Part.Remove);
         }
         g.Fill(new Rect(r.X + S(16), r.Bottom - 1, r.W - S(32), 1), p.Border);
     }
@@ -317,30 +392,149 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
     private void PaintNote(Gfx g, int index, Rect r)
     {
         var p = Theme.P;
-        bool link = _links.ContainsKey(index - _rows.Length - _issues.Length);
         string note = _notes[index - _rows.Length - _issues.Length];
-        if (!link)
-        {
-            // Wrapped over as many lines as Measure made room for.
-            g.Icon(Glyph.Info, new Rect(r.X + S(14), r.Y, S(20), S(NoteHeight)), 13, p.Faint);
-            g.Text(note, NoteText(r) with { Y = r.Y + S(8), H = r.H - S(16) }, Fonts.Small, p.Faint, TextFlags.Wrapped);
-            return;
-        }
-        g.Icon(Glyph.Info, new Rect(r.X + S(14), r.Y, S(20), r.H), 13, p.Faint);
-        g.Text(note, NoteText(r), Fonts.Small, p.Faint);
-        // Only the link can be clicked, and it keeps its size under the mouse: it's underlined instead.
-        var at = LinkArea(index, r);
-        bool hovered = _hoverIndex == index && _hoverPart == Part.Hidden && !_busy;
-        g.Text(_links[index - _rows.Length - _issues.Length].link, at, Fonts.Small, p.Accent);
-        if (hovered)
-            g.Fill(new Rect(at.X, at.Y + at.H / 2 + S(8), at.W, 1), p.Accent);
+        // Wrapped over as many lines as Measure made room for.
+        g.Icon(Glyph.Info, new Rect(r.X + S(14), r.Y, S(20), S(NoteHeight)), 13, p.Faint);
+        g.Text(note, NoteText(r) with { Y = r.Y + S(8), H = r.H - S(16) }, Fonts.Small, p.Faint, TextFlags.Wrapped);
     }
 
-    private Rect LinkArea(int index, Rect r)
+    private string ViewLabel(int index) => $"{(_views[index] switch { GamesShown.Done => "Done", GamesShown.Everything => "Everything", _ => "To do" })} {_counts[index]}";
+
+    /// <summary>For the test: what the list says along its top, and where each view is to click. A view's name says if it's shown.</summary>
+    public IEnumerable<(string name, Rect bounds, string text)> TestParts()
     {
-        int left = r.X + S(44) + Window.TextWidth(_notes[index - _rows.Length - _issues.Length], Fonts.Small);
-        string link = _links.TryGetValue(index - _rows.Length - _issues.Length, out var found) ? found.link : "";
-        return new Rect(left, r.Y, Window.TextWidth(link, Fonts.Small), r.H);
+        if (Window is null || Bounds.W <= 0)
+            yield break;
+        if (_job is { } job)
+        {
+            var (what, more) = job.Headline("to");
+            yield return ("heading", Bounds, $"{what}; {more}");
+            yield break;
+        }
+        if (IsEmpty)
+            yield break;
+        yield return ("heading", Bounds, string.Join(" | ", _views.Select((v, i) => (v == _view ? "*" : "") + ViewLabel(i))));
+        for (int i = 0; i < _views.Length; i++)
+            yield return ($"view_{_views[i].ToString().ToLowerInvariant()}", ViewArea(i), ViewLabel(i));
+        yield return ("rows", Bounds, $"{_rows.Length}");
+    }
+
+    private Rect NameArea(Rect r, int columnNow, int columnAfter)
+    {
+        int textRight = (columnNow > 0 ? columnNow : columnAfter) - S(8);
+        int textLeft = r.X + S(TickColumn) + S(6) + S(IconSize) + S(12);
+        return new Rect(textLeft, r.Y + S(8), textRight - textLeft, S(22));
+    }
+
+    /// <summary>What it's doing to how many games and what they come to, where the views are on the list, or once it's over, what it did.
+    /// What they come to is left out rather than cut short where there's no room for all of it.</summary>
+    private void PaintJobHeading(Gfx g, JobSnapshot job, int right)
+    {
+        var p = Theme.P;
+        var (what, more) = job.Headline("\u2192");
+        var color = job.Running ? p.Text : job.Outcome switch { UiLevel.Success => p.Good, UiLevel.Error => p.Bad, _ => p.Warn };
+        int left = Bounds.X + S(TickColumn) + S(6);
+        var area = new Rect(left, Bounds.Y, Math.Max(right - left, 0), S(HeaderHeight));
+        int whatWidth = Math.Min(Window.TextWidth(what, Fonts.Strong) + S(2), area.W);
+        g.Text(what, area with { W = whatWidth }, Fonts.Strong, color, TextFlags.Line);
+        int moreWidth = Window.TextWidth(more, Fonts.Body) + S(2);
+        if (more.Length > 0 && whatWidth + S(14) + moreWidth <= area.W)
+            g.Text(more, area with { X = area.X + whatWidth + S(14), W = moreWidth }, Fonts.Body, p.SubText, TextFlags.Line);
+    }
+
+    /// <summary>How a game in a job is going: done, being done, waiting, couldn't be done, or left out.</summary>
+    private void PaintMark(Gfx g, Rect box, TitleRow row)
+    {
+        var p = Theme.P;
+        var round = box.Inset(S(1));
+        switch (row.State)
+        {
+            case RowState.Done:
+                g.FillRound(round, round.H / 2f, p.Good);
+                g.Icon(Glyph.Check, round, 10, p.OnAccent);
+                break;
+            case RowState.Working:
+                g.StrokeRound(round, round.H / 2f, p.Accent, S(2));
+                g.FillRound(round.Inset(S(5)), round.Inset(S(5)).H / 2f, p.Accent);
+                break;
+            case RowState.Failed:
+                g.FillRound(round, round.H / 2f, p.Bad);
+                g.Icon(Glyph.Close, round, 9, p.OnAccent);
+                break;
+            default:
+                g.StrokeRound(round, round.H / 2f, _job is { Running: false } && (row.BelowMinimum is not null || row.IsCompressed) ? p.Warn : p.StrongBorder);
+                break;
+        }
+    }
+
+    /// <summary>The line under a game's name: what it is, or on a job's own view how it's going, and what went wrong, in its colour.</summary>
+    private (string text, Rgb color) Said(TitleRow row)
+    {
+        var p = Theme.P;
+        if (row.State == RowState.Failed && row.Failure is not null)
+            return (row.Failure, p.Bad);
+        if (_job is { } job)
+        {
+            switch (row.State)
+            {
+                case RowState.Working:
+                    return (StepText(), p.Text);
+                case RowState.Done:
+                    return job.Running ? ("Done", p.Good) : (Capitalized(row.Detail), p.SubText);
+            }
+            if (job.Running)
+                return ("Waiting", p.Faint);
+            string? reason = row.BelowMinimum ?? (row.IsCompressed ? "already compressed" : null);
+            return reason is null ? ("Not done", p.Faint) : ($"Left out: {reason}", p.Warn);
+        }
+        return (Capitalized(row.DetailWithEstimate), row.BelowMinimum is not null ? p.Warn : p.SubText);
+    }
+
+    /// <summary>The step the game being done is on, in plain words, and how fast it's going.</summary>
+    private string StepText()
+    {
+        if (_step is not { } step)
+            return "Starting";
+        string text = ProgressReporter.Plain(step.Label);
+        return step.ShowSizes && step.BytesPerSecond > 0 ? $"{text} \u00B7 {step.BytesPerSecond / 1048576:0} MB/s" : text;
+    }
+
+    private double? StepFraction() => _step is { Total: > 0 } step ? (double)step.Done / step.Total : null;
+
+    /// <summary>What a row has no room for, to be read in full behind its info button: the line under its name when that's cut short, then
+    /// its notes, such as other copies of it that were left aside.</summary>
+    private string[] MoreAbout(TitleRow row, int detailWidth)
+    {
+        var more = new List<string>();
+        string said = Said(row).text;
+        if (Window.TextWidth(said, Fonts.Small) > detailWidth)
+            more.Add(said);
+        if (row.NotSure && row.State == RowState.Ready && _job is null)
+            more.Add(TitleRow.NotSureLong);
+        more.AddRange(row.Notes);
+        return more.ToArray();
+    }
+
+    /// <summary>Where each view is in the control along the top, which is also what clicking it takes. Each is as wide as its words in
+    /// bold, so nothing moves when another one is chosen.</summary>
+    private Rect ViewArea(int index)
+    {
+        int x = Bounds.X + S(TickColumn) + S(6) + S(3);
+        index = Math.Min(index, _views.Length - 1);
+        for (int i = 0; i < index; i++)
+            x += SegmentWidth(i);
+        int height = S(28);
+        return new Rect(x, Bounds.Y + (S(HeaderHeight) - height) / 2, SegmentWidth(index), height);
+    }
+
+    private int SegmentWidth(int index) => Window.TextWidth(ViewLabel(index), Fonts.Strong) + S(28);
+
+    /// <summary>The whole control, around its views.</summary>
+    private Rect ViewsControl()
+    {
+        var first = ViewArea(0);
+        var last = ViewArea(_views.Length - 1);
+        return new Rect(first.X - S(3), first.Y - S(3), last.Right - first.X + S(6), first.H + S(6));
     }
 
     private Rect TickBox(Rect row) => new(row.X + (S(TickColumn) + S(12) - S(TickSize)) / 2, row.Y + (row.H - S(TickSize)) / 2, S(TickSize), S(TickSize));
@@ -384,6 +578,8 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
         }
         switch (row.State)
         {
+            case RowState.Working when _job is not null:
+                return ("", p.Accent, StepFraction() is { } fraction ? $"{fraction * 100:0}%" : "", p.Accent);
             case RowState.Working:
                 return ("Working…", p.Accent, "", p.Text);
             case RowState.Failed:
@@ -395,8 +591,12 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
         }
         if (row.Estimate is not { } estimate)
             return ("", p.Text, "", p.Text);
+        // A first look can't vouch for it, so there's no figure to give until compressing has measured it.
+        if (row.NotSure)
+            return ("", p.Text, "Not sure", p.SubText);
+        // What it's sure to save, and what it comes to with that, so the two add up.
         string approximately = estimate.MarginBytes > 0 ? "~" : "";
-        return (approximately + ProgressReporter.Format(estimate.OutputBytes), p.Text, Percent(estimate.InputBytes, estimate.OutputBytes), estimate.SavedBytes >= 0 ? p.Good : p.Warn);
+        return (approximately + ProgressReporter.Format(estimate.MostBytes), p.Text, Percent(estimate.InputBytes, estimate.MostBytes), estimate.SavedBytes >= 0 ? p.Good : p.Warn);
     }
 
     public static string Percent(long before, long after)
@@ -421,6 +621,13 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
 
     private Rect RemoveButton(Rect row) => new(row.Right - S(16) - S(ButtonSize), row.Y + (row.H - S(ButtonSize)) / 2, S(ButtonSize), S(ButtonSize));
 
+    /// <summary>How wide the line under a game's name is, which is the same on every row.</summary>
+    private int DetailWidth()
+    {
+        var (columnNow, columnAfter, _) = Columns();
+        return NameArea(new Rect(Bounds.X, 0, Bounds.W, S(RowHeight)), columnNow, columnAfter).W;
+    }
+
     private Rect OutputButton(Rect row) => RemoveButton(row) with { X = row.Right - S(16) - S(ButtonSize) * 2 - S(2) };
 
     private Rect InfoButton(Rect row) => RemoveButton(row) with { X = row.Right - S(16) - S(ButtonSize) * 3 - S(4) };
@@ -428,8 +635,13 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
     private (int index, Part part) PartAt(int x, int y)
     {
         var area = ListArea;
-        if (_rows.Length > 0 && y >= Bounds.Y && y < Bounds.Y + S(HeaderHeight) && x >= Bounds.X && x < Bounds.X + S(TickColumn) + S(12))
+        if (_job is null && _rows.Length > 0 && y >= Bounds.Y && y < Bounds.Y + S(HeaderHeight) && x >= Bounds.X && x < Bounds.X + S(TickColumn) + S(12))
             return (-1, Part.TickAll);
+        for (int i = 0; i < _views.Length && !IsEmpty && _job is null; i++)
+        {
+            if (ViewArea(i).Contains(x, y))
+                return (i, Part.View);
+        }
         if (IsEmpty || !area.Contains(x, y))
             return (-1, Part.None);
         if (_scroll.Max > 0 && x >= Bounds.Right - S(14))
@@ -442,15 +654,13 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
             if (relative < top || relative >= top + ItemHeight(i))
                 continue;
             var row = new Rect(Bounds.X, area.Y + top - _scroll.Offset, Bounds.W, ItemHeight(i));
-            if (i < _rows.Length + _issues.Length && RemoveButton(row).Contains(x, y))
+            if (i < _rows.Length + _issues.Length && _job is null && RemoveButton(row).Contains(x, y))
                 return (i, Part.Remove);
             if (i < _rows.Length && _rows[i].OutputPath is not null && OutputButton(row).Contains(x, y))
                 return (i, Part.Output);
-            if (i < _rows.Length && _rows[i].Notes.Length > 0 && InfoButton(row).Contains(x, y))
+            if (i < _rows.Length && InfoButton(row).Contains(x, y) && MoreAbout(_rows[i], DetailWidth()).Length > 0)
                 return (i, Part.Info);
-            if (_links.ContainsKey(i - _rows.Length - _issues.Length) && LinkArea(i, row).Contains(x, y))
-                return (i, Part.Hidden);
-            if (i < _rows.Length && x < Bounds.X + S(TickColumn) + S(12))
+            if (i < _rows.Length && _job is null && x < Bounds.X + S(TickColumn) + S(12))
                 return (i, Part.Tick);
             return (i, Part.Row);
         }
@@ -526,12 +736,11 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
         {
             var area = ListArea;
             var row = new Rect(Bounds.X, area.Y + ItemTop(index) - _scroll.Offset, Bounds.W, ItemHeight(index));
-            showNotes(_rows[index], InfoButton(row));
+            showNotes(MoreAbout(_rows[index], DetailWidth()), InfoButton(row));
         }
-        else if (part == Part.Hidden)
+        else if (part == Part.View)
         {
-            if (_links.TryGetValue(index - _rows.Length - _issues.Length, out var clicked))
-                showHidden(clicked.flag, clicked.show);
+            setView(_views[index]);
         }
     }
 
@@ -566,10 +775,10 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
             case Win32.VK_END:
                 Select(_rows.Length - 1);
                 return true;
-            case Win32.VK_DELETE when _selected >= 0 && _selected < _rows.Length && !_busy:
+            case Win32.VK_DELETE when _selected >= 0 && _selected < _rows.Length && !_busy && _job is null:
                 remove(_rows[_selected]);
                 return true;
-            case Win32.VK_SPACE when _selected >= 0 && _selected < _rows.Length && !_busy:
+            case Win32.VK_SPACE when _selected >= 0 && _selected < _rows.Length && !_busy && _job is null:
                 toggle(_rows[_selected]);
                 return true;
             case Win32.VK_RETURN when _selected >= 0 && _selected < _rows.Length && _rows[_selected].OutputPath is { } path:

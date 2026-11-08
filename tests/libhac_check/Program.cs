@@ -24,7 +24,7 @@ static class Check
     static int Main(string[] a)
     {
         string keys = a[0], nsp = a[1];
-        string? romfs = null, exefs = null, reference = null, dumpImage = null, baseNsp = null, updateNsp = null;
+        string? romfs = null, exefs = null, reference = null, dumpImage = null, baseNsp = null, updateNsp = null, patchNsp = null;
         int random = 20000;
         for (int i = 2; i < a.Length; i += 2)
         {
@@ -37,6 +37,7 @@ static class Check
                 case "--dump-image": dumpImage = a[i + 1]; break;
                 case "--base": baseNsp = a[i + 1]; break;
                 case "--update": updateNsp = a[i + 1]; break;
+                case "--patch": patchNsp = a[i + 1]; break;
             }
         }
 
@@ -53,11 +54,46 @@ static class Check
 
         if (dumpImage is not null)
         {
-            var image = ncas.First(n => n.nca.Header.ContentType == NcaContentType.Program).nca
-                .OpenStorage(NcaSectionType.Data, IntegrityCheckLevel.ErrorOnInvalid);
+            // With --patch, the game data as an official update makes it, laid over this NSP's as its base, the way the console does.
+            var programNca = ncas.First(n => n.nca.Header.ContentType == NcaContentType.Program).nca;
+            IStorage image;
+            if (patchNsp is not null)
+            {
+                var (_, patchNcas) = OpenNsp(patchNsp);
+                var patch = patchNcas.First(n => n.nca.Header.ContentType == NcaContentType.Program).nca;
+                image = programNca.OpenStorageWithPatch(patch, NcaSectionType.Data, IntegrityCheckLevel.ErrorOnInvalid);
+            }
+            else
+            {
+                image = programNca.OpenStorage(NcaSectionType.Data, IntegrityCheckLevel.ErrorOnInvalid);
+            }
             using var output = File.Create(dumpImage);
             image.CopyToStream(output);
             Console.WriteLine($"dumped {output.Length} bytes");
+            return 0;
+        }
+
+        // Only what each section is made of, without reading it through.
+        if (a.Contains("--headers"))
+        {
+            foreach (var (name, nca) in ncas)
+            {
+                Console.WriteLine($"{name}: {nca.Header.ContentType} keygen {nca.Header.KeyGeneration}");
+                for (int i = 0; i < 4; i++)
+                {
+                    if (!nca.SectionExists(i))
+                        continue;
+                    try
+                    {
+                        var h = nca.GetFsHeader(i);
+                        Console.WriteLine($"  section {i}: {h.FormatType} {h.EncryptionType} compression={h.ExistsCompressionLayer()} patch={h.IsPatchSection()} sparse={h.ExistsSparseLayer()}");
+                    }
+                    catch (Exception e)
+                    {
+                        Console.WriteLine($"  section {i}: {e.GetType().Name} {e.Message}");
+                    }
+                }
+            }
             return 0;
         }
 
@@ -170,7 +206,9 @@ static class Check
         var have = actual.EnumerateEntries("/", "*", SearchOptions.RecurseSubdirectories).Where(e => e.Type == DirectoryEntryType.File).ToDictionary(e => e.FullPath);
         foreach (var missing in want.Keys.Except(have.Keys))
             Fail($"{label}: {missing} is missing from the rebuilt NSP");
-        foreach (var extra in have.Keys.Except(want.Keys))
+        // A game made with its update keeps a map of what the update kept of the original, in its control data, for a newer update, and every
+        // compressed copy says which version made it and what the game came to before.
+        foreach (var extra in have.Keys.Except(want.Keys).Where(k => k is not ("/hacbrewpacklz_update_map.txt" or "/hacbrewpacklz_copy.txt")))
             Fail($"{label}: {extra} is only in the rebuilt NSP");
 
         long bytes = 0;
@@ -314,14 +352,16 @@ static class Check
         using var visitor = new BucketTree.Visitor();
         tree.Find(ref visitor.Ref, 0).ThrowIfFailure();
 
-        long expectedVirtual = 0, previousPhysicalEnd = 0, count = 0, lz4 = 0, raw = 0;
+        // Data is stored in order. Where the same data is held again, an entry points back at what was stored before it instead: the very
+        // same LZ4 block, or bytes stored as they are, which can run on into what's stored next.
+        long expectedVirtual = 0, storedEnd = 0, count = 0, lz4 = 0, raw = 0;
+        var lz4Stored = new Dictionary<long, long>();
+        var rawStored = new List<(long Start, long End)>();
         while (true)
         {
             var e = visitor.Get<RawEntry>();
             if (e.VirtualOffset != expectedVirtual && count == 0)
                 Fail("first entry does not start at 0");
-            if (e.PhysicalOffset < previousPhysicalEnd)
-                Fail($"entry at 0x{e.VirtualOffset:x} overlaps the previous physical range");
             if (e.Type == 0 && e.PhysicalSize != -1)
                 Fail($"raw entry at 0x{e.VirtualOffset:x} doesn't have the retail physical size of -1");
             if (e.Type == 3)
@@ -348,14 +388,40 @@ static class Check
                 visitor.MoveNext().ThrowIfFailure();
                 nextVirtual = visitor.Get<RawEntry>().VirtualOffset;
             }
-            previousPhysicalEnd = e.PhysicalOffset + (e.Type == 0 ? nextVirtual - e.VirtualOffset : e.PhysicalSize);
+            long start = e.PhysicalOffset, end = start + (e.Type == 0 ? nextVirtual - e.VirtualOffset : e.PhysicalSize);
+            if (e.Type == 3)
+            {
+                if (start < storedEnd && !(lz4Stored.TryGetValue(start, out long known) && known == e.PhysicalSize))
+                    Fail($"entry at 0x{e.VirtualOffset:x} overlaps the previous physical range");
+                else if (start >= storedEnd)
+                {
+                    lz4Stored[start] = e.PhysicalSize;
+                    storedEnd = end;
+                }
+            }
+            else if (e.Type == 0)
+            {
+                int at = rawStored.BinarySearch((start, long.MaxValue));
+                at = at < 0 ? ~at - 1 : at;
+                if (start < storedEnd && !(at >= 0 && rawStored[at].Start <= start && Math.Min(end, storedEnd) <= rawStored[at].End))
+                    Fail($"entry at 0x{e.VirtualOffset:x} overlaps the previous physical range");
+                else if (end > storedEnd)
+                {
+                    long fresh = Math.Max(start, storedEnd);
+                    if (rawStored.Count > 0 && rawStored[^1].End == fresh)
+                        rawStored[^1] = (rawStored[^1].Start, end);
+                    else
+                        rawStored.Add((fresh, end));
+                    storedEnd = end;
+                }
+            }
             if (!more)
                 break;
             expectedVirtual = nextVirtual;
         }
         if (count != treeHeader.EntryCount)
             Fail($"visited {count} entries, header says {treeHeader.EntryCount}");
-        if (previousPhysicalEnd > info.TableOffset)
+        if (storedEnd > info.TableOffset)
             Fail("physical data overlaps the table");
 
         // Random lookups walk L1, L2 and entry sets from the top each time.

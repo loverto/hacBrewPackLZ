@@ -31,6 +31,31 @@ struct ToolError : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
 
+/// The system says the file system being written to is damaged. Writing more to it can only make that worse, so whatever's being done
+/// stops there, rather than going on to the next game.
+struct DamagedFileSystem : ToolError {
+    using ToolError::ToolError;
+};
+
+/// A FAT file system the system has found damaged: the 2002-4681 to 2002-4699 range, as an SD card or the console's own storage can be.
+inline bool isDamagedFileSystem(u32 module, u32 description) { return module == 2 && description >= 4681 && description <= 4699; }
+
+/// Whether what went wrong is a damaged file system, whether it came as one or was passed on in other words, which keep the system's code.
+inline bool saysFileSystemDamaged(const ToolError& e) {
+    if (dynamic_cast<const DamagedFileSystem*>(&e))
+        return true;
+    std::string text = e.what();
+    for (size_t at = text.find("2002-"); at != std::string::npos; at = text.find("2002-", at + 5)) {
+        u32 description = 0;
+        size_t i = at + 5;
+        for (; i < text.size() && i < at + 9 && text[i] >= '0' && text[i] <= '9'; i++)
+            description = description * 10 + (u32)(text[i] - '0');
+        if (i == at + 9 && isDamagedFileSystem(2, description))
+            return true;
+    }
+    return false;
+}
+
 /// The person asked to stop.
 struct Cancelled {};
 

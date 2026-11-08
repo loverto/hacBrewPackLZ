@@ -15,8 +15,17 @@ internal sealed class Tui
 
     private enum View
     {
+        /// <summary>The list, or a job's own view while there is one.</summary>
         Titles,
+
+        /// <summary>Details: everything that's been said as the last job went.</summary>
         Job,
+
+        /// <summary>All there is to say about the game the pointer's on.</summary>
+        About,
+
+        /// <summary>Report a problem: the report to read, what the person was doing, and sending it.</summary>
+        Report,
         Options,
         Help,
 
@@ -34,6 +43,8 @@ internal sealed class Tui
         ConfirmQuit,
         NoUpdate,
         EditOption,
+        ReportSaid,
+        AskAboutProblems,
     }
 
     private readonly Session _session = new();
@@ -54,8 +65,23 @@ internal sealed class Tui
     private int _menuColumnRows = 1;
     private string? _message;
     private int _selected;
+    /// <summary>The game the pointer was on when the view changed, and the line of the list it was on, to find it again in the new view.</summary>
+    private string? _anchorKey;
+    private int _anchorLine;
     private int _optionSelected;
     private int _titlesFirst;
+    /// <summary>The pointer on a job's own view, once it's over, which starts on the first game, as those that couldn't be done come first.</summary>
+    private int _jobSelected;
+    private int _jobFirst;
+    /// <summary>The game About it is about, by its key, or a file that can't be used, by its path.</summary>
+    private string? _aboutKey;
+    private int _aboutScroll;
+    private string? _title;
+    /// <summary>The report as it'll be sent, made when Report a problem opens, what the person wrote with it, and whether it's on its way.</summary>
+    private string _reportText = "";
+    private string _reportSaid = "";
+    private int _reportScroll;
+    private volatile bool _sending;
     private int _optionsFirst;
     private int _helpScroll;
     private int _width;
@@ -66,8 +92,7 @@ internal sealed class Tui
     private bool _spinning;
     private long _spinnerFrame;
     private bool _quit;
-    /// <summary>The job screen's technical lines, such as each NCA written, which are only shown when asked for, as behind the GUI's Details.</summary>
-    private bool _showDetails;
+    private bool _testedProblem;
 
     private Tui()
     {
@@ -78,12 +103,18 @@ internal sealed class Tui
         // Only leaving it counts as having seen it: quitting from it brings it back next time, as in the GUI.
         if (!_session.Settings.Welcomed)
             _view = View.Welcome;
+        // Whoever had the welcome before sending problems was on it is asked the once.
+        else if (_session.Settings.AskAboutProblems)
+            _prompt = Prompt.AskAboutProblems;
     }
 
     public static int Run(IReadOnlyList<string> inputs)
     {
         var tui = new Tui();
         Ui.Sink = tui._session;
+        ProblemReports.ReportText = tui._session.ReportText;
+        ProblemReports.Opened();
+        ProblemReports.WatchForFreezes(ProblemReports.AnsweredLately, tui._session.Doing);
         if (inputs.Count > 0)
             tui._session.AddInputs(inputs);
         tui.Loop();
@@ -101,6 +132,7 @@ internal sealed class Tui
         {
             while (!_quit)
             {
+                ProblemReports.Alive();
                 ReadKeys();
                 var size = (Terminal.Width, Terminal.Height);
                 // The spinner turns on its own, so it can be seen that reading hasn't stuck.
@@ -108,6 +140,11 @@ internal sealed class Tui
                     _dirty = true;
                 if (size != (_width, _height) || _dirty)
                     Draw(size.Width, size.Height);
+                if (!_testedProblem)
+                {
+                    _testedProblem = true;
+                    ProblemReports.MakeTestProblem();
+                }
                 Thread.Sleep(30);
             }
         }
@@ -131,8 +168,7 @@ internal sealed class Tui
         _spinning = false;
         _spinnerFrame = Environment.TickCount64 / SpinnerStep;
         var snapshot = _session.Snapshot();
-        if (_view == View.Job && !IsLongJob(snapshot.Activity) && snapshot.Summary is null && !snapshot.IsBusy)
-            _view = View.Titles;
+        UpdateTitle(snapshot);
 
         // One cell is left free so nothing can ever touch the right edge while the window is being resized.
         int usable = width - 1;
@@ -141,6 +177,8 @@ internal sealed class Tui
             : _view switch
             {
                 View.Job => DrawJob(snapshot, usable, height),
+                View.About => DrawAbout(snapshot, usable, height),
+                View.Report => DrawReport(usable, height),
                 View.Options or View.Welcome => DrawOptions(usable, height),
                 View.Help => DrawHelp(usable, height),
                 _ => DrawTitles(snapshot, usable, height),
@@ -160,12 +198,14 @@ internal sealed class Tui
             string row = y < rows.Count ? rows[y] : "";
             if (row != _shown[y])
             {
-                output.Append($"\x1b[{y + 1};1H\x1b[K").Append(row);
+                // Written over what was there, and only what's left after it cleared, as clearing the row first shows for a moment: the
+                // row of the game being compressed changes several times a second, and flickered.
+                output.Append($"\x1b[{y + 1};1H").Append(row).Append("\x1b[K");
                 _shown[y] = row;
             }
         }
 
-        bool editing = _prompt is Prompt.Path or Prompt.Check or Prompt.EditOption;
+        bool editing = _prompt is Prompt.Path or Prompt.Check or Prompt.EditOption or Prompt.ReportSaid;
         if (editing)
         {
             int column = Math.Min(Margin + Terminal.DisplayWidth(PromptQuestion()) + 2 + Terminal.DisplayWidth(_input), usable - 1);
@@ -175,7 +215,26 @@ internal sealed class Tui
         {
             output.Append("\x1b[?25l");
         }
-        Console.Out.Write(output.ToString());
+        string frame = output.ToString();
+        Console.Out.Write(frame);
+        LogFrame(width, height, frame);
+    }
+
+    /// <summary>For tests: a file each frame is added to as it's written, so what it does to the screen can be gone over afterwards.</summary>
+    private static readonly string? ScreenLog = Environment.GetEnvironmentVariable("HACBREWPACKLZ_SCREEN_LOG") is { Length: > 0 } path ? path : null;
+
+    /// <summary>A line each, after the size it was drawn for. Nothing on the screen has a line break in it.</summary>
+    private static void LogFrame(int width, int height, string frame)
+    {
+        if (ScreenLog is null)
+            return;
+        try
+        {
+            File.AppendAllText(ScreenLog, $"{width}x{height}\t{frame}\n", new UTF8Encoding(false));
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+        }
     }
 
     /// <summary>
@@ -185,60 +244,64 @@ internal sealed class Tui
     private static int KeepInView(int first, int selected, int visible, int count) =>
         Math.Clamp(Math.Clamp(first, selected - visible + 1, selected), 0, Math.Max(count - visible, 0));
 
-    /// <summary>What the list leaves out, or shows that it would otherwise leave out, as the GUI says under its list. U shows it, or hides it again.</summary>
-    private static List<string> HiddenNotes(SessionSnapshot s)
+    private static string ViewName(GamesShown view) => view switch { GamesShown.Done => "Done", GamesShown.Everything => "Everything", _ => "To do" };
+
+    /// <summary>Left goes to the view before, right to the one after, as on the Switch, keeping the pointer on the same game if it's there,
+    /// and otherwise starting at the top. With compression off nothing is done, so there's no Done to go to.</summary>
+    private void StepView(SessionSnapshot s, int direction)
     {
-        var notes = new List<string>();
-        if (s.IsBusy)
-            return notes;
-        bool anyHidden = AnyHidden(s);
-        void Note(int hidden, int shown, string one, string many)
-        {
-            int count = hidden > 0 ? hidden : shown;
-            if (count == 0)
-                return;
-            string what = string.Format(count == 1 ? one : many, count, hidden > 0 ? "hidden" : "shown");
-            string key = hidden > 0 ? $" U shows {(count == 1 ? "it" : "them")}." : anyHidden ? "" : $" U hides {(count == 1 ? "it" : "them")} again.";
-            notes.Add(what + key);
-        }
-        Note(s.HiddenCompressed, s.ShownCompressed, "{0} already compressed game is {1}.", "{0} already compressed games are {1}.");
-        Note(s.HiddenUnusable, s.ShownUnusable, "{0} file found in folders can't be used, and is {1}.", "{0} files found in folders can't be used, and are {1}.");
-        Note(s.HiddenSmall, s.ShownSmall, "{0} game under 1 MB is {1}.", "{0} games under 1 MB are {1}.");
-        return notes;
+        int index = Array.IndexOf(s.ViewsOffered, s.View) + direction;
+        if (index < 0 || index >= s.ViewsOffered.Length)
+            return;
+        // In a view with nothing in it, the game is still the one from before, so going through that view doesn't lose it. On a file that
+        // can't be used there's no game to find again: an empty key finds nothing.
+        if (_selected < s.Rows.Length)
+            (_anchorKey, _anchorLine) = (s.Rows[_selected].Key, _selected - _titlesFirst);
+        else
+            _anchorKey = ListCount(s) > 0 ? "" : _anchorKey ?? "";
+        _session.SetView(s.ViewsOffered[index]);
     }
 
-    private static bool AnyHidden(SessionSnapshot s) => s.HiddenCompressed > 0 || s.HiddenUnusable > 0 || s.HiddenSmall > 0;
-
-    private static bool AnyShown(SessionSnapshot s) => s.ShownCompressed > 0 || s.ShownUnusable > 0 || s.ShownSmall > 0;
-
-    private static string HiddenLabel(SessionSnapshot s) => AnyHidden(s) ? "Show what's hidden" : "Hide those again";
-
-    /// <summary>Everything hidden comes into view, or with nothing hidden, whatever was shown goes again.</summary>
-    private void ToggleHidden(SessionSnapshot s)
+    /// <summary>The views, each with how many games it has, the one shown filled in, and the arrows that go through them after them. In a
+    /// narrow window it says less, rather than wrapping: first the arrows go, then the other views.</summary>
+    private static string ViewsLine(SessionSnapshot s, int width)
     {
-        bool show = AnyHidden(s);
-        foreach (var (flag, hidden, shown) in new[] { ("--showcompressed", s.HiddenCompressed, s.ShownCompressed), ("--showunusable", s.HiddenUnusable, s.ShownUnusable), ("--hidesmall", s.HiddenSmall, s.ShownSmall) })
-        {
-            if (show ? hidden > 0 : shown > 0)
-                _session.ShowHidden(flag, show);
-        }
+        var line = new Line(width).To(Margin);
+        var views = s.ViewsOffered;
+        // Without colours, brackets say which one is shown.
+        string Label(GamesShown view) => view == s.View && Sgr.Plain ? $"[{ViewName(view)} {s.CountOf(view)}]" : $" {ViewName(view)} {s.CountOf(view)} ";
+        const string Arrows = "  ◄ ►";
+        int room = width - Margin * 2;
+        int all = views.Sum(v => Label(v).Length) + views.Length - 1;
+        if (all > room)
+            return line.Add(Label(s.View), Sgr.Chosen).ToString();
+        for (int i = 0; i < views.Length; i++)
+            line.Add(i > 0 ? " " : "").Add(Label(views[i]), views[i] == s.View ? Sgr.Chosen : Sgr.Dim);
+        if (all + Arrows.Length <= room)
+            line.Add(Arrows, Sgr.Faint);
+        return line.ToString();
     }
 
     private static bool IsLongJob(SessionActivity activity) =>
         activity is SessionActivity.Compressing or SessionActivity.Extracting or SessionActivity.Verifying;
 
+    private static int ListCount(SessionSnapshot s) => s.Rows.Length + s.Issues.Length;
+
+    private static string Games(int count) => count == 1 ? "1 game" : $"{count} games";
+
     // ---------------------------------------------------------------------------------------------------------------
     // Shared parts of the screen
 
+    /// <summary>The name and version, with what's going on along the right, and a blank row below.</summary>
     private static void Header(List<string> rows, int width, string right, string rightStyle)
     {
         rows.Add("");
         rows.Add(new Line(width).To(Margin).Add(AppInfo.Name, Sgr.Title).Add("  ").Add(AppInfo.Version, Sgr.Dim).Right(right, rightStyle).ToString());
-        rows.Add(RuleRow(width));
+        rows.Add("");
     }
 
     private static string RuleRow(int width) =>
-        new Line(width).To(Margin).Add(new string(Terminal.Rule, Math.Max(width - Margin * 2, 0)), Sgr.Dim).ToString();
+        new Line(width).To(Margin).Add(new string(Terminal.Rule, Math.Max(width - Margin * 2, 0)), Sgr.Faint).ToString();
 
     private static void Pad(List<string> rows, int upTo)
     {
@@ -246,19 +309,21 @@ internal sealed class Tui
             rows.Add("");
     }
 
+    /// <summary>Text that wraps over as many rows as it takes, rather than being cut short.</summary>
+    private static List<string> Wrapped(string text, int width, string style) =>
+        Terminal.Wrap(text, width - Margin * 2).Select(row => new Line(width).To(Margin).Add(row, style).ToString()).ToList();
+
     /// <summary>Key hints. In a narrow window the middle ones go first, and the last one, usually how to leave, always stays.</summary>
     private static string Hints(int width, params (string key, string label)[] hints) => HintRows(width, 1, hints)[0];
 
     /// <summary>
-    /// The keys to press, over as many rows as it takes up to <paramref name="maxRows"/>. Only when that isn't enough
-    /// are any left out, from the end but always keeping the last, which is how to leave.
+    /// The keys to press, each as a key cap with what it does after it, over as many rows as it takes up to <paramref name="maxRows"/>.
+    /// Only when that isn't enough are any left out, from the end but always keeping the last, which is how to leave.
     /// </summary>
-    private static List<string> HintRows(int width, int maxRows, params (string key, string label)[] hints) => HintRows(width, maxRows, false, hints);
-
-    private static List<string> HintRows(int width, int maxRows, bool emphasizeFirst, params (string key, string label)[] hints)
+    private static List<string> HintRows(int width, int maxRows, params (string key, string label)[] hints)
     {
         const int Gap = 3;
-        static int Cells((string key, string label) hint) => Terminal.DisplayWidth(hint.key) + 1 + Terminal.DisplayWidth(hint.label);
+        static int Cells((string key, string label) hint) => Terminal.DisplayWidth(hint.key) + 3 + Terminal.DisplayWidth(hint.label);
 
         int room = width - Margin * 2;
         List<List<(string key, string label)>> Pack(List<(string key, string label)> shown)
@@ -293,28 +358,155 @@ internal sealed class Tui
             {
                 if (i > 0)
                     line.Add(new string(' ', Gap));
-                bool next = ReferenceEquals(row, packed[0]) && i == 0 && emphasizeFirst;
-                line.Add(row[i].key, Sgr.Accent).Add(" " + row[i].label, next ? Sgr.Strong : "");
+                line.Add($" {row[i].key} ", Sgr.Key).Add(" " + row[i].label, Sgr.Dim);
             }
             return line.ToString();
         }).ToList();
     }
 
+    /// <summary>A key cap and what it does, for the line above the keys, the one that comes next filled in. It's kept together.</summary>
+    private static (string text, string style)[] Cap(string key, string label, bool next) =>
+        [($" {key} ", next ? Sgr.Chosen : Sgr.Key), (" " + label, next ? Sgr.Strong : "")];
+
+    private static (string text, string style)[] Words(string text, string style = "") => text.Length == 0 ? [] : [(text, style)];
+
+    /// <summary>
+    /// Pieces of a line three spaces apart, carried onto the next row where the window's too narrow for them rather than cut short, and words
+    /// too long for a row wrapped. <paramref name="reserve"/> keeps room at the end of the first row for a number and a bar.
+    /// </summary>
+    private static List<Line> Flow(int width, int reserve, params (string text, string style)[][] pieces)
+    {
+        const int Gap = 3;
+        var lines = new List<Line>();
+        Line? line = null;
+        int Limit() => width - Margin - (lines.Count <= 1 ? reserve : 0);
+        foreach (var piece in pieces)
+        {
+            int cells = piece.Sum(p => Terminal.DisplayWidth(p.text));
+            if (cells == 0)
+                continue;
+            if (line is not null && line.Used + Gap + cells > Limit())
+                line = null;
+            if (line is null)
+            {
+                line = new Line(width).To(Margin);
+                lines.Add(line);
+            }
+            else
+            {
+                line.Add(new string(' ', Gap));
+            }
+            if (piece.Length > 1 || line.Used + cells <= Limit())
+            {
+                foreach (var (text, style) in piece)
+                    line.Add(text, style);
+                continue;
+            }
+            var rows = Terminal.Wrap(piece[0].text, Limit() - Margin);
+            line.Add(rows[0], piece[0].style);
+            foreach (string rest in rows.Skip(1))
+            {
+                line = new Line(width).To(Margin).Add(rest, piece[0].style);
+                lines.Add(line);
+            }
+        }
+        if (lines.Count == 0)
+            lines.Add(new Line(width));
+        return lines;
+    }
+
+    /// <summary>The room a number and a bar take at the end of a row, in the columns the games' savings are in.</summary>
+    private static int MeasureRoom(Columns c, int width) => c.ShowSaved ? width - Margin - (c.SavedEnd - 6) : 0;
+
+    /// <summary>
+    /// Where each column goes for the window's width: the mark, the tick, the name with what there is to say about the game after it, then
+    /// its size now, after, and how much smaller, as a number and a thin bar. As the window narrows the bar goes first, then the size now,
+    /// then how much smaller.
+    /// </summary>
+    private readonly record struct Columns(int NowEnd, int AfterEnd, int SavedEnd, int Bar, int BarCells, bool ShowNow, bool ShowSaved)
+    {
+        public const int Mark = 1;
+        public const int Tick = 3;
+        public const int Name = 7;
+
+        /// <summary>Where the name and what's said about it stop, a gap short of the sizes.</summary>
+        public int NameEnd => (ShowNow ? NowEnd : AfterEnd) - 12;
+
+        public static Columns For(int width)
+        {
+            int right = width - Margin;
+            int barCells = width >= 100 ? 13 : width >= 80 ? 8 : 0;
+            bool showSaved = width >= 45;
+            int savedEnd = barCells > 0 ? right - barCells - 2 : right;
+            // Room for "At least" over what's saved, a few spaces clear of "After".
+            int afterEnd = showSaved ? savedEnd - 11 : right;
+            return new Columns(afterEnd - 13, afterEnd, savedEnd, right - barCells, barCells, width >= 60, showSaved);
+        }
+    }
+
+    /// <summary>Where what's saved is an estimate, it's what each is sure to save, and the column says so.</summary>
+    private static string HeadingRow(Columns c, int width, bool atLeast = false)
+    {
+        var line = new Line(width);
+        if (c.ShowNow)
+            line.To(c.NowEnd - 3).Add("Now", Sgr.Faint);
+        line.To(c.AfterEnd - 5).Add("After", Sgr.Faint);
+        if (c.ShowSaved)
+            line.To(c.SavedEnd - (atLeast ? 8 : 5)).Add(atLeast ? "At least" : "Saved", Sgr.Faint);
+        return line.ToString();
+    }
+
+    /// <summary>What a game's row says, column by column: the mark, the name, what's said about it and then, fainter, what it is, its size now,
+    /// after, and how much smaller, with how much of the bar that fills.</summary>
+    private sealed record Cells(string Mark, string MarkStyle, string Name, string NameStyle, string Said, string SaidStyle, string Faint,
+        string Now, string After, string AfterStyle, string Share, string ShareStyle, double? Fraction, string BarStyle);
+
+    /// <summary>One game's row. What's said about it is cut short only where there's no room, and the line below the list or I says all of it.</summary>
+    private static string GameRow(Columns c, int width, Cells cells, string tick, bool band)
+    {
+        var line = new Line(width, band ? Sgr.Band : "");
+        line.To(Columns.Mark).Add(cells.Mark, cells.MarkStyle).To(Columns.Tick);
+        if (tick.Length > 0)
+            line.Add(tick, Sgr.Accent);
+        line.To(Columns.Name);
+        int end = c.NameEnd;
+        line.Add(Terminal.Fit(cells.Name, end - line.Used), cells.NameStyle);
+        foreach (var (text, style) in new[] { (cells.Said, cells.SaidStyle), (cells.Faint, Sgr.Faint) })
+        {
+            if (text.Length > 0 && line.Used + 5 < end)
+                line.Add("  ").Add(Terminal.Fit(text, end - line.Used), style);
+        }
+        if (c.ShowNow && cells.Now.Length > 0)
+            line.To(c.NowEnd - Terminal.DisplayWidth(cells.Now)).Add(cells.Now, Sgr.Dim);
+        if (cells.After.Length > 0)
+            line.To(c.AfterEnd - Terminal.DisplayWidth(cells.After)).Add(cells.After, cells.AfterStyle);
+        if (c.ShowSaved && cells.Share.Length > 0)
+            line.To(c.SavedEnd - Terminal.DisplayWidth(cells.Share)).Add(cells.Share, cells.ShareStyle);
+        if (c.BarCells > 0 && cells.Fraction is { } fraction)
+            line.To(c.Bar).AddBar(c.BarCells, fraction, cells.BarStyle);
+        if (band)
+            line.To(width);
+        return line.ToString();
+    }
+
+    private static double Saving(long before, long after) => before > 0 ? Math.Max((before - after) / (double)before, 0) : 0;
+
     // ---------------------------------------------------------------------------------------------------------------
-    // The list of titles
+    // The list of games
 
     private List<string> DrawTitles(SessionSnapshot s, int width, int height)
     {
+        if (s.ShowingJob)
+            return DrawJobView(s, width, height);
         var rows = new List<string>();
-        int ticked = s.Rows.Count(r => r.Selected);
-        string games = $"{s.Rows.Length} game{(s.Rows.Length == 1 ? "" : "s")}";
-        string keyState = s.KeyProblem is not null ? "keys not found" : s.Rows.Length == 0 ? "" : ticked == s.Rows.Length ? games : $"{games}, {ticked} ticked";
-        Header(rows, width, keyState, s.KeyProblem is not null ? Sgr.Warn : Sgr.Dim);
+        string right = s.KeyProblem is not null ? "keys not found" : s.EverythingCount == 0 ? "" : Games(s.EverythingCount);
+        Header(rows, width, right, s.KeyProblem is not null ? Sgr.Warn : Sgr.Dim);
 
-        // Only the keys for what comes next are along the bottom. The rest are in the menu, which opens upwards over the
+        // Along the bottom: the next thing to do and what it comes to, then the keys. The rest are in the menu, which opens upwards over the
         // end of the list.
-        var hints = HintRows(width, 2, !s.IsBusy && _prompt == Prompt.None && s.Rows.Length > 0, TitleHints(s));
-        int footer = height - 4 - hints.Count;
+        var hints = HintRows(width, 2, TitleHints(s));
+        var foot = FooterLines(s, width);
+        int footer = height - 3 - foot.Count - hints.Count;
         if (s.Rows.Length == 0 && s.Issues.Length == 0)
             DrawEmpty(rows, s, width, footer);
         else
@@ -327,9 +519,10 @@ internal sealed class Tui
             rows.RemoveRange(rows.Count - menu.Count, menu.Count);
             rows.AddRange(menu);
         }
-        _promptRow = rows.Count;
-        rows.AddRange(StatusRows(s, width));
         rows.Add(RuleRow(width));
+        _promptRow = rows.Count;
+        rows.AddRange(foot);
+        rows.Add("");
         rows.AddRange(hints);
         rows.Add("");
         return rows;
@@ -337,8 +530,8 @@ internal sealed class Tui
 
     private (string key, string label)[] TitleHints(SessionSnapshot s)
     {
-        if (s.IsBusy)
-            return [("Esc", "Stop")];
+        if (Blocked(s))
+            return [("Esc", "Stop"), ("D", "Details")];
         switch (_prompt)
         {
             case Prompt.Path:
@@ -347,30 +540,37 @@ internal sealed class Tui
                 return [("Enter", "Check"), ("Esc", "Cancel")];
             case Prompt.ConfirmQuit:
                 return [("Y", "Quit"), ("N", "Stay")];
+            case Prompt.AskAboutProblems:
+                return [("Y", "Send them"), ("N", "No thanks")];
             case Prompt.NoUpdate:
                 return [("U", "Untick them"), ("R", "Repack them too"), ("Esc", "Cancel")];
             case Prompt.Menu:
                 return [("Enter", "Choose"), ("Esc", "Close")];
         }
 
-        // With every game hidden, bringing them back is what comes next.
-        if (s.Rows.Length == 0 && AnyHidden(s))
-            return [("U", HiddenLabel(s)), ("P", "Add a path"), ("O", "Options"), ("M", "More"), ("Q", "Quit")];
-        if (s.Rows.Length == 0)
+        if (ListCount(s) == 0)
             return [("P", "Add a path"), ("O", "Options"), ("M", "More"), ("Q", "Quit")];
         var hints = new List<(string key, string label)>();
-        if (s.Rows.Any(r => r.LeftToCompress(Compressing)))
-            hints.Add(("C", CompressLabel()));
-        else if (SendNext(s))
-            hints.Add(("S", "Send to Switch"));
+        if (s.Rows.Length > 0)
+            hints.Add(("Space", "Tick"));
         // Only while a ticked game can use it.
         if (s.Rows.Any(r => r.Selected && r.NeedsEstimate && !r.IsCompressed))
             hints.Add(("A", "Analyze"));
-        if (!s.Rows.Any(r => r.LeftToCompress(Compressing)) && OutputToShow(s) is not null)
-            hints.Add(("F", "Show in folder"));
-        hints.AddRange([("Space", "Tick"), ("O", "Options"), ("M", "More"), ("Q", "Quit")]);
+        // Measuring goes on behind the list, which Esc stops.
+        if (s.Activity == SessionActivity.Measuring)
+            hints.Add(("Esc", "Stop measuring"));
+        // When it's the next thing to do, it's on the line above.
+        if (s.Rows.Length > 0 && !SendNext(s))
+            hints.Add(("S", "Send to Switch"));
+        hints.AddRange([("I", "About it"), ("O", "Options"), ("M", "More"), ("Q", "Quit")]);
         return hints.ToArray();
     }
+
+    /// <summary>The games a first look can't vouch for, which compressing reads in full first.</summary>
+    private static int NotSureCount(SessionSnapshot s) => s.Rows.Count(r => r.NotSure && !r.IsDone(BatchMode.Convert) && !r.IsFolder);
+
+    /// <summary>Something's going on that the list waits for. Measuring goes on behind it instead, and gives way to anything asked for.</summary>
+    private static bool Blocked(SessionSnapshot s) => s.IsBusy && s.Activity != SessionActivity.Measuring;
 
     /// <summary>Everything else that can be done right now, with the key that does it straight away.</summary>
     private List<(string key, string label)> MenuItems(SessionSnapshot s)
@@ -381,13 +581,13 @@ internal sealed class Tui
         if (OutputToShow(s) is not null)
             items.Add(("F", "Show in folder"));
         if (s.Rows.Length > 0)
-            items.AddRange([("T", s.Rows.All(r => r.Selected) ? "Untick all" : "Tick all"), ("D", "Take this one off the list")]);
-        if (AnyHidden(s) || AnyShown(s))
-            items.Add(("U", HiddenLabel(s)));
+            items.Add(("T", s.Rows.All(r => r.Selected) ? "Untick all" : "Tick all"));
+        if (ListCount(s) > 0)
+            items.Add(("Del", "Take it off the list"));
         items.AddRange([("P", "Add a path"), ("V", "Check an NSP")]);
-        if (s.Rows.Length > 0 || s.Issues.Length > 0)
+        if (ListCount(s) > 0)
             items.Add(("X", "Clear the list"));
-        items.AddRange([("R", "Report a problem"), ("H", "Help")]);
+        items.AddRange([("D", "Details"), ("R", "Report a problem"), ("H", "Help")]);
         return items;
     }
 
@@ -398,9 +598,10 @@ internal sealed class Tui
     private List<string> MenuRows(List<(string key, string label)> items, int width, int room)
     {
         const int Gap = 3;
+        const int KeyWidth = 4;
         int labelWidth = items.Max(i => Terminal.DisplayWidth(i.label));
-        int cellWidth = Margin + 3 + labelWidth + Gap;
-        int columns = Math.Clamp((width - Margin - (Margin + 3 + labelWidth)) / cellWidth + 1, 1, items.Count);
+        int cellWidth = Margin + KeyWidth + labelWidth + Gap;
+        int columns = Math.Clamp((width - Margin - (Margin + KeyWidth + labelWidth)) / cellWidth + 1, 1, items.Count);
         _menuColumnRows = (items.Count + columns - 1) / columns;
         columns = (items.Count + _menuColumnRows - 1) / _menuColumnRows;
 
@@ -419,7 +620,7 @@ internal sealed class Tui
                 bool chosen = i == _menuSelected;
                 int x = column * cellWidth;
                 line.To(x).Add(chosen ? Terminal.Pointer.ToString() : " ", Sgr.Accent).To(x + Margin)
-                    .Add(items[i].key, Sgr.Accent).To(x + Margin + 3).Add(items[i].label, chosen ? Sgr.Strong : "");
+                    .Add(items[i].key, Sgr.Accent).To(x + Margin + KeyWidth).Add(items[i].label, chosen ? Sgr.Strong : "");
             }
             rows.Add(line.ToString());
         }
@@ -437,18 +638,37 @@ internal sealed class Tui
     /// <summary>What's being asked for, ahead of what's typed.</summary>
     private string PromptQuestion() => _prompt != Prompt.Check ? "" : "NSP to check ";
 
+    /// <summary>The job gets a view of its own, with only its games, which the session shows from now on.</summary>
     private void StartCompressing()
     {
         if (_session.Compress())
-            _view = View.Job;
+            _jobSelected = _jobFirst = 0;
         else
             _message = _session.Snapshot().Rows.Any(r => r.Selected) ? "Those are all compressed already." : "Nothing is ticked. Press Space to tick a game.";
     }
 
-    private static void DrawEmpty(List<string> rows, SessionSnapshot s, int width, int bottom)
+    private void DrawEmpty(List<string> rows, SessionSnapshot s, int width, int bottom)
     {
         var message = new List<(string text, string style)>();
-        if (s.KeyProblem is not null)
+        if (s.EverythingCount > 0)
+        {
+            rows.Add(ViewsLine(s, width));
+            if (s.View == GamesShown.Done)
+            {
+                message.Add(("Nothing here is done yet", Sgr.Strong));
+                message.Add(("", ""));
+                message.Add((Compressing ? "Games show up here once they're compressed, and so do games that already were when they're added. Left goes back to what's to do."
+                    : "Games show up here once they're repacked, and so do games with no update to make part of them. Left goes back to what's to do.", Sgr.Dim));
+            }
+            else
+            {
+                message.Add(("Everything here is done", Sgr.Strong));
+                message.Add(("", ""));
+                message.Add((Compressing ? $"{Games(s.DoneCount)} {(s.DoneCount == 1 ? "is" : "are")} compressed. Right shows {(s.DoneCount == 1 ? "it" : "them")} under Done."
+                    : $"{Games(s.DoneCount)} {(s.DoneCount == 1 ? "has" : "have")} nothing for a repack to gain. Right shows {(s.DoneCount == 1 ? "it" : "them")} under Done.", Sgr.Dim));
+            }
+        }
+        else if (s.KeyProblem is not null)
         {
             message.Add(("Your keys are needed first", Sgr.Warn));
             message.Add(("", ""));
@@ -456,14 +676,11 @@ internal sealed class Tui
             message.Add(("", ""));
             message.Add(("", ""));
         }
-        message.Add(("Drop game files or folders on this window", Sgr.Strong));
-        message.Add(("", ""));
-        message.Add(("NSP, NSZ, XCI and XCZ. Your originals are never changed.", Sgr.Dim));
-        var hidden = HiddenNotes(s);
-        if (hidden.Count > 0)
+        if (s.EverythingCount == 0)
         {
+            message.Add(("Drop game files or folders on this window", Sgr.Strong));
             message.Add(("", ""));
-            message.AddRange(hidden.Select(note => (note, "")));
+            message.Add(("NSP, NSZ, XCI and XCZ. Your originals are never changed.", Sgr.Dim));
         }
 
         // Each line wraps, centred, rather than being cut short in a narrow window.
@@ -480,106 +697,123 @@ internal sealed class Tui
 
     private void DrawTable(List<string> rows, SessionSnapshot s, int width, int bottom)
     {
-        const int SavedColumn = 7;
-        const int AfterColumn = 11;
-        const int NowColumn = 11;
-        bool showNow = width >= 60;
-        bool showSaved = width >= 45;
-        int right = width - Margin;
-        int savedStart = right - (showSaved ? SavedColumn : 0);
-        int afterStart = savedStart - AfterColumn;
-        int nowStart = afterStart - (showNow ? NowColumn : 0);
-
-        string Row(string pointer, string tick, string name, string nameStyle, string detail, string now, string after, string afterStyle, string saved, string savedStyle)
+        var c = Columns.For(width);
+        int count = ListCount(s);
+        // After the view changes, the pointer goes back to the game it was on if this view has it, on the same line, and otherwise to the
+        // top, as on the Switch: where a game this view doesn't have was says nothing about where anything in it is.
+        if (_anchorKey is not null)
         {
-            var line = new Line(width).Add(pointer, Sgr.Accent).To(Margin);
-            if (tick.Length > 0)
-                line.Add(tick, Sgr.Accent).Add(" ");
-            line.Add(Terminal.Fit(name, nowStart - line.Used - 1), nameStyle);
-            if (detail.Length > 0 && line.Used + 3 < nowStart)
-                line.Add("  ").Add(Terminal.Fit(detail, nowStart - line.Used - 1), Sgr.Dim);
-            if (showNow)
-                line.To(afterStart - now.Length).Add(now, Sgr.Dim);
-            line.To(savedStart - Terminal.DisplayWidth(after)).Add(after, afterStyle);
-            if (showSaved)
-                line.To(right - saved.Length).Add(saved, savedStyle);
-            return line.ToString();
+            int found = Array.FindIndex(s.Rows, r => r.Key == _anchorKey);
+            _selected = Math.Max(found, 0);
+            _titlesFirst = found < 0 ? 0 : found - _anchorLine;
+            _anchorKey = null;
+        }
+        _selected = Math.Clamp(_selected, 0, Math.Max(count - 1, 0));
+        rows.Add(ViewsLine(s, width));
+        rows.Add("");
+        rows.Add(HeadingRow(c, width, s.Rows.Any(r => r.State != RowState.Done && r.Estimate is { AtLeast: true })));
+
+        // Below the list, wrapped rather than cut short: all there is to say about the game the pointer's on, when it's more than its row has
+        // room for, and anything about the list as a whole. Room is kept for the most any game has, so the list doesn't jump about while
+        // moving through it, as long as a few games still show.
+        var general = s.Notes.SelectMany(n => Terminal.Wrap(n, width - Margin * 2)).ToList();
+        int most = Blocked(s) ? 0 : Enumerable.Range(0, count).Select(i => BelowRow(s, i, width).Count).DefaultIfEmpty(0).Max();
+        int reserve = (most > 0 ? most + 1 : 0) + (general.Count > 0 ? general.Count + 1 : 0);
+        int visible = Math.Max(bottom - rows.Count - reserve, Math.Min(count, 3));
+        int first = _titlesFirst = KeepInView(_titlesFirst, _selected, visible, count);
+        for (int i = first; i < Math.Min(first + visible, count) && rows.Count < bottom; i++)
+        {
+            bool chosen = i == _selected && !Blocked(s);
+            if (i < s.Rows.Length)
+                rows.Add(GameRow(c, width, ListCells(s.Rows[i], chosen), s.Rows[i].Selected ? "[x]" : "[ ]", chosen));
+            else
+                rows.Add(GameRow(c, width, IssueCells(s.Issues[i - s.Rows.Length], chosen), "", chosen));
         }
 
-        _selected = Math.Clamp(_selected, 0, Math.Max(s.Rows.Length - 1, 0));
-        rows.Add(Row("", "", "Game", Sgr.Dim, "", "Now", "After", Sgr.Dim, "Saved", Sgr.Dim));
-
-        // What there is to know about the title the pointer's on, as the GUI has behind each row's info button, what's hidden, and
-        // whatever needs saying about files that can't be used, each wrapped. Room is kept below the rows and the total for all of
-        // it, and for the longest notes any title has, so the list doesn't jump about while moving through it. Only a window too
-        // short for that and a few rows cuts it short.
-        int noteWidth = width - Margin * 2 - 2;
-        List<string> Wrapped(IEnumerable<string> texts) => texts.SelectMany(t => Terminal.Wrap(t, noteWidth, 2)).ToList();
-        var hiddenRows = Wrapped(HiddenNotes(s));
-        var issueRows = Wrapped(s.Issues.Select(i => i.Message));
-        int titleNotes = s.IsBusy ? 0 : s.Rows.Select(r => Wrapped(r.Notes).Count).DefaultIfEmpty(0).Max();
-        int noteRows = titleNotes + hiddenRows.Count;
-        int reserve = (s.Rows.Length > 1 ? 2 : 0) + (noteRows > 0 ? noteRows + 1 : 0) + (issueRows.Count > 0 ? issueRows.Count + 1 : 0);
-        int visible = Math.Max(bottom - rows.Count - reserve, Math.Min(s.Rows.Length, 3));
-        int first = _titlesFirst = KeepInView(_titlesFirst, _selected, visible, s.Rows.Length);
-        for (int i = first; i < Math.Min(first + visible, s.Rows.Length) && rows.Count < bottom; i++)
-        {
-            var row = s.Rows[i];
-            bool chosen = i == _selected && !s.IsBusy;
-            var (after, afterStyle, saved, savedStyle) = RowResult(row);
-            string nameStyle = chosen ? Sgr.Strong : row.Selected ? "" : Sgr.Dim;
-            rows.Add(Row(chosen ? Terminal.Pointer.ToString() : "", row.Selected ? "[x]" : "[ ]", row.Name, nameStyle, row.DetailWithEstimate, ProgressReporter.Format(row.InputBytes), after, row.Selected ? afterStyle : Sgr.Dim, saved, row.Selected ? savedStyle : Sgr.Dim));
-        }
-
-        if (s.Rows.Length > 1 && rows.Count < bottom - 1 && s.Rows.Any(r => r.AfterBytes is not null))
-        {
-            var known = s.Rows.Where(r => r.Selected && r.AfterBytes is not null).ToList();
-            long before = known.Sum(r => r.InputBytes);
-            long after = known.Sum(r => r.AfterBytes!.Value);
-            rows.Add(RuleRow(width));
-            rows.Add(Row("", "", known.Count == s.Rows.Length ? "All games" : $"{known.Count} of {s.Rows.Length} games", "", "",
-                ProgressReporter.Format(before), ProgressReporter.Format(after), "", Percent(before, after), Sgr.Good));
-        }
-
-        var notes = s.Rows.Length > 0 && !s.IsBusy ? Wrapped(s.Rows[_selected].Notes) : [];
-        notes.AddRange(hiddenRows);
-        AddBlock(notes, Sgr.Dim);
-        AddBlock(issueRows, Sgr.Warn);
-
-        // A blank row and then the lines, the last one that fits saying with an ellipsis that there's more.
-        void AddBlock(List<string> lines, string style)
+        void Block(List<string> lines, string style)
         {
             if (lines.Count == 0 || rows.Count >= bottom - 1)
                 return;
             rows.Add("");
-            for (int i = 0; i < lines.Count && rows.Count < bottom; i++)
-            {
-                string text = lines[i];
-                if (rows.Count == bottom - 1 && i < lines.Count - 1)
-                    text = Terminal.Fit(text.TrimEnd() + Terminal.Ellipsis, noteWidth);
+            foreach (string text in lines.TakeWhile(_ => rows.Count < bottom))
                 rows.Add(new Line(width).To(Margin).Add(text, style).ToString());
+        }
+        if (!Blocked(s))
+        {
+            var below = BelowRow(s, _selected, width);
+            if (below.Count > 0 && rows.Count < bottom - 1)
+            {
+                rows.Add("");
+                foreach (var (text, style) in below.TakeWhile(_ => rows.Count < bottom))
+                    rows.Add(new Line(width).To(Margin).Add(text, style).ToString());
             }
         }
+        Block(general, Sgr.Dim);
     }
 
-    private static (string after, string afterStyle, string saved, string savedStyle) RowResult(TitleRow row)
+    /// <summary>What the row of the game the pointer's on has no room for: why it couldn't be done, or the file that can't be used, in full,
+    /// and its notes, such as other copies of it that were left aside.</summary>
+    private static List<(string text, string style)> BelowRow(SessionSnapshot s, int index, int width)
     {
+        var lines = new List<(string text, string style)>();
+        void Say(string text, string style)
+        {
+            foreach (string row in Terminal.Wrap(text, width - Margin * 2))
+                lines.Add((row, style));
+        }
+        if (index < s.Rows.Length)
+        {
+            var row = s.Rows[index];
+            if (row.State == RowState.Failed && row.Failure is { } failure)
+                Say("Couldn't be done: " + failure, Sgr.Bad);
+            foreach (string note in row.Notes)
+                Say(note, Sgr.Dim);
+        }
+        else if (index - s.Rows.Length < s.Issues.Length)
+        {
+            Say(s.Issues[index - s.Rows.Length].Message, Sgr.Warn);
+        }
+        return lines;
+    }
+
+    /// <summary>A game on the list: ticked or not, what's become of it or what it would come to, and the pointer if it's on it.</summary>
+    private Cells ListCells(TitleRow row, bool chosen)
+    {
+        string mark = chosen ? Terminal.Pointer.ToString() : "";
+        bool on = row.Selected;
+        string nameStyle = chosen ? Sgr.Strong : on ? "" : Sgr.Dim;
+        string now = ProgressReporter.Format(row.InputBytes);
         switch (row.State)
         {
-            case RowState.Working:
-                return ("working", Sgr.Accent, "", "");
             case RowState.Failed:
-                return ("failed", Sgr.Bad, "", "");
+                return new Cells(mark, Sgr.Accent, row.Name, nameStyle, "couldn't be done", Sgr.Bad, row.Detail, now, "", "", "", "", null, "");
             case RowState.Done when row.DoneAs == BatchMode.Extract:
-                return ("extracted", Sgr.Good, "", "");
+                return new Cells(mark, Sgr.Accent, row.Name, nameStyle, "extracted", Sgr.Good, row.Detail, now, "", "", "", "", null, "");
             case RowState.Done:
-                return (ProgressReporter.Format(row.OutputBytes), Sgr.Good, Percent(row.InputBytes, row.OutputBytes), Sgr.Good);
+            {
+                long saved = row.InputBytes - row.OutputBytes;
+                string said = !Compressing ? "repacked" : saved > 0 ? $"compressed, {ProgressReporter.Format(saved)} saved" : "compressed";
+                return new Cells(mark, Sgr.Accent, row.Name, nameStyle, said, Sgr.Good, row.Detail, now, ProgressReporter.Format(row.OutputBytes), Sgr.Good,
+                    Percent(row.InputBytes, row.OutputBytes), Sgr.GoodStrong, Saving(row.InputBytes, row.OutputBytes), Sgr.Good);
+            }
         }
+        // Why it's unticked, when the minimum saving left it out, comes before what it is.
+        string reason = row.BelowMinimum ?? "";
         if (row.Estimate is not { } estimate)
-            return ("", "", "", "");
-        string prefix = estimate.MarginBytes > 0 ? "~" : "";
-        return (prefix + ProgressReporter.Format(estimate.OutputBytes), "", Percent(estimate.InputBytes, estimate.OutputBytes), estimate.SavedBytes >= 0 ? Sgr.Good : Sgr.Warn);
+            return new Cells(mark, Sgr.Accent, row.Name, nameStyle, reason, Sgr.Warn, row.Detail, now, "", "", "", "", null, "");
+        // A first look can't vouch for it, so there's no figure to give until compressing has measured it.
+        if (row.NotSure)
+            return new Cells(mark, Sgr.Accent, row.Name, nameStyle, TitleRow.NotSureShort, Sgr.Dim, row.Detail, now, "", "", "", "", null, "");
+        string after = (estimate.MarginBytes > 0 ? "~" : "") + ProgressReporter.Format(estimate.MostBytes);
+        bool grows = estimate.SavedBytes < 0;
+        string shareStyle = !on ? Sgr.Faint : grows ? Sgr.WarnStrong : Sgr.GoodStrong;
+        return new Cells(mark, Sgr.Accent, row.Name, nameStyle, reason, Sgr.Warn, row.Detail, now, after, on ? "" : Sgr.Dim,
+            Percent(estimate.InputBytes, estimate.MostBytes), shareStyle, Saving(estimate.InputBytes, estimate.MostBytes), on ? Sgr.Good : Sgr.Faint);
     }
+
+    /// <summary>A file that can't be used, which can be read in full below the list or with I, and taken off the list.</summary>
+    private static Cells IssueCells(InputIssue issue, bool chosen) =>
+        new(chosen ? Terminal.Pointer.ToString() : "!", chosen ? Sgr.Accent : Sgr.Warn, issue.Message, chosen ? Sgr.Strong : Sgr.Warn, "", "", "", "", "", "", "", "", null, "");
 
     private static string Percent(long before, long after)
     {
@@ -590,85 +824,113 @@ internal sealed class Tui
     }
 
     /// <summary>
-    /// What's going on, in two rows above the keys: a line that says it, and a word more about it below, as the GUI's
-    /// panel has. A question being asked takes the first row.
+    /// The line above the keys: the next key to press with what it comes to, what's going on, or a question. What has more to it, such as
+    /// how to get the Switch to see the games, wraps onto the rows below rather than being cut short.
     /// </summary>
-    private List<string> StatusRows(SessionSnapshot s, int width)
+    private List<string> FooterLines(SessionSnapshot s, int width)
     {
-        var (first, firstStyle, second) = StatusText(s);
-        var top = new Line(width).To(Margin);
-        if (_prompt is Prompt.Path or Prompt.Check)
-            top.Add(PromptQuestion(), Sgr.Strong).Add("> ", Sgr.Accent).Add(_input);
-        else if (first.Length > 0)
-            top.Add(Terminal.Fit(first, width - Margin * 2), firstStyle);
-        var below = new Line(width).To(Margin);
-        if (second.Length > 0 && _prompt is not (Prompt.Path or Prompt.Check))
-            below.Add(Terminal.Fit(second, width - Margin * 2), Sgr.Dim);
-        return [top.ToString(), below.ToString()];
-    }
-
-    private (string first, string style, string second) StatusText(SessionSnapshot s)
-    {
-        if (_prompt == Prompt.ConfirmQuit)
-            return ("Quit?", Sgr.Strong, "");
-        // Kept clear while the menu is open, so nothing below it reads as one of its items.
-        if (_prompt is Prompt.Menu or Prompt.Path or Prompt.Check)
-            return ("", "", "");
-        if (_prompt == Prompt.NoUpdate)
+        var c = Columns.For(width);
+        switch (_prompt)
         {
-            int count = _session.TickedWithoutUpdate().Length;
-            return (count == 1 ? "This one has no update, so repacking it gains nothing." : $"{count} of these have no update, so repacking them gains nothing.", Sgr.Strong, "");
+            case Prompt.Path or Prompt.Check:
+                return [new Line(width).To(Margin).Add(PromptQuestion(), Sgr.Strong).Add("> ", Sgr.Accent).Add(_input).ToString()];
+            case Prompt.ConfirmQuit:
+                return [new Line(width).To(Margin).Add("Quit?", Sgr.Strong).ToString()];
+            case Prompt.AskAboutProblems:
+                return [.. Wrapped(OptionCatalog.ProblemsQuestion, width, Sgr.Strong), .. Wrapped(OptionCatalog.ProblemsExplained, width, Sgr.Dim)];
+            case Prompt.Menu:
+                return [""];
+            case Prompt.NoUpdate:
+            {
+                int count = _session.TickedWithoutUpdate().Length;
+                return Wrapped(count == 1 ? "This one has no update, so repacking it gains nothing." : $"{count} of these have no update, so repacking them gains nothing.", width, Sgr.Strong);
+            }
         }
         if (_message is not null)
         {
             // A second line, when there is one, goes below the first.
-            int split = _message.IndexOf('\n');
-            return split < 0 ? (_message, Sgr.Warn, "") : (_message[..split], Sgr.Warn, _message[(split + 1)..]);
+            var lines = new List<string>();
+            string[] parts = _message.Split('\n');
+            for (int i = 0; i < parts.Length; i++)
+                lines.AddRange(Wrapped(parts[i], width, i == 0 ? Sgr.Warn : Sgr.Dim));
+            return lines;
         }
 
-        string output = _session.Settings.Get("--nspdir") is { Length: > 0 } folder ? $"Saves to {folder}" : "Saves beside the source files";
+        var line = new Line(width).To(Margin);
         switch (s.Activity)
         {
             case SessionActivity.Reading:
                 _spinning = true;
-                return ("|/-\\"[(int)(_spinnerFrame % 4)] + " " + s.ReadingText + Terminal.Ellipsis, Sgr.Dim, "");
-            case SessionActivity.Analyzing:
-                string title = s.CurrentCount > 0 ? $"Analyzing {s.CurrentIndex} of {s.CurrentCount}: {s.CurrentTitle}" : "Analyzing";
-                string done = s.Progress is { Total: > 0 } p ? $"{p.Done * 100.0 / p.Total:0}%  {Terminal.TimeLeft(p)}" : "";
-                return (title + Terminal.Ellipsis, Sgr.Accent, done);
+                return [line.Add("|/-\\"[(int)(_spinnerFrame % 4)] + " " + s.ReadingText + Terminal.Ellipsis, Sgr.Dim).ToString()];
+            case SessionActivity.Analyzing or SessionActivity.Measuring or SessionActivity.Verifying:
+            {
+                string what = ActivityName(s.Activity);
+                line.Add(s.CurrentCount > 0 ? $"{what} {s.CurrentIndex} of {s.CurrentCount}: {s.CurrentTitle}" : what + Terminal.Ellipsis, Sgr.Accent);
+                if (s.Progress is { Total: > 0 } p)
+                    Measure(line, c, (double)p.Done / p.Total, Sgr.AccentStrong, Sgr.Accent);
+                return [line.ToString()];
+            }
             case SessionActivity.Sending:
-                return Sending(s);
+            {
+                var (first, style, second) = Sending(s);
+                var lines = new List<string> { line.Add(first, style).ToString() };
+                if (second.Length > 0)
+                    lines.AddRange(Wrapped(second, width, Sgr.Dim));
+                return lines;
+            }
         }
 
-        if (s.Rows.Any(r => r.BelowMinimum is not null && !r.Selected))
+        var foot = NextLines(s, width, c);
+        if (s.UpdateNote is { } note)
+            foot.AddRange(Wrapped(note, width, Sgr.Accent));
+        return foot;
+    }
+
+    /// <summary>How much of something as a number and a bar, in the columns the games' savings are in.</summary>
+    private static void Measure(Line line, Columns c, double fraction, string numberStyle, string barStyle)
+    {
+        if (c.ShowSaved)
         {
-            int below = s.Rows.Count(r => r.BelowMinimum is not null && !r.Selected);
-            return ($"{below} left out for saving too little", Sgr.Strong, "Press Space to tick any you want anyway.");
+            string percent = $"{fraction * 100:0}%";
+            if (line.Used + 2 <= c.SavedEnd - percent.Length)
+                line.To(c.SavedEnd - percent.Length).Add(percent, numberStyle);
         }
-        var estimated = s.Rows.Where(r => r.Selected && r.Estimate is not null && r.State != RowState.Done).ToList();
-        if (estimated.Count > 0)
+        if (c.BarCells > 0 && line.Used + 1 <= c.Bar)
+            line.To(c.Bar).AddBar(c.BarCells, fraction, barStyle);
+    }
+
+    /// <summary>The next thing to do, with what it comes to: compressing what's ticked, then sending it once it's all compressed.</summary>
+    private List<string> NextLines(SessionSnapshot s, int width, Columns c)
+    {
+        var toDo = s.Rows.Where(r => r.LeftToCompress(Compressing)).ToList();
+        List<string> Done(List<Line> lines) => lines.Select(l => l.ToString()).ToList();
+        if (toDo.Count > 0)
         {
-            long before = estimated.Sum(r => r.InputBytes);
-            long after = estimated.Sum(r => r.Estimate!.OutputBytes);
-            long margin = (long)Math.Sqrt(estimated.Sum(r => (double)r.Estimate!.MarginBytes * r.Estimate.MarginBytes));
-            string change = after <= before ? $"{Percent(before, after)} smaller" : $"{Percent(before, after).TrimStart('+')} larger";
-            return ($"{ProgressReporter.Format(before)} to {(margin > 0 ? "about " : "")}{ProgressReporter.Format(after)}, {change}", Sgr.Strong,
-                margin > 0 ? $"Estimated from a sample, give or take {ProgressReporter.Format(margin)}. Nothing has been written." : "Worked out from the headers. Nothing has been written.");
+            var compress = Cap("C", $"{CompressLabel()} {Games(toDo.Count)}", next: true);
+            long before = toDo.Sum(r => r.InputBytes);
+            if (!toDo.All(r => r.Estimate is not null))
+                return Done(Flow(width, 0, compress, Words(ProgressReporter.Format(before)), Words(toDo.Count == 1 ? "A shows what it saves" : "A shows what they save", Sgr.Dim)));
+            // Ticked by hand: nothing to add up until they're measured, and they're compressed whatever they save.
+            if (toDo.All(r => r.NotSure))
+                return Done(Flow(width, 0, compress, Words(ProgressReporter.Format(before)), Words("not sure yet: ticked, they're compressed whatever they save", Sgr.Dim)));
+            // What they're sure to save goes under the column that says so.
+            long after = toDo.Sum(r => r.SureAfterBytes!.Value);
+            var lines = Flow(width, MeasureRoom(c, width), compress, Words($"{ProgressReporter.Format(before)} to {ProgressReporter.Format(after)}"));
+            Measure(lines[0], c, Saving(before, after), after <= before ? Sgr.GoodStrong : Sgr.WarnStrong, Sgr.Good);
+            return Done(lines);
         }
-        if (s.UpdateNote is not null)
-            return (s.UpdateNote, Sgr.Strong, output + ".");
-        if (s.Summary is not null)
-            return (s.Summary, Sgr.For(s.SummaryLevel), output + ".");
         if (SendNext(s))
-            return ("Ready for the Switch", Sgr.Strong, "S shares the games with the Switch, which installs them from here.");
+            return Done(Flow(width, 0, Cap("S", "Send to Switch", next: true), Words("the Switch installs the ticked games from this PC", Sgr.Dim)));
+        // Games a first look isn't sure of aren't ticked, and may save more than it seems: a thorough analysis reads them in full, and ticks the
+        // ones worth it.
         if (s.Rows.Length > 0 && !s.Rows.Any(r => r.Selected))
-            return ("Nothing is ticked", Sgr.Strong, $"Space ticks the games to work on.  {output}.");
+            return Done(Flow(width, 0, Words("Nothing is ticked", Sgr.Strong),
+                Words(NotSureCount(s) is var notSure && notSure > 0 ? $"{Games(notSure)} not sure yet may save more: tick one, or let Thorough analysis read them" : "Space ticks the game the pointer's on", Sgr.Dim)));
+        if (s.Summary is not null)
+            return Done(Flow(width, 0, Words(s.Summary, Sgr.For(s.SummaryLevel))));
         if (s.Rows.Length > 0)
-            return (s.Rows.Count(r => r.Selected) is var ticked && ticked < s.Rows.Length
-                ? $"{ticked} of {s.Rows.Length} games ticked, {ProgressReporter.Format(s.Rows.Where(r => r.Selected).Sum(r => r.InputBytes))}"
-                : $"{s.Rows.Length} game{(s.Rows.Length == 1 ? "" : "s")}, {ProgressReporter.Format(s.Rows.Sum(r => r.InputBytes))}", Sgr.Strong,
-                "S sends them to the Switch as they are, C compresses them here.");
-        return ("", "", "");
+            return Done(Flow(width, 0, Words($"{Games(s.Rows.Length)}, {ProgressReporter.Format(s.Rows.Sum(r => r.InputBytes))}", Sgr.Strong)));
+        return [""];
     }
 
     /// <summary>Whether the Switch is there yet, how to get it there, and what it's reading, as the GUI says it.</summary>
@@ -676,7 +938,7 @@ internal sealed class Tui
     {
         if (s.Send is not { } send)
             return ("Getting ready to send to the Switch" + Terminal.Ellipsis, Sgr.Accent, "");
-        string sharing = $"Sharing {s.Rows.Length} {(s.Rows.Length == 1 ? "game" : "games")}";
+        string sharing = $"Sharing {Games(s.Rows.Length)}";
         if (send.Connected.Length == 0)
         {
             string cable = OperatingSystem.IsWindows() ? " or a USB cable" : "";
@@ -691,17 +953,355 @@ internal sealed class Tui
     }
 
     // ---------------------------------------------------------------------------------------------------------------
-    // A running or finished job
+    // A job's own view: only its games and how each is going, then what came of each, until Enter goes back to the list
+
+    private List<string> DrawJobView(SessionSnapshot s, int width, int height)
+    {
+        var job = s.Job!;
+        var c = Columns.For(width);
+        var rows = new List<string>();
+        var (state, stateStyle) = JobState(s);
+        Header(rows, width, state, stateStyle);
+        rows.AddRange(JobHeadline(s, width));
+        rows.Add("");
+        rows.Add(HeadingRow(c, width));
+
+        var hints = HintRows(width, 2, JobHints(s));
+        var foot = JobFooter(s, width, c);
+        int footer = height - 3 - foot.Count - hints.Count;
+
+        // Once it's over, below the games and wrapped rather than cut short: why the one the pointer's on couldn't be done or was left out,
+        // then where the new files are and what to know about them.
+        _jobSelected = Math.Clamp(_jobSelected, 0, Math.Max(s.Rows.Length - 1, 0));
+        var below = job.Running ? [] : JobNotes(s, width);
+        int visible = Math.Max(footer - rows.Count - (below.Count > 0 ? below.Count + 1 : 0), Math.Min(s.Rows.Length, 3));
+        // While it runs, the game being done stays in view.
+        int working = Array.FindIndex(s.Rows, r => r.State == RowState.Working);
+        int focus = job.Running ? Math.Max(working, 0) : _jobSelected;
+        int first = _jobFirst = KeepInView(_jobFirst, focus, visible, s.Rows.Length);
+        // Back on the list once it's over, the pointer goes to the game it's on here, if the list has it, and otherwise to the top.
+        if (!job.Running)
+            (_anchorKey, _anchorLine) = s.Rows.Length > 0 ? (s.Rows[_jobSelected].Key, _jobSelected - first) : ("", 0);
+        for (int i = first; i < Math.Min(first + visible, s.Rows.Length) && rows.Count < footer; i++)
+        {
+            bool band = job.Running ? i == working : i == _jobSelected;
+            rows.Add(GameRow(c, width, JobCells(s, s.Rows[i], band), "", band));
+        }
+        if (below.Count > 0 && rows.Count < footer - 1)
+        {
+            rows.Add("");
+            foreach (var (text, style) in below.TakeWhile(_ => rows.Count < footer))
+                rows.Add(new Line(width).To(Margin).Add(text, style).ToString());
+        }
+
+        Pad(rows, footer);
+        rows.Add(RuleRow(width));
+        _promptRow = rows.Count;
+        rows.AddRange(foot);
+        rows.Add("");
+        rows.AddRange(hints);
+        rows.Add("");
+        return rows;
+    }
+
+    private static int DoneCount(SessionSnapshot s) => s.Rows.Count(r => r.State == RowState.Done);
+
+    private static (string text, string style) JobState(SessionSnapshot s)
+    {
+        var job = s.Job!;
+        if (job.Running)
+            return (s.CurrentCount > 1 ? $"{job.Doing} {s.CurrentIndex} of {s.CurrentCount}" : job.Doing, Sgr.Accent);
+        return s.SummaryLevel switch
+        {
+            UiLevel.Success => ("Finished", Sgr.Good),
+            UiLevel.Warning => ("Stopped", Sgr.Warn),
+            _ => DoneCount(s) > 0 ? ("Finished, with problems", Sgr.Bad) : ("Couldn't be done", Sgr.Bad),
+        };
+    }
+
+    /// <summary>What it's doing to how many games and what they come to, or once it's over, what it did and how long it took.</summary>
+    private static List<string> JobHeadline(SessionSnapshot s, int width)
+    {
+        var job = s.Job!;
+        var (what, more) = job.Headline("to");
+        string style = job.Running ? Sgr.Strong : job.Outcome switch { UiLevel.Success => Sgr.GoodStrong, UiLevel.Error => Sgr.BadStrong, _ => Sgr.WarnStrong };
+        return Flow(width, 0, Words(what, style), Words(more, Sgr.Dim)).Select(l => l.ToString()).ToList();
+    }
+
+    /// <summary>A game in a job: done, being done with the step it's on, waiting its turn, or once it's over, why it wasn't done.</summary>
+    private Cells JobCells(SessionSnapshot s, TitleRow row, bool band)
+    {
+        var job = s.Job!;
+        string now = ProgressReporter.Format(row.InputBytes);
+        string nameStyle = band ? Sgr.Strong : "";
+        switch (row.State)
+        {
+            case RowState.Working:
+            {
+                string step = "starting";
+                double? fraction = null;
+                if (s.Progress is { } p)
+                {
+                    string plain = ProgressReporter.Plain(p.Label);
+                    step = char.ToLowerInvariant(plain[0]) + plain[1..];
+                    if (p.ShowSizes && p.BytesPerSecond > 0)
+                        step += $", {p.BytesPerSecond / 1048576:0} MB/s";
+                    if (p.Total > 0)
+                        fraction = (double)p.Done / p.Total;
+                }
+                return new Cells(Terminal.Pointer.ToString(), Sgr.Accent, row.Name, Sgr.Strong, step, "", "", now, "", "",
+                    fraction is { } f ? $"{f * 100:0}%" : "", Sgr.AccentStrong, fraction, Sgr.Accent);
+            }
+            case RowState.Done when job.Kind == SessionActivity.Extracting:
+                return new Cells("■", Sgr.Good, row.Name, nameStyle, job.Running ? "extracted" : "", Sgr.Good, row.Detail, now, "", "", "", "", null, "");
+            case RowState.Done:
+                return new Cells("■", Sgr.Good, row.Name, nameStyle, job.Running ? "done" : "", Sgr.Good, row.Detail, now, ProgressReporter.Format(row.OutputBytes), "",
+                    Percent(row.InputBytes, row.OutputBytes), job.Repacking ? Sgr.Dim : Sgr.GoodStrong, Saving(row.InputBytes, row.OutputBytes), Sgr.Good);
+            case RowState.Failed:
+                return new Cells("×", Sgr.Bad, row.Name, nameStyle, "couldn't be done", Sgr.Bad, "", now, "", "", "", "", null, "");
+        }
+        if (job.Running)
+            return new Cells("·", Sgr.Faint, row.Name, Sgr.Dim, "waiting", Sgr.Faint, "", now, "", "", "", "", null, "");
+        string? reason = row.BelowMinimum ?? (row.IsCompressed ? "already compressed" : null);
+        return new Cells("·", Sgr.Faint, row.Name, nameStyle, reason is null ? "not done" : "left out", reason is null ? Sgr.Dim : Sgr.Warn, "", now, "", "", "", "", null, "");
+    }
+
+    /// <summary>Below a job's games once it's over: why the one the pointer's on wasn't done, then what went wrong with the job as a whole,
+    /// if anything did, and then where the new files are and what to know about them.</summary>
+    private List<(string text, string style)> JobNotes(SessionSnapshot s, int width)
+    {
+        var job = s.Job!;
+        var lines = new List<(string text, string style)>();
+        void Say(string text, string style)
+        {
+            foreach (string row in Terminal.Wrap(text, width - Margin * 2))
+                lines.Add((row, style));
+        }
+        if (_jobSelected < s.Rows.Length)
+        {
+            var row = s.Rows[_jobSelected];
+            if (row.State == RowState.Failed && row.Failure is { } failure)
+                Say($"{row.Name} couldn't be done: {failure}", Sgr.Bad);
+            else if (row.State == RowState.Ready && (row.BelowMinimum ?? (row.IsCompressed ? "it's already compressed" : null)) is { } reason)
+                Say($"{row.Name} was left out: {reason}", Sgr.Warn);
+        }
+        // What stopped the job as a whole, rather than one of its games.
+        if (s.SummaryLevel != UiLevel.Success && !s.Rows.Any(r => r.State == RowState.Failed) && s.Summary is { } summary)
+            Say(summary, Sgr.For(s.SummaryLevel));
+        if (job.Said.Length > 0)
+            Say(string.Join(" ", job.Said), Sgr.Dim);
+        return lines;
+    }
+
+    /// <summary>All of it together while it runs. Once it's over, what was saved, and the next things to do with what it made.</summary>
+    private List<string> JobFooter(SessionSnapshot s, int width, Columns c)
+    {
+        var job = s.Job!;
+        if (_prompt == Prompt.ConfirmStop)
+            return Wrapped("Stop this job? The games already done are kept, and nothing is left half written.", width, Sgr.Strong);
+        List<string> Done(List<Line> lines) => lines.Select(l => l.ToString()).ToList();
+        if (job.Running)
+        {
+            var lines = Flow(width, MeasureRoom(c, width), Words("All together", Sgr.Strong),
+                Words(job.SecondsLeft is { } seconds ? ProgressReporter.TimeLeft(seconds) : "working out how long it takes"),
+                Words(job.SavedBytes > 0 && !job.Repacking ? $"{ProgressReporter.Format(job.SavedBytes)} saved so far" : "", Sgr.GoodStrong));
+            Measure(lines[0], c, job.Overall, Sgr.AccentStrong, Sgr.Accent);
+            return Done(lines);
+        }
+        if (DoneCount(s) == 0)
+            return Wrapped("Enter goes back to the list, where what wasn't done is still to do." + (job.Failed > 0 ? " D has the details of what happened." : ""), width, Sgr.Dim);
+        var pieces = new List<(string text, string style)[]>();
+        if (job.Kind == SessionActivity.Compressing)
+        {
+            var made = s.Rows.Where(r => r.IsDone(BatchMode.Convert)).ToList();
+            if (job.SavedBytes > 0 && !job.Repacking)
+                pieces.Add(Words($"{ProgressReporter.Format(job.SavedBytes)} saved", Sgr.GoodStrong));
+            pieces.Add(Words($"{ProgressReporter.Format(made.Sum(r => r.InputBytes))} to {ProgressReporter.Format(made.Sum(r => r.OutputBytes))}", Sgr.Dim));
+            pieces.Add(Cap("S", "Send to Switch", next: true));
+        }
+        if (JobOutput(s) is not null)
+            pieces.Add(Cap("F", "Show in folder", next: false));
+        return Done(Flow(width, 0, [.. pieces]));
+    }
+
+    private (string key, string label)[] JobHints(SessionSnapshot s)
+    {
+        if (_prompt == Prompt.ConfirmStop)
+            return [("Y", "Stop"), ("N", "Keep going")];
+        if (s.Job!.Running)
+            return [("Esc", "Stop"), ("D", "Details")];
+        return [("Enter", "Back to the list"), ("I", "About it"), ("D", "Details"), ("Q", "Quit")];
+    }
+
+    /// <summary>What a job made for the game the pointer's on, or else the last thing it made.</summary>
+    private string? JobOutput(SessionSnapshot s) => (_jobSelected < s.Rows.Length ? s.Rows[_jobSelected].OutputPath : null) ?? s.LastOutput;
+
+    /// <summary>How far a job has got and how it ended, in the window's title, which the taskbar shows while another window is in use.</summary>
+    private void UpdateTitle(SessionSnapshot s)
+    {
+        string title = AppInfo.Name;
+        if (s.Job is { } job)
+        {
+            string count = job.Running && s.CurrentCount > 1 ? $" {s.CurrentIndex} of {s.CurrentCount}" : "";
+            title = job.Running ? $"{job.Overall * 100:0}% · {job.Doing}{count} · {AppInfo.Name}"
+                : s.SummaryLevel == UiLevel.Success && job.SavedBytes > 0 && !job.Repacking
+                    ? $"Finished, {ProgressReporter.Format(job.SavedBytes)} saved · {AppInfo.Name}"
+                    : $"{JobState(s).text} · {AppInfo.Name}";
+        }
+        else if (s.Activity is SessionActivity.Analyzing or SessionActivity.Measuring or SessionActivity.Sending or SessionActivity.Verifying)
+        {
+            title = $"{ActivityName(s.Activity)} · {AppInfo.Name}";
+        }
+        if (title == _title)
+            return;
+        _title = title;
+        try
+        {
+            Console.Title = title;
+        }
+        catch (Exception e) when (e is IOException or PlatformNotSupportedException)
+        {
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // About the game the pointer's on: all there is to say about it, so nothing cut short on the list is out of reach
+
+    private List<string> DrawAbout(SessionSnapshot s, int width, int height)
+    {
+        var rows = new List<string>();
+        Header(rows, width, "About it", Sgr.Dim);
+        int footer = height - 4;
+        var lines = AboutLines(s, width - Margin * 2);
+        int visible = Math.Max(footer - rows.Count, 1);
+        _aboutScroll = Math.Clamp(_aboutScroll, 0, Math.Max(lines.Count - visible, 0));
+        foreach (var (text, style) in lines.Skip(_aboutScroll).Take(visible))
+            rows.Add(new Line(width).To(Margin).Add(text, style).ToString());
+        Pad(rows, footer);
+        rows.Add(RuleRow(width));
+        rows.Add("");
+        rows.Add(lines.Count > visible ? Hints(width, ("Up/Down", "Scroll"), ("Esc", "Back")) : Hints(width, ("Esc", "Back")));
+        rows.Add("");
+        return rows;
+    }
+
+    private List<(string text, string style)> AboutLines(SessionSnapshot s, int width)
+    {
+        var lines = new List<(string text, string style)>();
+        void Say(string text, string style = "")
+        {
+            foreach (string row in Terminal.Wrap(text, width))
+                lines.Add((row, style));
+        }
+        void Gap() => lines.Add(("", ""));
+
+        var row = s.Rows.FirstOrDefault(r => r.Key == _aboutKey);
+        if (row is null)
+        {
+            var issue = s.Issues.FirstOrDefault(i => "issue|" + i.Path == _aboutKey);
+            if (issue is null)
+            {
+                Say("It isn't on the list any more.", Sgr.Dim);
+                return lines;
+            }
+            Say("Can't be used", Sgr.Warn);
+            Gap();
+            Say(issue.Message);
+            Gap();
+            Say(issue.Paths.Length == 1 ? "The file" : "The files", Sgr.Dim);
+            foreach (string path in issue.Paths)
+                Say(path);
+            Gap();
+            Say("Del, on the list, takes it off.", Sgr.Dim);
+            return lines;
+        }
+
+        Say(row.Name, Sgr.Strong);
+        Say(row.Detail, Sgr.Dim);
+        Gap();
+        string compress = Compressing ? "compressed" : "repacked";
+        switch (row.State)
+        {
+            case RowState.Working:
+                Say("It's being worked on now.", Sgr.Accent);
+                break;
+            case RowState.Failed:
+                Say("Couldn't be done", Sgr.Bad);
+                Say(row.Failure ?? "");
+                Gap();
+                Say("It's still to do, so C tries it again. D has the details of what happened.", Sgr.Dim);
+                break;
+            case RowState.Done when row.DoneAs == BatchMode.Extract:
+                Say("Extracted", Sgr.Good);
+                if (row.OutputPath is { } extracted)
+                    Say(extracted);
+                break;
+            case RowState.Done:
+                Say($"{char.ToUpperInvariant(compress[0])}{compress[1..]}: {ProgressReporter.Format(row.InputBytes)} to {ProgressReporter.Format(row.OutputBytes)}" +
+                    (row.OutputBytes < row.InputBytes ? $", {Percent(row.InputBytes, row.OutputBytes)} smaller" : ""), Sgr.Good);
+                if (row.OutputPath is { } output)
+                {
+                    Gap();
+                    Say("Saved as", Sgr.Dim);
+                    Say(output);
+                }
+                break;
+            default:
+                if (row.IsCompressed)
+                {
+                    Say("Already compressed, so there's nothing more to gain.", Sgr.Good);
+                }
+                else if (row.NotSure)
+                {
+                    Say($"{ProgressReporter.Format(row.InputBytes)} now. Not sure yet what it saves.");
+                    Say(TitleRow.NotSureLong, Sgr.Dim);
+                }
+                else if (row.Estimate is { } estimate)
+                {
+                    string after = $"{(estimate.MarginBytes > 0 ? "About " : "")}{ProgressReporter.Format(estimate.MostBytes)} once {compress}";
+                    string change = estimate.SavedBytes >= 0 ? $"{(estimate.AtLeast ? "at least " : "")}{Percent(estimate.InputBytes, estimate.MostBytes)} smaller"
+                        : $"{Percent(estimate.InputBytes, estimate.OutputBytes).TrimStart('+')} bigger";
+                    Say($"{ProgressReporter.Format(estimate.InputBytes)} now. {after}, {change}.");
+                    Say(estimate.MarginBytes > 0 ? "An estimate from a sample of its game data, and it can save more than this. Nothing has been written yet."
+                        : "Worked out from its headers. Nothing has been written yet.", Sgr.Dim);
+                }
+                else
+                {
+                    Say($"{ProgressReporter.Format(row.InputBytes)} now. A shows what it comes to once {compress}.");
+                }
+                if (row.BelowMinimum is { } reason)
+                {
+                    Gap();
+                    Say($"Left out: {reason}.", Sgr.Warn);
+                }
+                Gap();
+                Say(row.Selected ? "Ticked, so C does it along with the rest." : "Not ticked: Space, on the list, ticks it.", Sgr.Dim);
+                break;
+        }
+        Gap();
+        Say(row.Files.Length == 1 ? "Its file" : "Its files", Sgr.Dim);
+        foreach (string file in row.Files)
+            Say(file);
+        if (row.Notes.Length > 0)
+        {
+            Gap();
+            foreach (string note in row.Notes)
+                Say(note, Sgr.Dim);
+        }
+        return lines;
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // Details: everything that's been said as the last job went, and checking an NSP, which is a job without games
 
     private List<string> DrawJob(SessionSnapshot s, int width, int height)
     {
         var rows = new List<string>();
         string state = s.IsBusy
             ? s.CurrentCount > 1 ? $"{ActivityName(s.Activity)} {s.CurrentIndex} of {s.CurrentCount}" : ActivityName(s.Activity)
-            : s.SummaryLevel switch { UiLevel.Success => "Finished", UiLevel.Warning => "Stopped", _ => "Problems" };
-        Header(rows, width, state, s.IsBusy ? Sgr.Accent : Sgr.For(s.SummaryLevel));
-        rows.Add("");
-        if (s.CurrentTitle is not null)
+            : s.Summary is null ? "Details" : s.SummaryLevel switch { UiLevel.Success => "Finished", UiLevel.Warning => "Stopped", _ => "Problems" };
+        Header(rows, width, state, s.IsBusy ? Sgr.Accent : s.Summary is null ? Sgr.Dim : Sgr.For(s.SummaryLevel));
+        if (s.IsBusy && s.CurrentTitle is not null)
             rows.Add(new Line(width).To(Margin).Add(s.CurrentTitle, Sgr.Strong).ToString());
         else if (s.Summary is not null)
             AddWrapped(rows, s.Summary, width, Sgr.For(s.SummaryLevel));
@@ -709,11 +1309,9 @@ internal sealed class Tui
         if (s.Progress is { } p)
         {
             double fraction = p.Total > 0 ? (double)p.Done / p.Total : 1;
-            string percent = $"{fraction * 100:0}%";
             rows.Add("");
-            rows.Add(new Line(width).To(Margin).Add(p.Label).Right(percent, Sgr.Accent).ToString());
-            int barWidth = Math.Max(width - Margin * 2, 1);
-            rows.Add(new Line(width).To(Margin).AddStyled(Terminal.Bar(barWidth, fraction), barWidth).ToString());
+            rows.Add(new Line(width).To(Margin).Add(ProgressReporter.Plain(p.Label)).Right($"{fraction * 100:0}%", Sgr.AccentStrong).ToString());
+            rows.Add(new Line(width).To(Margin).AddBar(Math.Max(width - Margin * 2, 1), fraction, Sgr.Accent).ToString());
 
             var details = new List<string>();
             if (p.ShowSizes)
@@ -728,27 +1326,29 @@ internal sealed class Tui
         }
 
         rows.Add("");
-        int footer = height - 4;
+        var hints = HintRows(width, 1, DetailHints(s));
+        int footer = height - 4 - hints.Count;
         var wrapped = new List<string>();
-        foreach (var entry in s.Log.Where(e => _showDetails || e.Level != UiLevel.Detail))
+        foreach (var entry in s.Log)
             AddWrapped(wrapped, entry.Text, width, Sgr.For(entry.Level));
+        if (wrapped.Count == 0 && !s.IsBusy)
+            wrapped.Add(new Line(width).To(Margin).Add("Nothing's been done yet. What's said as games are worked on comes up here.", Sgr.Dim).ToString());
         int room = Math.Max(footer - rows.Count, 0);
         rows.AddRange(wrapped.Skip(Math.Max(wrapped.Count - room, 0)));
 
         Pad(rows, footer);
-        rows.Add(_prompt == Prompt.ConfirmStop ? new Line(width).To(Margin).Add("Stop this job? Finished titles are kept.", Sgr.Strong).ToString() : "");
         rows.Add(RuleRow(width));
-        rows.Add(_prompt == Prompt.ConfirmStop
-            ? Hints(width, ("Y", "Stop"), ("N", "Keep going"))
-            : s.IsBusy ? Hints(width, ("Esc", "Stop"), DetailsHint())
-            : s.LastOutput is not null && SendNext(s) ? HintRows(width, 1, true, ("S", "Send to Switch"), ("Enter", "Back"), ("F", "Show in folder"), DetailsHint(), ("Q", "Quit"))[0]
-            : s.LastOutput is not null ? Hints(width, ("Enter", "Back"), ("F", "Show in folder"), DetailsHint(), ("Q", "Quit"))
-            : Hints(width, ("Enter", "Back"), DetailsHint(), ("Q", "Quit")));
+        _promptRow = rows.Count;
+        rows.Add(_prompt == Prompt.ConfirmStop ? new Line(width).To(Margin).Add("Stop this job? The games already done are kept.", Sgr.Strong).ToString() : "");
+        rows.Add("");
+        rows.AddRange(hints);
         rows.Add("");
         return rows;
     }
 
-    private (string key, string label) DetailsHint() => ("D", _showDetails ? "Fewer details" : "Details");
+    private (string key, string label)[] DetailHints(SessionSnapshot s) =>
+        _prompt == Prompt.ConfirmStop ? [("Y", "Stop"), ("N", "Keep going")]
+        : s.IsBusy ? [("Esc", "Stop"), ("D", "Back")] : [("Esc", "Back"), ("Q", "Quit")];
 
     private static void AddWrapped(List<string> rows, string text, int width, string style)
     {
@@ -760,9 +1360,10 @@ internal sealed class Tui
     {
         SessionActivity.Compressing => _session.Settings.Get("--nocompress") == "1" ? "Repacking" : "Compressing",
         SessionActivity.Extracting => "Extracting",
-        SessionActivity.Verifying => "Verifying",
+        SessionActivity.Verifying => "Checking an NSP",
         SessionActivity.Sending => "Sending to the Switch",
         SessionActivity.Analyzing => "Analyzing",
+        SessionActivity.Measuring => "Measuring",
         SessionActivity.Reading => "Reading",
         _ => "",
     };
@@ -820,7 +1421,7 @@ internal sealed class Tui
         // while moving through it, as long as at least a few options still show. A blank row keeps it apart from them.
         int textWidth = width - Margin * 2;
         int describeRows = _options.Max(o => Terminal.Wrap(o.Help, textWidth).Count);
-        describeRows = Math.Clamp(describeRows, 1, Math.Max(1, Math.Min(4, height - rows.Count - 8)));
+        describeRows = Math.Clamp(describeRows, 1, Math.Max(1, height - rows.Count - 8));
         int footer = height - 4 - describeRows;
         int visible = Math.Max(footer - 1 - rows.Count, 1);
         int selectedRow = body.FindIndex(b => b.option == _optionSelected);
@@ -954,9 +1555,9 @@ internal sealed class Tui
 
         Paragraph("1. Drop game files or folders on this window, or press P to type a path. Folders are searched for games.");
         Paragraph("2. Press A to see how much each game would save. Only the ones worth it stay ticked, and Space ticks or unticks the one the pointer is on.");
-        Paragraph("3. Press C to compress the ticked games. The new files go beside the originals, ending in [LZ4].nsp.");
+        Paragraph("3. Press C to compress the ticked games. While it works, only those games show, and then what came of each. Enter goes back to the list, where the ones compressed are under Done. The new files go beside the originals, ending in [LZ4].nsp.");
         lines.Add(("", UiLevel.Info));
-        Paragraph("O opens the options, where updates are checked for too. Everything else is under More, M: sending games to a Switch, extracting, showing games the list hides, checking an NSP and this help. The letter beside each one also works by itself.");
+        Paragraph("Left and right go between To do, Done and Everything. I says all there is about the game the pointer's on, and D has the details of the last job. O opens the options, where updates are checked for too. Everything else is under More, M: sending games to a Switch, extracting, checking an NSP and this help. The letter beside each one also works by itself.");
         lines.Add(("", UiLevel.Info));
         foreach (var topic in Help.Topics)
         {
@@ -1029,7 +1630,7 @@ internal sealed class Tui
 
     private void HandlePaste(string text)
     {
-        if (_prompt is Prompt.EditOption or Prompt.Check)
+        if (_prompt is Prompt.EditOption or Prompt.Check or Prompt.ReportSaid)
         {
             var paths = PathList.Parse(text);
             _input += paths.Count == 1 ? paths[0] : text;
@@ -1072,7 +1673,7 @@ internal sealed class Tui
 
         switch (_prompt)
         {
-            case Prompt.Path or Prompt.Check or Prompt.EditOption:
+            case Prompt.Path or Prompt.Check or Prompt.EditOption or Prompt.ReportSaid:
                 HandleTextKey(key);
                 return;
             case Prompt.Menu:
@@ -1090,6 +1691,13 @@ internal sealed class Tui
                 if (key.Key is ConsoleKey.Y or ConsoleKey.N or ConsoleKey.Escape)
                     _prompt = Prompt.None;
                 return;
+            case Prompt.AskAboutProblems:
+                if (key.Key is ConsoleKey.Y or ConsoleKey.N or ConsoleKey.Escape)
+                {
+                    _session.Settings.AnswerAboutProblems(key.Key == ConsoleKey.Y);
+                    _prompt = Prompt.None;
+                }
+                return;
             case Prompt.NoUpdate:
                 if (key.Key == ConsoleKey.U)
                     _session.UntickWithoutUpdate();
@@ -1104,6 +1712,12 @@ internal sealed class Tui
         {
             case View.Job:
                 HandleJobKey(key);
+                break;
+            case View.About:
+                HandleAboutKey(key);
+                break;
+            case View.Report:
+                HandleReportKey(key);
                 break;
             case View.Options or View.Welcome:
                 HandleOptionsKey(key);
@@ -1122,7 +1736,8 @@ internal sealed class Tui
         var snapshot = _session.Snapshot();
         if (snapshot.IsBusy)
             _prompt = IsLongJob(snapshot.Activity) ? Prompt.ConfirmStop : Prompt.None;
-        if (snapshot.Activity is SessionActivity.Analyzing or SessionActivity.Reading)
+        // Nothing of these is written, so they stop straight away.
+        if (snapshot.Activity is SessionActivity.Analyzing or SessionActivity.Measuring or SessionActivity.Reading)
             _session.Stop();
         else if (!snapshot.IsBusy)
             _prompt = Prompt.ConfirmQuit;
@@ -1133,7 +1748,13 @@ internal sealed class Tui
         switch (key.Key)
         {
             case ConsoleKey.Enter:
-                if (_prompt == Prompt.EditOption)
+                if (_prompt == Prompt.ReportSaid)
+                {
+                    _reportSaid = _input.Trim();
+                    _prompt = Prompt.None;
+                    _input = "";
+                }
+                else if (_prompt == Prompt.EditOption)
                 {
                     var option = _options[_optionSelected];
                     string value = _input.Trim().Trim('"');
@@ -1210,7 +1831,7 @@ internal sealed class Tui
                 chosen = items[Math.Clamp(_menuSelected, 0, items.Count - 1)].key;
                 break;
             default:
-                chosen = key.Key.ToString();
+                chosen = key.Key == ConsoleKey.Delete ? "Del" : key.Key.ToString();
                 if (!items.Any(i => i.key == chosen))
                     return;
                 break;
@@ -1218,40 +1839,55 @@ internal sealed class Tui
 
         // The same as pressing its key on the list.
         _prompt = Prompt.None;
-        var pressed = Enum.Parse<ConsoleKey>(chosen);
-        HandleTitlesKey(new ConsoleKeyInfo(char.ToLowerInvariant(chosen[0]), pressed, false, false, false));
+        var pressed = chosen == "Del" ? ConsoleKey.Delete : Enum.Parse<ConsoleKey>(chosen);
+        HandleTitlesKey(new ConsoleKeyInfo(pressed == ConsoleKey.Delete ? '\0' : char.ToLowerInvariant(chosen[0]), pressed, false, false, false));
     }
 
     private void HandleTitlesKey(ConsoleKeyInfo key)
     {
         var snapshot = _session.Snapshot();
         _message = null;
-        if (snapshot.IsBusy)
+        if (snapshot.ShowingJob)
+        {
+            HandleJobViewKey(key, snapshot);
+            return;
+        }
+        if (Blocked(snapshot))
         {
             if (key.Key == ConsoleKey.Escape)
                 _session.Stop();
+            else if (key.Key == ConsoleKey.D)
+                _view = View.Job;
             return;
         }
 
+        // Measuring goes on behind the list, and Esc stops it, as the hint says.
+        if (key.Key == ConsoleKey.Escape && snapshot.Activity == SessionActivity.Measuring)
+        {
+            _session.Stop();
+            return;
+        }
+
+        int count = ListCount(snapshot);
         switch (key.Key)
         {
             case ConsoleKey.UpArrow:
                 _selected = Math.Max(_selected - 1, 0);
                 break;
             case ConsoleKey.DownArrow:
-                _selected = Math.Min(_selected + 1, Math.Max(snapshot.Rows.Length - 1, 0));
+                _selected = Math.Min(_selected + 1, Math.Max(count - 1, 0));
                 break;
             case ConsoleKey.PageUp:
                 _selected = Math.Max(_selected - 10, 0);
                 break;
             case ConsoleKey.PageDown:
-                _selected = Math.Min(_selected + 10, Math.Max(snapshot.Rows.Length - 1, 0));
+                _selected = Math.Min(_selected + 10, Math.Max(count - 1, 0));
                 break;
             case ConsoleKey.Home:
                 _selected = 0;
                 break;
             case ConsoleKey.End:
-                _selected = Math.Max(snapshot.Rows.Length - 1, 0);
+                _selected = Math.Max(count - 1, 0);
                 break;
             case ConsoleKey.C when snapshot.Rows.Length > 0:
                 if (_session.TickedWithoutUpdate().Length > 0)
@@ -1261,11 +1897,11 @@ internal sealed class Tui
                 break;
             case ConsoleKey.E when snapshot.Rows.Length > 0:
                 if (_session.Extract())
-                    _view = View.Job;
+                    _jobSelected = _jobFirst = 0;
                 else
                     _message = snapshot.Rows.Any(r => r.Selected) ? "Those are all extracted already." : "Nothing is ticked. Press Space to tick a game.";
                 break;
-            case ConsoleKey.A when snapshot.Rows.Length > 0:
+            case ConsoleKey.A when snapshot.Rows.Length > 0 && !snapshot.IsBusy:
                 if (!_session.Analyze())
                     _message = snapshot.Rows.Any(r => r.Selected) ? "Those all have an answer already." : "Nothing is ticked. Press Space to tick a game.";
                 break;
@@ -1275,18 +1911,27 @@ internal sealed class Tui
             case ConsoleKey.T when snapshot.Rows.Length > 0:
                 _session.SelectAll(!snapshot.Rows.All(r => r.Selected));
                 break;
-            case ConsoleKey.D or ConsoleKey.Delete when _selected < snapshot.Rows.Length:
+            case ConsoleKey.Delete when _selected < snapshot.Rows.Length:
                 _session.Remove(snapshot.Rows[_selected]);
                 break;
-            case ConsoleKey.D or ConsoleKey.Delete when snapshot.Issues.Length > 0:
-                _session.Remove(snapshot.Issues[0]);
+            case ConsoleKey.Delete when _selected < count:
+                _session.Remove(snapshot.Issues[_selected - snapshot.Rows.Length]);
+                break;
+            case ConsoleKey.I when _selected < count:
+                OpenAbout(_selected < snapshot.Rows.Length ? snapshot.Rows[_selected].Key : "issue|" + snapshot.Issues[_selected - snapshot.Rows.Length].Path);
+                break;
+            case ConsoleKey.D:
+                _view = View.Job;
                 break;
             case ConsoleKey.P:
                 _prompt = Prompt.Path;
                 _input = "";
                 break;
-            case ConsoleKey.U when AnyHidden(snapshot) || AnyShown(snapshot):
-                ToggleHidden(snapshot);
+            case ConsoleKey.LeftArrow:
+                StepView(snapshot, -1);
+                break;
+            case ConsoleKey.RightArrow:
+                StepView(snapshot, 1);
                 break;
             case ConsoleKey.S when snapshot.Rows.Length > 0:
                 _session.SendToSwitch();
@@ -1313,12 +1958,12 @@ internal sealed class Tui
                 _view = View.Help;
                 break;
             case ConsoleKey.R:
-                SaveReport();
+                OpenReport();
                 break;
             case ConsoleKey.Q:
                 _quit = true;
                 break;
-            case ConsoleKey.Escape when snapshot.Rows.Length > 0:
+            case ConsoleKey.Escape when count > 0:
                 _prompt = Prompt.ConfirmQuit;
                 break;
             case ConsoleKey.Escape:
@@ -1327,30 +1972,111 @@ internal sealed class Tui
         }
     }
 
-    private void HandleJobKey(ConsoleKeyInfo key)
+    /// <summary>A job's own view: Esc stops it while it runs. Once it's over the pointer goes through its games, and Enter goes back to the list,
+    /// where what it compressed is under Done.</summary>
+    private void HandleJobViewKey(ConsoleKeyInfo key, SessionSnapshot s)
     {
-        var snapshot = _session.Snapshot();
+        var job = s.Job!;
         if (key.Key == ConsoleKey.D)
         {
-            _showDetails = !_showDetails;
-            _dirty = true;
+            _view = View.Job;
             return;
         }
-        if (snapshot.IsBusy)
+        if (job.Running)
         {
             if (key.Key == ConsoleKey.Escape)
                 _prompt = Prompt.ConfirmStop;
             return;
         }
-        if (key.Key is ConsoleKey.Enter or ConsoleKey.Escape or ConsoleKey.Backspace)
-            _view = View.Titles;
-        else if (key.Key == ConsoleKey.F && snapshot.LastOutput is not null)
-            Explorer.Show(snapshot.LastOutput);
-        else if (key.Key == ConsoleKey.S && snapshot.Rows.Length > 0)
+        switch (key.Key)
         {
-            _view = View.Titles;
-            _session.SendToSwitch();
+            case ConsoleKey.UpArrow:
+                _jobSelected = Math.Max(_jobSelected - 1, 0);
+                break;
+            case ConsoleKey.DownArrow:
+                _jobSelected = Math.Min(_jobSelected + 1, Math.Max(s.Rows.Length - 1, 0));
+                break;
+            case ConsoleKey.PageUp:
+                _jobSelected = Math.Max(_jobSelected - 10, 0);
+                break;
+            case ConsoleKey.PageDown:
+                _jobSelected = Math.Min(_jobSelected + 10, Math.Max(s.Rows.Length - 1, 0));
+                break;
+            case ConsoleKey.Home:
+                _jobSelected = 0;
+                break;
+            case ConsoleKey.End:
+                _jobSelected = Math.Max(s.Rows.Length - 1, 0);
+                break;
+            case ConsoleKey.I when _jobSelected < s.Rows.Length:
+                OpenAbout(s.Rows[_jobSelected].Key);
+                break;
+            case ConsoleKey.Enter or ConsoleKey.Escape or ConsoleKey.Backspace:
+                _session.BackToList();
+                break;
+            case ConsoleKey.S when job.Kind == SessionActivity.Compressing && DoneCount(s) > 0:
+                _session.SendToSwitch();
+                break;
+            case ConsoleKey.F when JobOutput(s) is { } output:
+                Explorer.Show(output);
+                break;
+            case ConsoleKey.Q:
+                _quit = true;
+                break;
         }
+    }
+
+    private void OpenAbout(string key)
+    {
+        _aboutKey = key;
+        _aboutScroll = 0;
+        _view = View.About;
+    }
+
+    private void HandleAboutKey(ConsoleKeyInfo key)
+    {
+        switch (key.Key)
+        {
+            case ConsoleKey.UpArrow:
+                _aboutScroll--;
+                break;
+            case ConsoleKey.DownArrow:
+                _aboutScroll++;
+                break;
+            case ConsoleKey.PageUp:
+                _aboutScroll -= 10;
+                break;
+            case ConsoleKey.PageDown or ConsoleKey.Spacebar:
+                _aboutScroll += 10;
+                break;
+            case ConsoleKey.Home:
+                _aboutScroll = 0;
+                break;
+            case ConsoleKey.Escape or ConsoleKey.Backspace or ConsoleKey.Enter or ConsoleKey.I:
+                _view = View.Titles;
+                break;
+            case ConsoleKey.Q:
+                _quit = true;
+                break;
+        }
+    }
+
+    /// <summary>Details: Esc stops a job that's running, and otherwise goes back, as D does.</summary>
+    private void HandleJobKey(ConsoleKeyInfo key)
+    {
+        var snapshot = _session.Snapshot();
+        if (snapshot.IsBusy)
+        {
+            if (key.Key == ConsoleKey.Escape && IsLongJob(snapshot.Activity))
+                _prompt = Prompt.ConfirmStop;
+            else if (key.Key == ConsoleKey.Escape)
+                _session.Stop();
+            else if (key.Key == ConsoleKey.D)
+                _view = View.Titles;
+            return;
+        }
+        if (key.Key is ConsoleKey.Enter or ConsoleKey.Escape or ConsoleKey.Backspace or ConsoleKey.D)
+            _view = View.Titles;
         else if (key.Key == ConsoleKey.Q)
             _quit = true;
     }
@@ -1431,18 +2157,123 @@ internal sealed class Tui
     }
 
     /// <summary>Saved where people will find it, shown there, and what to do with it said in the status.</summary>
+    private void OpenReport()
+    {
+        _reportText = ReportSender.Prepared(_session.ReportText());
+        _reportSaid = "";
+        _reportScroll = 0;
+        _prompt = Prompt.None;
+        _view = View.Report;
+    }
+
+    /// <summary>Saved where people will find it, shown there, and what's in it said.</summary>
     private void SaveReport()
     {
         try
         {
-            string path = Help.SaveReport(_session.ReportText());
+            string text = _reportSaid.Length > 0 ? $"What I was doing: {_reportSaid}{Environment.NewLine}{Environment.NewLine}{_reportText}" : _reportText;
+            string path = Help.SaveReport(text);
             Help.ShowReport(path);
-            _message = $"Report saved to {path}, with no keys in it.\nPost it, and what you were doing, as a new issue at {Help.NewIssue}";
+            _message = $"Report saved to {path}, with no keys in it.";
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             _message = $"The report couldn't be saved: {e.Message}";
         }
+        _view = View.Titles;
+    }
+
+    /// <summary>On its way beside the screen, which keeps answering, and back on the list with what came of it.</summary>
+    private void SendReport()
+    {
+        if (_sending)
+            return;
+        _sending = true;
+        string text = _reportText, said = _reportSaid;
+        string title = said.Length > 0 ? said[..Math.Min(said.Length, 80)] : "A report from the home screen";
+        new Thread(() =>
+        {
+            var outcome = ReportSender.Send("manual", "", title, said, text);
+            _message = outcome.Said;
+            _sending = false;
+            _view = View.Titles;
+            _dirty = true;
+        }) { IsBackground = true, Name = "Sending a report" }.Start();
+    }
+
+    private void HandleReportKey(ConsoleKeyInfo key)
+    {
+        if (_sending)
+            return;
+        switch (key.Key)
+        {
+            case ConsoleKey.W:
+                _input = _reportSaid;
+                _prompt = Prompt.ReportSaid;
+                break;
+            // With nowhere to send it yet, saving it is all there is.
+            case ConsoleKey.S or ConsoleKey.Enter:
+                if (ReportSender.CanSend)
+                    SendReport();
+                else
+                    SaveReport();
+                break;
+            case ConsoleKey.F when ReportSender.CanSend:
+                SaveReport();
+                break;
+            case ConsoleKey.UpArrow:
+                _reportScroll--;
+                break;
+            case ConsoleKey.DownArrow:
+                _reportScroll++;
+                break;
+            case ConsoleKey.PageUp:
+                _reportScroll -= 10;
+                break;
+            case ConsoleKey.PageDown or ConsoleKey.Spacebar:
+                _reportScroll += 10;
+                break;
+            case ConsoleKey.Escape or ConsoleKey.Backspace:
+                _view = View.Titles;
+                break;
+        }
+    }
+
+    /// <summary>What was done, as it'll be sent, to read through first, with what the person was doing above it.</summary>
+    private List<string> DrawReport(int width, int height)
+    {
+        var rows = new List<string>();
+        Header(rows, width, "Report a problem", Sgr.Dim);
+        foreach (string row in Terminal.Wrap(ReportSender.CanSend
+            ? $"This goes straight to the developer: {OptionCatalog.ReportHolds}. Saying what you were doing helps most."
+            : $"It's saved as a file to send to the developer: {OptionCatalog.ReportHolds}. Saying what you were doing helps most.", width - Margin * 2))
+            rows.Add(new Line(width).To(Margin).Add(row, Sgr.Dim).ToString());
+        rows.Add("");
+        rows.Add(new Line(width).To(Margin).Add("What you were doing", Sgr.Strong).ToString());
+        _promptRow = rows.Count;
+        if (_prompt == Prompt.ReportSaid)
+            rows.Add(new Line(width).To(Margin).Add("> ", Sgr.Accent).Add(_input).ToString());
+        else if (_reportSaid.Length > 0)
+            foreach (string row in Terminal.Wrap(_reportSaid, width - Margin * 2))
+                rows.Add(new Line(width).To(Margin).Add(row).ToString());
+        else
+            rows.Add(new Line(width).To(Margin).Add("Nothing yet: W writes it", Sgr.Faint).ToString());
+        rows.Add("");
+        rows.Add(RuleRow(width));
+        int footer = height - 4;
+        var lines = _reportText.Replace("\r", "").Split('\n').SelectMany(l => l.Length == 0 ? [""] : Terminal.Wrap(l, width - Margin * 2, 4)).ToList();
+        int visible = Math.Max(footer - rows.Count, 1);
+        _reportScroll = Math.Clamp(_reportScroll, 0, Math.Max(lines.Count - visible, 0));
+        foreach (string row in lines.Skip(_reportScroll).Take(visible))
+            rows.Add(new Line(width).To(Margin).Add(row, Sgr.Dim).ToString());
+        Pad(rows, footer);
+        rows.Add(RuleRow(width));
+        rows.Add(_sending ? new Line(width).To(Margin).Add("Sending" + Terminal.Ellipsis, Sgr.Accent).ToString() : "");
+        rows.Add(_prompt == Prompt.ReportSaid ? Hints(width, ("Enter", "Done"), ("Esc", "Cancel"))
+            : ReportSender.CanSend ? Hints(width, ("S", "Send"), ("W", "Write what you were doing"), ("F", "Save instead"), ("Up/Down", "Scroll"), ("Esc", "Back"))
+            : Hints(width, ("S", "Save it"), ("W", "Write what you were doing"), ("Up/Down", "Scroll"), ("Esc", "Back")));
+        rows.Add("");
+        return rows;
     }
 
     private void HandleHelpKey(ConsoleKeyInfo key)
@@ -1468,8 +2299,7 @@ internal sealed class Tui
                 _view = View.Titles;
                 break;
             case ConsoleKey.R:
-                _view = View.Titles;
-                SaveReport();
+                OpenReport();
                 break;
             case ConsoleKey.Q:
                 _quit = true;

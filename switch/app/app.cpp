@@ -12,22 +12,34 @@ using namespace app;
 namespace {
 
 constexpr const char* ReleasesUrl = "https://gitlab.com/api/v4/projects/ismaellozanoperezserrano%2Fhacbrewpacklz/releases?per_page=1";
+/// Test versions are released in the same project, dated just before its newest release, so the newest release by date, which is all everyone
+/// else's copy looks at, and all every copy before 1.5 looks at, stays the newest release. A test version's copy looks through them all.
+constexpr const char* AllReleasesUrl = "https://gitlab.com/api/v4/projects/ismaellozanoperezserrano%2Fhacbrewpacklz/releases?per_page=100";
 constexpr const char* DownloadsUrl = "https://gitlab.com/ismaellozanoperezserrano/hacbrewpacklz/-/releases/";
+constexpr const char* TestMark = "-test.";
 constexpr const char* UpdateManifestName = "hacbrewpacklz-update.txt";
 constexpr const char* UpdateSignatureName = "hacbrewpacklz-update.sig";
 constexpr size_t LargestProgram = 64 << 20;
 
-/// Whether the first version comes after the second, going by up to three numbers.
+/// Whether the first version comes after the second, going by up to three numbers. A test version, such as 1.5.0-test.2, comes after the test
+/// versions before it and before the release with its number, so testers move on to that once it's out.
 bool isNewerVersion(const std::string& a, const std::string& b) {
-    int x[3] = {0, 0, 0}, y[3] = {0, 0, 0};
+    int x[4] = {0, 0, 0, INT32_MAX}, y[4] = {0, 0, 0, INT32_MAX};
     sscanf(a.c_str(), "%d.%d.%d", &x[0], &x[1], &x[2]);
     sscanf(b.c_str(), "%d.%d.%d", &y[0], &y[1], &y[2]);
-    for (int i = 0; i < 3; i++) {
+    size_t testA = a.find(TestMark), testB = b.find(TestMark);
+    if (testA != std::string::npos)
+        x[3] = atoi(a.c_str() + testA + strlen(TestMark));
+    if (testB != std::string::npos)
+        y[3] = atoi(b.c_str() + testB + strlen(TestMark));
+    for (int i = 0; i < 4; i++) {
         if (x[i] != y[i])
             return x[i] > y[i];
     }
     return false;
 }
+
+bool isTestVersion(const std::string& version) { return version.find(TestMark) != std::string::npos; }
 
 }  // namespace
 
@@ -105,6 +117,8 @@ void App::shutdown() {
     _analyst.join();
     _updateStop = true;
     _updateThread.join();
+    _reportThread.join();
+    closingProblems();
     {
         sys::Lock lock(_mutex);
         if (_cacheChanged)
@@ -142,7 +156,13 @@ void App::logLine(const std::string& text) {
     sys::Refusals refused = sys::refusals();
     if (refused.total() > _refusalsLogged) {
         _refusalsLogged = refused.total();
-        line += format("[%7.1f] The system has turned down opening a file, and been asked again: %lld times as out of handles (2001-0105), %lld for an invalid memory state (2001-0106)\n", sys::now(), (long long)refused.outOfHandles, (long long)refused.memoryState);
+        line += format("[%7.1f] The system has turned down opening a file, and been asked again: %lld times as out of handles (2001-0105), %lld for an invalid memory state (2001-0106)", sys::now(), (long long)refused.outOfHandles, (long long)refused.memoryState);
+        // Which file or folder says more about why than any count.
+        if (refused.longOnes > _longRefusalsLogged) {
+            _longRefusalsLogged = refused.longOnes;
+            line += format(". The last one given up on was %s, after %.2f s", refused.lastLongFor.c_str(), refused.lastLongSeconds);
+        }
+        line += "\n";
     }
     try {
         _log->write(_logPosition, line.data(), line.size());
@@ -242,6 +262,8 @@ void App::start() {
         whenItCanBeDrawn();
 
     loadSettings();
+    // Hiding what's done is the view each list starts on, which left and right change until the app closes.
+    _view[TabInstalled] = _view[TabFiles] = _settings.hideCompressed ? View::ToDo : View::Everything;
     if (_settings.writeLog)
         openLog();
     {
@@ -261,24 +283,28 @@ void App::start() {
     buildOptions();
     buildWelcome();
     loadKeys();
+    checkLastTime();
     _drives = _platform.drives();
 
     _console = _platform.console();
     if (!_console) {
         logLine("The console's services aren't available: " + _platform.consoleProblem());
         _tab = TabFiles;
-        _tabShown = TabFiles;
         _scanned[TabInstalled] = true;
     }
     if (_keysPath.empty()) {
         _screen = Screen::NoKeys;
         return;
     }
-    // With the app's own folder gone, it's being set up afresh, even if the settings can be had from their other place.
-    if (!sys::exists(_platform.dataFolder() + "/settings.txt") && !sys::exists(_platform.dataFolder() + "/settings.txt.new"))
+    // With the app's own folder gone, it's being set up afresh, even if the settings can be had from their other place. Only settings known to
+    // be missing count: the card turning the question down for a few seconds brought the welcome back for someone who'd long had it.
+    std::string settingsHere = _platform.dataFolder() + "/settings.txt";
+    if (sys::presence(settingsHere) == sys::Presence::Missing && sys::presence(settingsHere + ".new") == sys::Presence::Missing)
         _settings.welcomed = false;
     if (!_settings.welcomed)
         _screen = Screen::Welcome;
+    else if (!_settings.problemsAsked)
+        askAboutSendingProblems();
     loadList();
     loadFileIndex();
     logLine(format("Remembered from last time: %d answers, %d games on the lists", (int)_cache.size(), (int)_rows.size()));
@@ -300,6 +326,26 @@ void App::lookForKeysAgain() {
 }
 
 void App::startingUp() {
+    // What the system turned down as the app opened is read again, as by now it often isn't, and before anything goes over the lists. It can go
+    // on being turned down for a few seconds, and it's worth waiting for: without it, every game's name and icon, and every game file, is read
+    // again.
+    for (int attempt = 0; attempt < 6 && (_listRefused || _indexRefused); attempt++) {
+        if (attempt > 0)
+            sys::sleepMs(1000);
+        if (_listRefused.exchange(false)) {
+            loadList();
+            if (!_listRefused) {
+                size_t remembered;
+                {
+                    sys::Lock lock(_mutex);
+                    remembered = _rows.size();
+                }
+                logLine(format("Read again what was remembered: %d games on the lists", (int)remembered));
+            }
+        }
+        if (_indexRefused.exchange(false))
+            loadFileIndex();
+    }
     // Whatever a power cut left behind goes first, before anything else looks at the console.
     sys::removeTree(_platform.dataFolder() + "/temp");
     if (!_console)
@@ -311,10 +357,11 @@ void App::startingUp() {
             sys::Lock lock(_mutex);
             _notes.push_back(line + ".");
         }
+        _journalChecked = true;
     } catch (const ToolError& e) {
         logLine(std::string("Couldn't clear up after last time: ") + e.what());
         sys::Lock lock(_mutex);
-        _notes.push_back(std::string("The last job was interrupted, and clearing up after it didn't work. It will be tried again next time. ") + e.what());
+        _notes.push_back(std::string("What the last job may have left unfinished couldn't be dealt with yet. It will be tried again before anything is replaced. ") + e.what());
     }
 }
 
@@ -387,6 +434,7 @@ void App::checkScanStop() {
 void App::startAnalyzing() {
     std::vector<std::string> keys;
     int tab = -1;
+    bool measuring = false;
     {
         sys::Lock lock(_mutex);
         // The list on the screen first, and then the others that have come up, so that it's not left waiting for anyone to go and look at them.
@@ -400,27 +448,45 @@ void App::startAnalyzing() {
                 tab = other;
             }
         }
+        // Thorough, once every game has had its first look, every game is read in full, writing nothing, the list on the screen first, and on
+        // it the games it could change the answer for first. Not on a low battery, which is only asked about now and then.
+        if (keys.empty() && _settings.thorough && _settings.compress && sys::now() >= _measureAgainAt && !firstLooksLeftLocked()) {
+            for (int i = 0; i < TabCount && keys.empty(); i++) {
+                int each = (_tab + i) % TabCount;
+                if (_scanned[each] && _autoAnalyze[each] && _scanningTab != each) {
+                    keys = measureKeysLocked(each);
+                    tab = each;
+                }
+            }
+            measuring = !keys.empty();
+        }
     }
     if (keys.empty())
         return;
+    if (measuring && !batteryTooLow().empty()) {
+        _measureAgainAt = sys::now() + 60;
+        return;
+    }
     _analyst.join();
     if (!_workerRunning)
         _sink->stop = false;
     _analyzingTab = tab;
+    _analystMeasuring = measuring;
     _analystRunning = true;
     _dirty = true;
     _analyst.start(
-        [this, keys = std::move(keys)] {
+        [this, keys = std::move(keys), measuring] {
             remote::setGiveWay([this] { return _sink->stop.load(); });
             try {
-                analyze(keys);
+                analyze(keys, measuring);
             } catch (const Cancelled&) {
-                logLine("Stopped analyzing");
+                logLine(measuring ? "Stopped measuring" : "Stopped analyzing");
             } catch (const std::exception& e) {
                 logLine(std::string("Unexpected failure: ") + e.what());
             } catch (...) {
                 logLine("Unexpected failure");
             }
+            _analystMeasuring = false;
             _analystRunning = false;
             _dirty = true;
         },
@@ -442,10 +508,10 @@ void App::startWhatsDue() {
             startAnalyzing();
         return;
     }
-    // The list on the screen first, and then any other that didn't get to finish.
+    // The list on the screen first, and then any other that didn't get to finish. The overview counts what's on both.
     int toScan = !_scanned[_tab] ? _tab : -1;
     for (int other = 0; other < TabCount && toScan < 0; other++) {
-        if (_scanWanted[other] && !_scanned[other])
+        if ((_scanWanted[other] || _overview) && !_scanned[other])
             toScan = other;
     }
     // What's been asked for goes before any list, once there's something to do it to. The lists pick up again afterwards.
@@ -549,15 +615,28 @@ void App::checkForUpdate(bool byHand) {
         return;
     }
 
-    Bytes listing = _platform.download(ReleasesUrl, 1 << 20, keepGoing);
+    // Everyone's copy goes by the newest release by date, which a test version is never dated after. A test version's copy looks through every
+    // release for the newest version, test versions too, and so moves on to the release once it's out.
+    auto versionOf = [](const std::string& tag) { return !tag.empty() && tag[0] == 'v' ? tag.substr(1) : tag; };
+    bool testing = isTestVersion(AppVersion);
+    Bytes listing = _platform.download(testing ? AllReleasesUrl : ReleasesUrl, testing ? 4 << 20 : 1 << 20, keepGoing);
     std::string text(listing.begin(), listing.end());
     constexpr const char* TagField = "\"tag_name\":\"";
-    size_t at = text.find(TagField);
-    if (at == std::string::npos)
+    std::string tag;
+    for (size_t at = text.find(TagField); at != std::string::npos; at = text.find(TagField, at)) {
+        at += strlen(TagField);
+        size_t end = text.find('"', at);
+        if (end == std::string::npos)
+            break;
+        std::string found = text.substr(at, end - at);
+        if (tag.empty() || isNewerVersion(versionOf(found), versionOf(tag)))
+            tag = found;
+        at = end;
+    }
+    if (tag.empty())
         throw ToolError("The list of releases wasn't what was expected");
-    at += strlen(TagField);
-    std::string tag = text.substr(at, text.find('"', at) - at);
-    std::string version = !tag.empty() && tag[0] == 'v' ? tag.substr(1) : tag;
+    const char* downloads = DownloadsUrl;
+    std::string version = versionOf(tag);
     if (!isNewerVersion(version, AppVersion)) {
         logLine(format("Version %s is the latest there is, and this is %s", version.c_str(), AppVersion));
         sys::Lock lock(_mutex);
@@ -571,7 +650,7 @@ void App::checkForUpdate(bool byHand) {
         _dirty = true;
     }
 
-    std::string base = DownloadsUrl + tag + "/downloads/";
+    std::string base = downloads + tag + "/downloads/";
     Bytes manifest = _platform.download(base + UpdateManifestName, 1 << 16, keepGoing);
     Bytes signature = _platform.download(base + UpdateSignatureName, 1 << 12, keepGoing);
     if (signature.size() != 0x100 || !verifyUpdateSignature(manifest.data(), manifest.size(), signature.data()))

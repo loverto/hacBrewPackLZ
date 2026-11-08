@@ -22,7 +22,14 @@ internal sealed record InputIssue(string Path, string Message)
 }
 
 /// <summary>What's known of a title from the start of its file.</summary>
-internal sealed record TitleSummary(ulong TitleId, byte Type, uint Version, ulong LinkedId, long Bytes, bool HoldsOnlyPart, string? Name, string? DisplayVersion, byte[]? Icon);
+internal sealed record TitleSummary(ulong TitleId, byte Type, uint Version, ulong LinkedId, long Bytes, bool HoldsOnlyPart, string? Name, string? DisplayVersion, byte[]? Icon)
+{
+    /// <summary>Its game data is compressed the way this tool compresses it, which its headers say, whatever the file is called.</summary>
+    public bool MadeHere { get; init; }
+
+    /// <summary>What the game came to before, as a copy this tool made says. Zero if it doesn't say, as a copy from before 1.5 doesn't.</summary>
+    public long OriginalBytes { get; init; }
+}
 
 /// <summary>Where one section of a title comes from: an update's section may still read from its base game.</summary>
 internal readonly record struct SectionSource(NcaFile Owner, NcaFsSection Section, NcaFile? Original);
@@ -68,7 +75,7 @@ internal sealed record ContentPair(byte Type, byte IdOffset, NcaFile? Base, NcaF
 internal sealed class TitleJob
 {
     /// <summary>It's come up: a game compressed on its own, with its original update installed beside it, doesn't open.</summary>
-    public const string UpdatesWontWork = "An update made for the original game won't work with a compressed copy of it, and the game won't open with one installed. To keep an update, give it along with the game, and they come out as one title.";
+    public const string UpdatesWontWork = "An official update installed over a compressed game stops it starting. To add a newer one, give it to this app along with the compressed game, and they come out as one title.";
 
     public required TitleItem Main { get; init; }
     public TitleItem? Update { get; init; }
@@ -84,8 +91,11 @@ internal sealed class TitleJob
     /// <summary>The game it's part of: itself for a base game, and the game a DLC is for.</summary>
     public ulong ApplicationId => IsBaseGame ? Main.Meta.TitleId : Main.Meta.LinkedId;
 
+    /// <summary>Its game data is compressed the way this tool compresses it, which its headers say, whatever the file is called.</summary>
+    public bool MadeHere { get; init; }
+
     /// <summary>Something this tool made, which only gets made once there's nothing newer to make it from.</summary>
-    public bool IsOwnOutput => Update is null && TitleSet.IsOwnOutput(Main.Archive.FilePath);
+    public bool IsOwnOutput => Update is null && MadeHere;
 
     /// <summary>What there is to know about it that isn't the title itself: other copies of it, and what was left aside.</summary>
     public List<string> Notes { get; } = [];
@@ -102,7 +112,9 @@ internal sealed class TitleJob
             if (!IsBaseGame)
                 return $"DLC v{meta.Version}";
             return Update is { } u
-                ? $"base v{meta.Version} + update v{u.Meta.Version}, repacked as one title"
+                ? MadeHere
+                    ? $"compressed v{meta.Version} + update v{u.Meta.Version}, made one title"
+                    : $"base v{meta.Version} + update v{u.Meta.Version}, repacked as one title"
                 : $"base v{meta.Version}";
         }
     }
@@ -122,10 +134,37 @@ internal sealed class TitleJob
 /// <summary>Opens the input files and works out which titles they hold and which update goes with which base game.</summary>
 internal sealed class TitleSet : IDisposable
 {
-    private const string OwnOutputMarker = "[LZ4]";
+    /// <summary>Whether this tool made each title, worked out once from its headers.</summary>
+    private readonly Dictionary<TitleItem, bool> _madeHere = [];
 
-    /// <summary>What this tool makes is named so, which says it's compressed without reading it.</summary>
-    public static bool IsOwnOutput(string path) => Path.GetFileName(path).Contains(OwnOutputMarker, StringComparison.OrdinalIgnoreCase);
+    /// <summary>
+    /// Whether this tool made a title: its game data has a compressed section with key generation 0, which its makers can't have made, as
+    /// compression came with firmware 12. Its headers say, whatever the file is called. Worked out once for each.
+    /// </summary>
+    public bool IsMadeHere(TitleItem item)
+    {
+        lock (_madeHere)
+        {
+            if (_madeHere.TryGetValue(item, out bool known))
+                return known;
+        }
+        bool made = false;
+        try
+        {
+            foreach (var record in item.Meta.Records.Where(r => r.Type is Cnmt.ContentTypeProgram or Cnmt.ContentTypeData))
+            {
+                var nca = OpenContent(item, record);
+                made = made || nca.Sections.Any(section => section is { HasCompression: true } && nca.IsRebuiltCompressed(section));
+            }
+        }
+        catch (Exception e) when (e is ToolException or IOException or CryptographicException)
+        {
+            // What can't be read isn't something this made, as far as anything here can say. Any damage is reported when it's gone through.
+        }
+        lock (_madeHere)
+            _madeHere[item] = made;
+        return made;
+    }
 
     /// <summary>A game this small with nothing else to it isn't a game, but something like a forwarder.</summary>
     private const long SmallGameBytes = 1 << 20;
@@ -206,7 +245,18 @@ internal sealed class TitleSet : IDisposable
                     // A name and an icon are only niceties. Any real damage gets reported when the title itself is gone through.
                 }
             }
-            list.Add(new TitleSummary(item.Meta.TitleId, item.Meta.Type, item.Meta.Version, item.Meta.LinkedId, InputBytesOf(item, null), part, name, displayVersion, icon));
+            long original = 0;
+            try
+            {
+                var control = item.Meta.Records.FirstOrDefault(r => r.Type == Cnmt.ContentTypeControl);
+                if (control is not null)
+                    original = CopyMark.InControl(OpenContent(item, control))?.OriginalBytes ?? 0;
+            }
+            catch (Exception e) when (e is ToolException or IOException or CryptographicException)
+            {
+            }
+            list.Add(new TitleSummary(item.Meta.TitleId, item.Meta.Type, item.Meta.Version, item.Meta.LinkedId, InputBytesOf(item, null), part, name, displayVersion, icon)
+                { MadeHere = IsMadeHere(item), OriginalBytes = original });
         }
         return list;
     }
@@ -427,13 +477,16 @@ internal sealed class TitleSet : IDisposable
         var updates = _items.Where(i => i.Meta.Type == Cnmt.MetaPatch).ToList();
         var used = new HashSet<TitleItem>();
         var wanted = new List<(TitleItem Main, TitleItem? Update, List<string> Notes)>();
+        // Compressed copies given with a newer update, which only go together if the update turns out to fit, and the update that's
+        // in the copy already, when that's here too.
+        var tryFit = new Dictionary<int, TitleItem?>();
 
         foreach (var group in _items.Where(i => i.Meta.Type == Cnmt.MetaApplication).GroupBy(i => i.Meta.TitleId))
         {
             var notes = new List<string>();
             var candidates = updates.Where(u => u.Meta.LinkedId == group.Key).ToList();
             used.UnionWith(candidates);
-            var originals = group.Where(i => !IsOwnOutput(i.Archive.FilePath)).ToList();
+            var originals = group.Where(i => !IsMadeHere(i)).ToList();
             TitleItem? main = null, update = null;
             if (originals.Count > 0)
             {
@@ -448,6 +501,17 @@ internal sealed class TitleSet : IDisposable
             }
             else if (candidates.Count > 0)
             {
+                // A compressed copy this made holds the original game's data, so a newer update can be made part of it, as of the original.
+                var copy = group.OrderByDescending(i => i.Meta.Version).First();
+                var newest = NewestAndNoteOthers(candidates, "update", notes);
+                if (newest.Meta.Version > copy.Meta.Version)
+                {
+                    foreach (var other in group.Where(i => i != copy))
+                        notes.Add($"An older compressed copy, v{other.Meta.Version}, is in '{Path.GetFileName(other.Archive.FilePath)}'");
+                    tryFit[wanted.Count] = candidates.FirstOrDefault(u => u.Meta.Version == copy.Meta.Version);
+                    wanted.Add((copy, newest, notes));
+                    continue;
+                }
                 notes.AddRange(candidates.Select(u => $"Its update v{u.Meta.Version} is in '{Path.GetFileName(u.Archive.FilePath)}'"));
             }
             wanted.Add(PreferCompressed(group, main, update, notes));
@@ -456,14 +520,32 @@ internal sealed class TitleSet : IDisposable
         foreach (var group in _items.Where(i => i.Meta.Type == Cnmt.MetaAddOnContent).GroupBy(i => i.Meta.TitleId))
         {
             var notes = new List<string>();
-            var originals = group.Where(i => !IsOwnOutput(i.Archive.FilePath)).ToList();
+            var originals = group.Where(i => !IsMadeHere(i)).ToList();
             var main = originals.Count > 0 ? NewestAndNoteOthers(originals, "DLC", notes) : null;
             wanted.Add(PreferCompressed(group, main, null, notes));
         }
 
         // Several at a time here too, and in the same order however quickly each one comes.
         var made = new (TitleJob? Job, InputIssue? Problem)[wanted.Count];
-        Together(wanted.Count, i => made[i] = MakeJob(wanted[i].Main, wanted[i].Update));
+        Together(wanted.Count, i =>
+        {
+            made[i] = MakeJob(wanted[i].Main, wanted[i].Update);
+            if (!tryFit.TryGetValue(i, out var earlier))
+                return;
+            var (main, update, notes) = wanted[i];
+            if (made[i].Job is { } job && KeepOriginal(job, earlier) && UpdateFits(job))
+            {
+                notes.Insert(0, $"The compressed copy in '{Path.GetFileName(main.Archive.FilePath)}' is used in place of the original game, and its update v{update!.Meta.Version} made part of it");
+                return;
+            }
+            // Most likely an update was made part of it already, and the new one is for parts of the original that it took the place of.
+            made[i] = MakeJob(main, null);
+            string give = main.Meta.Version > 0 && earlier is null
+                ? $"It has update v{main.Meta.Version} in it already. Give that update's file along with them, or the original game"
+                : "Give the original game along with it, and they're compressed together";
+            made[i] = (made[i].Job, new InputIssue(update!.Archive.FilePath,
+                $"'{Path.GetFileName(update.Archive.FilePath)}' (v{update.Meta.Version}) doesn't fit the compressed copy in '{Path.GetFileName(main.Archive.FilePath)}'. {give}"));
+        });
         for (int i = 0; i < made.Length; i++)
         {
             var (job, problem) = made[i];
@@ -486,10 +568,106 @@ internal sealed class TitleSet : IDisposable
             Problems.Add(new InputIssue(other.Archive.FilePath, $"'{Path.GetFileName(other.Archive.FilePath)}' holds content meta type 0x{other.Meta.Type:x2}, which isn't supported"));
     }
 
-    /// <summary>The newest compressed copy, if it's at least as new as what there is to make one from. Otherwise what to make one from.</summary>
-    private static (TitleItem Main, TitleItem? Update, List<string> Notes) PreferCompressed(IEnumerable<TitleItem> group, TitleItem? main, TitleItem? update, List<string> notes)
+    /// <summary>
+    /// For a copy with an update in it already, where that update kept each part of the original, which is what a newer one reads: from
+    /// the map the copy was made with, or from the update itself if it's here. False if it can't be read.
+    /// </summary>
+    private bool KeepOriginal(TitleJob job, TitleItem? earlier)
     {
-        var compressed = group.Where(i => IsOwnOutput(i.Archive.FilePath)).OrderByDescending(i => i.Meta.Version).ToList();
+        try
+        {
+            var map = earlier is not null ? MapOf(earlier) : MapIn(job);
+            if (map is null)
+                return true;
+            foreach (var section in map.Sections)
+            {
+                foreach (var content in job.Contents.Where(c => c.Type == section.ContentType && c.IdOffset == section.IdOffset && c.Base is not null))
+                    content.Base!.KeptOriginal.Add(section);
+            }
+            return true;
+        }
+        catch (Exception e) when (e is ToolException or IOException or CryptographicException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>What an update kept of the original, from its own tables.</summary>
+    private UpdateMap? MapOf(TitleItem update)
+    {
+        var sections = new List<UpdateMap.Section>();
+        foreach (var record in update.Meta.Records.Where(IsCopied))
+        {
+            var nca = OpenContent(update, record);
+            foreach (var section in nca.Sections)
+            {
+                if (section is not null && section.HasIndirect && section.FsType == NcaFsSection.FsRomFs)
+                    sections.Add(new UpdateMap.Section(record.Type, record.IdOffset, section.Index, nca.KeptInImage(section, null)));
+            }
+        }
+        return sections.Count > 0 ? new UpdateMap { Version = update.Meta.Version, Sections = sections } : null;
+    }
+
+    /// <summary>The map a copy was made with, in its control data, if it has one.</summary>
+    private static UpdateMap? MapIn(TitleJob job)
+    {
+        foreach (var content in job.Contents.Where(c => c.Type == Cnmt.ContentTypeControl && c.Base is not null))
+        {
+            foreach (var section in content.Base!.Sections)
+            {
+                if (section is null || section.FsType != NcaFsSection.FsRomFs)
+                    continue;
+                var image = content.Base.OpenRomFsImage(section, null);
+                var file = RomFsArchive.Open(image, $"{content.Base.Name} section {section.Index}").Files.FirstOrDefault(f => f.Path == UpdateMap.FileName);
+                if (file is null || file.Size > 64 << 20)
+                    continue;
+                var data = new byte[file.Size];
+                image.Read(file.Offset, data, 0, data.Length);
+                if (UpdateMap.Parse(data) is { } map && map.Version == job.Main.Meta.Version)
+                    return map;
+            }
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Whether an update reads true over what it's given as its base game, by reading some of the game data it makes, spread across
+    /// it, with the hash checks on. A compressed copy with an earlier update in it doesn't hold all of the original that a newer one
+    /// reads, and that shows up here. Anything that slips through is still caught by the same checks when it's compressed.
+    /// </summary>
+    private static bool UpdateFits(TitleJob job)
+    {
+        const int Samples = 32;
+        try
+        {
+            foreach (var content in job.Contents.Where(c => c.Base is not null && c.Patch is not null))
+            {
+                foreach (var section in content.Patch!.Sections)
+                {
+                    if (section is null || !section.HasIndirect || section.FsType != NcaFsSection.FsRomFs || content.Base!.Sections[section.Index] is null)
+                        continue;
+                    var image = content.Patch.OpenRomFsImage(section, content.Base, verify: true);
+                    var buffer = new byte[IvfcBuilder.BlockSize];
+                    for (int i = 0; i < Samples; i++)
+                    {
+                        long at = image.Length * i / Samples / IvfcBuilder.BlockSize * IvfcBuilder.BlockSize;
+                        image.Read(at, buffer, 0, (int)Math.Min(buffer.Length, image.Length - at));
+                    }
+                    image.Release();
+                }
+            }
+            return true;
+        }
+        catch (Exception e) when (e is ToolException or IOException or CryptographicException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>The newest compressed copy, if it's at least as new as what there is to make one from. Otherwise what to make one from.</summary>
+    private (TitleItem Main, TitleItem? Update, List<string> Notes) PreferCompressed(IEnumerable<TitleItem> group, TitleItem? main, TitleItem? update, List<string> notes)
+    {
+        var compressed = group.Where(IsMadeHere).OrderByDescending(i => i.Meta.Version).ToList();
         uint madeFrom = Math.Max(main?.Meta.Version ?? 0, update?.Meta.Version ?? 0);
         if (compressed.Count > 0 && (main is null || compressed[0].Meta.Version >= madeFrom))
         {
@@ -569,7 +747,7 @@ internal sealed class TitleSet : IDisposable
             }
 
             var (name, icon, _) = ReadControl(contents);
-            return (new TitleJob { Main = main, Update = update, Contents = contents, InputBytes = InputBytesOf(main, update), TitleName = name, Icon = icon }, null);
+            return (new TitleJob { Main = main, Update = update, Contents = contents, InputBytes = InputBytesOf(main, update), TitleName = name, Icon = icon, MadeHere = IsMadeHere(main) }, null);
         }
         catch (Exception e) when (e is ToolException or IOException or UnauthorizedAccessException or CryptographicException)
         {

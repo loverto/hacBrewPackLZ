@@ -37,22 +37,8 @@ internal sealed class TitleAdapter(MainActivity screen) : BaseAdapter
         var items = new List<Item>();
         items.AddRange(state.Rows.Select(r => new Item.Title(r)));
         items.AddRange(state.Issues.Select(i => new Item.Issue(i)));
-        items.AddRange(state.Notes.Select(n => new Item.Note(n, "")));
-        // Said even when nothing else is listed, as a list with every game hidden would otherwise look as if nothing had been found.
-        {
-            int compressed = state.HiddenCompressed > 0 ? state.HiddenCompressed : state.ShownCompressed;
-            if (compressed > 0 && !state.IsBusy)
-                items.Add(new Item.Note($"{compressed} already compressed {(compressed == 1 ? "game is" : "games are")} {(state.HiddenCompressed > 0 ? "hidden" : "shown")}.",
-                    state.HiddenCompressed > 0 ? "Show them" : "Hide them"));
-            int unusable = state.HiddenUnusable > 0 ? state.HiddenUnusable : state.ShownUnusable;
-            if (unusable > 0 && !state.IsBusy)
-                items.Add(new Item.Note($"{unusable} {(unusable == 1 ? "file" : "files")} found in folders can't be used, and {(unusable == 1 ? "is" : "are")} {(state.HiddenUnusable > 0 ? "hidden" : "shown")}.",
-                    state.HiddenUnusable > 0 ? "Show them" : "Hide them", "--showunusable"));
-            int small = state.HiddenSmall > 0 ? state.HiddenSmall : state.ShownSmall;
-            if (small > 0 && !state.IsBusy)
-                items.Add(new Item.Note($"{small} {(small == 1 ? "game" : "games")} under 1 MB {(small == 1 ? "is" : "are")} {(state.HiddenSmall > 0 ? "hidden" : "shown")}.",
-                    state.HiddenSmall > 0 ? "Show them" : "Hide them", "--hidesmall"));
-        }
+        // Below a job's games, once it's over, what to know about what it made.
+        items.AddRange((state.Job is { } job ? job.Said : state.Notes).Select(n => new Item.Note(n, "")));
         Items = items;
 
         foreach (string key in _pictures.Keys.Where(k => !state.Rows.Any(r => r.Key == k)).ToList())
@@ -82,14 +68,32 @@ internal sealed class TitleAdapter(MainActivity screen) : BaseAdapter
     {
         var p = Look.P;
         bool busy = _state?.IsBusy == true;
+        var job = _state?.Job;
         holder.Row = row;
-        if (holder.Ticked != row.Selected || holder.Background is null)
+        // On a job's own view, the card being worked on is the one outlined, and how each is going takes the place of its tick.
+        bool outlined = job is null ? row.Selected : row.State == RowState.Working;
+        if (holder.Ticked != outlined || holder.Background is null)
         {
-            holder.Background = Card(row.Selected);
-            holder.Ticked = row.Selected;
+            holder.Background = Card(outlined);
+            holder.Ticked = outlined;
         }
         holder.Tick.Checked = row.Selected;
         holder.Tick.Enabled = !busy;
+        holder.Tick.Visibility = job is null ? ViewStates.Visible : ViewStates.Gone;
+        holder.Mark.Visibility = job is null ? ViewStates.Gone : ViewStates.Visible;
+        if (job is not null)
+        {
+            var (mark, markColor) = row.State switch
+            {
+                RowState.Done => ("\u2713", p.Good),
+                RowState.Working => ("\u25CF", p.Accent),
+                RowState.Failed => ("\u2715", p.Bad),
+                _ when !job.Running && (row.BelowMinimum is not null || row.IsCompressed) => ("\u2013", p.Warn),
+                _ => ("\u00B7", p.Faint),
+            };
+            holder.Mark.Text = mark;
+            holder.Mark.SetTextColor(markColor);
+        }
         if (Picture(row) is { } picture)
         {
             holder.Icon.SetScaleType(ImageView.ScaleType.CenterCrop);
@@ -103,7 +107,8 @@ internal sealed class TitleAdapter(MainActivity screen) : BaseAdapter
             holder.Icon.SetImageResource(row.IsFolder ? Resource.Drawable.ic_folder : Resource.Drawable.ic_game);
         }
         holder.Name.Text = row.Name;
-        holder.Name.SetTextColor(row.Selected ? p.Text : p.Faint);
+        bool shown = row.Selected || job is not null;
+        holder.Name.SetTextColor(shown ? p.Text : p.Faint);
         holder.Info.Visibility = row.Notes.Length > 0 ? ViewStates.Visible : ViewStates.Gone;
 
         // The line below: its size now and after, or how it's getting on, or else what it's made of. The game's sheet
@@ -111,19 +116,33 @@ internal sealed class TitleAdapter(MainActivity screen) : BaseAdapter
         var (after, afterColor, saved, savedColor, isSize) = Result(row);
         var line = new SpannableStringBuilder(ProgressReporter.Format(row.InputBytes));
         bool failed = row.State == RowState.Failed && row.Failure is not null;
+        string? leftOut = job is { Running: false } && row.State == RowState.Ready ? row.BelowMinimum ?? (row.IsCompressed ? "already compressed" : null) : null;
         string rest = failed ? row.Failure!
             : after.Length > 0 ? after
-            : row.BelowMinimum is not null ? "Left out, saves too little"
+            : job is { Running: true } && row.State == RowState.Ready ? "Waiting"
+            : leftOut is not null ? $"Left out: {leftOut}"
+            : job is not null && row.State == RowState.Ready ? "Not done"
+            : row.BelowMinimum is { } why ? why.StartsWith("nothing to gain") || why.StartsWith("would grow") ? "Nothing to gain" : "Left out, saves too little"
+            : row.NotSure ? "Not sure yet, may save more"
             : Capitalized(row.Detail);
         int start = line.Length() + 4;
         line.Append((isSize ? "  \u2192  " : "  \u00B7  ") + rest);
-        Color restColor = failed ? p.Bad : after.Length > 0 ? afterColor : row.BelowMinimum is not null ? p.Warn : p.SubText;
-        line.SetSpan(new Android.Text.Style.ForegroundColorSpan(row.Selected ? restColor : p.Faint), start, line.Length(), SpanTypes.ExclusiveExclusive);
+        Color restColor = failed ? p.Bad : after.Length > 0 ? afterColor : leftOut is not null || row.BelowMinimum is not null ? p.Warn : job is not null && row.State == RowState.Ready ? p.Faint : p.SubText;
+        line.SetSpan(new Android.Text.Style.ForegroundColorSpan(shown ? restColor : p.Faint), start, line.Length(), SpanTypes.ExclusiveExclusive);
         holder.Detail.SetText(line, TextView.BufferType.Spannable);
-        holder.Detail.SetTextColor(row.Selected ? p.SubText : p.Faint);
+        holder.Detail.SetTextColor(shown ? p.SubText : p.Faint);
         holder.Saved.Text = saved;
-        holder.Saved.SetTextColor(row.Selected ? savedColor : p.Faint);
+        holder.Saved.SetTextColor(shown ? savedColor : p.Faint);
         holder.Saved.Visibility = saved.Length > 0 ? ViewStates.Visible : ViewStates.Gone;
+        // How much smaller as a bar too, as the Switch and the Windows GUI show it, once it's known, and for the game being done, how far
+        // it's got.
+        long? afterBytes = row.State == RowState.Done ? row.OutputBytes : row.State == RowState.Ready ? row.SureAfterBytes : null;
+        double share = afterBytes is { } a && row.InputBytes > 0 ? 1 - (double)a / row.InputBytes : 0;
+        bool working = job is not null && row.State == RowState.Working;
+        if (working)
+            share = _state?.Progress is { Total: > 0 } step ? (double)step.Done / step.Total : 0;
+        holder.Bar.Set(share, shown ? savedColor : p.Faint);
+        holder.Bar.Visibility = (isSize || working) && share > 0.005 ? ViewStates.Visible : ViewStates.Gone;
         return holder;
     }
 
@@ -140,6 +159,15 @@ internal sealed class TitleAdapter(MainActivity screen) : BaseAdapter
         }
         switch (row.State)
         {
+            case RowState.Working when _state?.Job is not null:
+            {
+                // The step it's on in plain words, how fast, and how far it's got.
+                var step = _state.Progress;
+                string doing = step is null ? "Starting" : ProgressReporter.Plain(step.Value.Label)
+                    + (step.Value.ShowSizes && step.Value.BytesPerSecond > 0 ? $", {step.Value.BytesPerSecond / 1048576:0} MB/s" : "");
+                string percent = step is { Total: > 0 } s ? $"{s.Done * 100 / s.Total}%" : "";
+                return (doing, p.Accent, percent, p.Accent, false);
+            }
             case RowState.Working:
                 return ("Working…", p.Accent, "", p.Text, false);
             case RowState.Failed:
@@ -151,8 +179,12 @@ internal sealed class TitleAdapter(MainActivity screen) : BaseAdapter
         }
         if (row.Estimate is not { } estimate)
             return ("", p.Text, "", p.Text, false);
+        // A first look can't vouch for it, so there's no figure to give until compressing has measured it.
+        if (row.NotSure)
+            return ("", p.Text, "", p.Text, false);
+        // What it's sure to save, and what it comes to with that, so the two add up.
         string approximately = estimate.MarginBytes > 0 ? "~" : "";
-        return (approximately + ProgressReporter.Format(estimate.OutputBytes), p.Text, Smaller(estimate.InputBytes, estimate.OutputBytes),
+        return (approximately + ProgressReporter.Format(estimate.MostBytes), p.Text, Smaller(estimate.InputBytes, estimate.MostBytes),
             row.BelowMinimum is not null ? p.Warn : estimate.SavedBytes >= 0 ? p.Good : p.Warn, true);
     }
 
@@ -227,8 +259,11 @@ internal sealed class TitleAdapter(MainActivity screen) : BaseAdapter
     private sealed class TitleHolder : LinearLayout
     {
         public readonly CheckBox Tick;
+        /// <summary>How it's going on a job's own view, in the tick's place.</summary>
+        public readonly TextView Mark;
         public readonly ImageView Icon;
         public readonly TextView Name, Detail, Saved, Info;
+        public readonly ShareBar Bar;
         public TitleRow? Row;
         public bool Ticked;
 
@@ -248,6 +283,10 @@ internal sealed class TitleAdapter(MainActivity screen) : BaseAdapter
                     screen.Toggle(Row);
             };
             AddView(Tick, new LayoutParams(Look.Dp(48), Look.Dp(48)));
+            Mark = Look.Text(screen, "", 20, p.Faint, bold: true);
+            Mark.Gravity = GravityFlags.Center;
+            Mark.Visibility = ViewStates.Gone;
+            AddView(Mark, new LayoutParams(Look.Dp(48), Look.Dp(48)));
             // Rounded like the Switch's own icons, with a plain tile until there's a picture.
             Icon = new ImageView(screen) { Background = Look.Rounded(p.Hover, 8), ClipToOutline = true };
             Icon.SetScaleType(ImageView.ScaleType.CenterCrop);
@@ -279,7 +318,37 @@ internal sealed class TitleAdapter(MainActivity screen) : BaseAdapter
             Saved = Look.Text(screen, "", 15, p.Good, bold: true);
             below.AddView(Saved, Look.Wrap(Look.Dp(8)));
             words.AddView(below, Look.Fill(0, Look.Dp(3)));
+            Bar = new ShareBar(screen);
+            words.AddView(Bar, new LayoutParams(Look.Dp(60), Look.Dp(4)) { Gravity = GravityFlags.End, TopMargin = Look.Dp(6) });
             AddView(words, new LayoutParams(0, ViewGroup.LayoutParams.WrapContent, 1));
         }
+    }
+}
+
+/// <summary>How much smaller a game comes out, as a short bar on the track of a longer one.</summary>
+internal sealed class ShareBar(Android.Content.Context context) : View(context)
+{
+    private readonly Paint _paint = new(PaintFlags.AntiAlias);
+    private double _share;
+    private Color _color;
+
+    public void Set(double share, Color color)
+    {
+        if (share == _share && color == _color)
+            return;
+        _share = share;
+        _color = color;
+        Invalidate();
+    }
+
+    protected override void OnDraw(Canvas canvas)
+    {
+        float radius = Height / 2f;
+        _paint.Color = Look.P.Border;
+        canvas.DrawRoundRect(0, 0, Width, Height, radius, radius, _paint);
+        if (_share <= 0)
+            return;
+        _paint.Color = _color;
+        canvas.DrawRoundRect(0, 0, Math.Max(Height, (float)(Width * Math.Min(_share, 1))), Height, radius, radius, _paint);
     }
 }

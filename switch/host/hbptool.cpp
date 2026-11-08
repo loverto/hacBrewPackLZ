@@ -110,11 +110,17 @@ int runTitles(const char* mode, const Args& args) {
     for (auto& job : set.jobs) {
         printf("%s\n", job.describe().c_str());
         try {
-            if (!strcmp(mode, "analyze")) {
-                SizeEstimate e = estimateTitle(job, args.options);
+            if (!strcmp(mode, "analyze") || !strcmp(mode, "measure")) {
+                ConvertOptions options = args.options;
+                options.tempDir = args.temp.empty() ? args.nspDir : args.temp;
+                SizeEstimate e = !strcmp(mode, "measure") ? measureTitle(job, options) : estimateTitle(job, options);
                 printf("  In bytes:   %lld +/- %lld\n", (long long)e.outputBytes, (long long)e.marginBytes);
                 printf("  Now:        %lld\n", (long long)e.inputBytes);
                 printf("  Game data:  %lld to %lld\n", (long long)e.romFsBytes, (long long)e.romFsStoredBytes);
+                // Whether its game data is compressed already, and by whom, as the app tells: a copy this tool made, of whichever version,
+                // isn't its makers', and says what compressing it freed.
+                if (hasCompressedGameData(job))
+                    printf("  Compressed: by this tool %d, freed %lld\n", isMadeByThisTool(job) ? 1 : 0, (long long)freedBy(job, options));
             } else if (!strcmp(mode, "extract")) {
                 ExtractResult result = extractTitle(job, set, args.outDir);
                 printf("  Extracted %lld files, %lld bytes, to %s\n", (long long)result.files, (long long)result.bytes, result.path.c_str());
@@ -124,8 +130,15 @@ int runTitles(const char* mode, const Args& args) {
                 if (SavingRule::applies(options)) {
                     SizeEstimate e = estimateTitle(job, options);
                     if (!SavingRule::worthCompressing(e, options)) {
-                        printf("  Left out: %s\n", SavingRule::reason(e, options).c_str());
-                        continue;
+                        // As the command line on the PC: one a first look can't vouch for is measured, writing nothing.
+                        if (SavingRule::notSure(e, options)) {
+                            e = measureTitle(job, options);
+                            printf("  Measured in bytes: %lld +/- %lld\n", (long long)e.outputBytes, (long long)e.marginBytes);
+                        }
+                        if (!SavingRule::worthCompressing(e, options)) {
+                            printf("  Left out: %s\n", SavingRule::reason(e, options).c_str());
+                            continue;
+                        }
                     }
                 }
                 sys::makeDirectories(args.nspDir);

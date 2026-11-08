@@ -358,10 +358,11 @@ internal sealed class NcaBuilder : IByteSink
         EndSection(index, section.FsHeader);
     }
 
-    public CompressedData AddCompressed(int index, DataSource image, int blockSize, int level, int threads, bool encrypted, ProgressReporter progress)
+    public CompressedData AddCompressed(int index, DataSource image, int blockSize, int level, int threads, bool encrypted, ProgressReporter progress,
+        IReadOnlyList<UpdateMap.Range>? kept = null)
     {
         StartSection(encrypted, 0);
-        var data = RomFsCompressor.Run(image, this, blockSize, level, threads, progress);
+        var data = RomFsCompressor.Run(image, this, blockSize, level, threads, progress, kept);
         Write(data.Ivfc.HashLevels, 0, data.Ivfc.HashLevels.Length);
         EndSection(index, NcaSections.CompressedRomFsHeader(data, encrypted));
         return data;

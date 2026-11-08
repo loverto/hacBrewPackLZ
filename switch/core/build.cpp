@@ -215,24 +215,61 @@ SourcePtr buildRomFsImage(const std::string& folder, const std::map<std::string,
     return imageOfTree(tree, root);
 }
 
-SourcePtr buildRomFsImageOf(const std::map<std::string, Bytes>& files) {
+SourcePtr buildRomFsImageOf(const std::map<std::string, Bytes>& files, const std::vector<std::string>& folders) {
     Tree tree;
     DirNode root;
-    FileNode* last = nullptr;
+    std::map<std::string, DirNode*> byPath{{"", &root}};
+    std::function<DirNode*(const std::string&)> dirOf = [&](const std::string& path) -> DirNode* {
+        auto known = byPath.find(path);
+        if (known != byPath.end())
+            return known->second;
+        size_t slash = path.rfind('/');
+        DirNode* parent = dirOf(slash == std::string::npos ? "" : path.substr(0, slash));
+        tree.ownedDirs.emplace_back(new DirNode);
+        DirNode* dir = tree.ownedDirs.back().get();
+        dir->name = slash == std::string::npos ? path : path.substr(slash + 1);
+        dir->sortKey = parent->sortKey + '\\' + dir->name;
+        dir->parent = parent;
+        byPath[path] = dir;
+        tree.dirs.push_back(dir);
+        return dir;
+    };
+    for (auto& folder : folders)
+        dirOf(folder);
     for (auto& file : files) {
+        size_t slash = file.first.rfind('/');
+        DirNode* dir = dirOf(slash == std::string::npos ? "" : file.first.substr(0, slash));
         tree.ownedFiles.emplace_back(new FileNode);
         FileNode* node = tree.ownedFiles.back().get();
-        node->name = file.first;
-        node->sortKey = "\\" + file.first;
+        node->name = slash == std::string::npos ? file.first : file.first.substr(slash + 1);
+        node->sortKey = dir->sortKey + '\\' + node->name;
         node->size = (i64)file.second.size();
-        node->parent = &root;
+        node->parent = dir;
         node->replacement = &file.second;
-        if (last)
-            last->sibling = node;
-        else
-            root.firstFile = node;
-        last = node;
         tree.files.push_back(node);
+    }
+
+    // Each folder's own folders and files in order, as going through a folder on disk has them.
+    for (auto& entry : byPath) {
+        DirNode* dir = entry.second;
+        std::vector<DirNode*> childDirs;
+        std::vector<FileNode*> childFiles;
+        for (DirNode* d : tree.dirs) {
+            if (d->parent == dir)
+                childDirs.push_back(d);
+        }
+        for (FileNode* f : tree.files) {
+            if (f->parent == dir)
+                childFiles.push_back(f);
+        }
+        std::sort(childDirs.begin(), childDirs.end(), [](DirNode* a, DirNode* b) { return byKey(a->sortKey, b->sortKey); });
+        std::sort(childFiles.begin(), childFiles.end(), [](FileNode* a, FileNode* b) { return byKey(a->sortKey, b->sortKey); });
+        for (size_t i = 0; i + 1 < childDirs.size(); i++)
+            childDirs[i]->sibling = childDirs[i + 1];
+        for (size_t i = 0; i + 1 < childFiles.size(); i++)
+            childFiles[i]->sibling = childFiles[i + 1];
+        dir->firstChild = childDirs.empty() ? nullptr : childDirs[0];
+        dir->firstFile = childFiles.empty() ? nullptr : childFiles[0];
     }
     return imageOfTree(tree, root);
 }

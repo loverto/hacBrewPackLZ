@@ -9,14 +9,31 @@ internal static class Sgr
 {
     private static readonly bool Off = Environment.GetEnvironmentVariable("NO_COLOR") is { Length: > 0 };
 
+    /// <summary>No colours, so what they'd say has to be said some other way, such as brackets round the view shown.</summary>
+    public static bool Plain => Off;
+
     public static readonly string Reset = Make("0");
     public static readonly string Title = Make("1;38;5;80");
     public static readonly string Accent = Make("38;5;80");
+    public static readonly string AccentStrong = Make("1;38;5;80");
     public static readonly string Strong = Make("1");
     public static readonly string Dim = Make("38;5;245");
+    /// <summary>Quieter than dim, for what's there to be found rather than read: column headings, rules, games waiting their turn.</summary>
+    public static readonly string Faint = Make("38;5;240");
     public static readonly string Good = Make("38;5;114");
+    public static readonly string GoodStrong = Make("1;38;5;114");
     public static readonly string Warn = Make("38;5;179");
+    public static readonly string WarnStrong = Make("1;38;5;179");
     public static readonly string Bad = Make("38;5;203");
+    public static readonly string BadStrong = Make("1;38;5;203");
+    /// <summary>Filled in with the accent colour: the view shown, and the key that does the next thing.</summary>
+    public static readonly string Chosen = Make("1;38;5;16;48;5;80");
+    /// <summary>A key, as a key cap.</summary>
+    public static readonly string Key = Make("1;38;5;255;48;5;238");
+    /// <summary>The row the pointer's on, all the way across.</summary>
+    public static readonly string Band = Make("48;5;236");
+    /// <summary>What's left of a bar.</summary>
+    public static readonly string Track = Make("38;5;238");
 
     public static string For(UiLevel level) => level switch
     {
@@ -184,19 +201,12 @@ internal static class Terminal
         return Sgr.Accent + new string(BarFull, full) + Sgr.Dim + new string(BarEmpty, width - full) + Sgr.Reset;
     }
 
-    /// <summary>Roughly how long the rest of a job will take, or empty before there's anything to go on.</summary>
+    /// <summary>Roughly how long the rest of a step will take, or empty before there's anything to go on.</summary>
     public static string TimeLeft(ProgressSnapshot s)
     {
         if (s.BytesPerSecond <= 0 || s.Done <= 0 || s.Done >= s.Total)
             return "";
-        double seconds = (s.Total - s.Done) / s.BytesPerSecond;
-        return seconds switch
-        {
-            < 60 => "under a minute left",
-            < 90 => "about a minute left",
-            < 3600 => $"about {Math.Round(seconds / 60)} min left",
-            _ => $"about {Math.Floor(seconds / 3600)} h {Math.Round(seconds % 3600 / 60)} min left",
-        };
+        return ProgressReporter.TimeLeft((s.Total - s.Done) / s.BytesPerSecond);
     }
 
     [DllImport("kernel32.dll")]
@@ -215,8 +225,9 @@ internal static class Terminal
     private static extern bool SetConsoleMode(IntPtr handle, uint mode);
 }
 
-/// <summary>One row of the screen, kept to the width it was made for no matter what is added to it.</summary>
-internal sealed class Line(int width)
+/// <summary>One row of the screen, kept to the width it was made for no matter what is added to it. A row with a band has it behind
+/// everything on it, gaps included, as far as it goes.</summary>
+internal sealed class Line(int width, string band = "")
 {
     private readonly StringBuilder _text = new();
 
@@ -227,11 +238,21 @@ internal sealed class Line(int width)
         string fitted = Terminal.Fit(text, width - Used);
         if (fitted.Length == 0)
             return this;
-        _text.Append(style).Append(fitted);
-        if (style.Length > 0)
+        _text.Append(band).Append(style).Append(fitted);
+        if (style.Length > 0 || band.Length > 0)
             _text.Append(Sgr.Reset);
         Used += Terminal.DisplayWidth(fitted);
         return this;
+    }
+
+    /// <summary>A thin bar, in half cells, so bars on rows one above the other don't run into each other as blocks do. Without colours,
+    /// what's left of it is a thinner line.</summary>
+    public Line AddBar(int cells, double fraction, string style)
+    {
+        int halves = (int)Math.Round(Math.Clamp(fraction, 0, 1) * cells * 2);
+        string filled = new string('\u2501', halves / 2) + (halves % 2 == 1 ? "\u2578" : "");
+        Add(filled, style);
+        return Add(new string(Sgr.Plain ? '\u2500' : '\u2501', cells - filled.Length), Sgr.Track);
     }
 
     /// <summary>Adds text that already holds its own styles and whose width is known.</summary>
@@ -249,7 +270,10 @@ internal sealed class Line(int width)
         int gap = Math.Min(column, width) - Used;
         if (gap > 0)
         {
-            _text.Append(' ', gap);
+            if (band.Length > 0)
+                _text.Append(band).Append(' ', gap).Append(Sgr.Reset);
+            else
+                _text.Append(' ', gap);
             Used += gap;
         }
         return this;

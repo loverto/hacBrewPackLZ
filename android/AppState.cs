@@ -40,6 +40,22 @@ internal static class AppState
             _session = new Session();
             // What the engine says and how far along it is go to the screen, as in the Windows GUI.
             Ui.Sink = _session;
+            // Problems the app finds itself go to the developer, when the person agreed to it in the welcome or Options.
+            ProblemReports.ReportText = _session.ReportText;
+            // On the screen's own thread, and on any other.
+            Android.Runtime.AndroidEnvironment.UnhandledExceptionRaiser += (_, e) => ProblemReports.Crashed(e.Exception);
+            AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+            {
+                if (e.ExceptionObject is Exception crash)
+                    ProblemReports.Crashed(crash);
+            };
+            ProblemReports.Opened();
+            var screen = new Handler(Looper.MainLooper!);
+            ProblemReports.WatchForFreezes(() =>
+            {
+                screen.Post(ProblemReports.Alive);
+                return ProblemReports.AnsweredLately();
+            }, _session.Doing);
             return _session;
         }
     }

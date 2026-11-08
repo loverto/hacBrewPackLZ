@@ -75,7 +75,7 @@ hacbrewpacklz extract -k prod.keys "Game.nsp" --outdir "D:\Extracted"
 
 There's no need to compress the games on the PC first: send them as they are, and the Switch app compresses them as it installs them. Compressing on the PC first is quicker on the Switch, as it then only has to install them.
 
-1. In the GUI, add the games and press **Send to Switch**, beside **Compress**. It shares every game on the list, the hidden compressed ones too, whatever's ticked. On the home screen press **S**, or run `hacbrewpacklz send "D:\Compressed"`. On Android it's under the arrow beside **Compress**. It shares only the game files and folders it's given, so a file like prod.keys is never offered to the Switch.
+1. In the GUI, add the games and press **Send to Switch**, beside **Compress**. It shares every game on the list, the ones under Done too, whatever's ticked. On the home screen press **S**, or run `hacbrewpacklz send "D:\Compressed"`. On Android it's under the arrow beside **Compress**. It shares only the game files and folders it's given, so a file like prod.keys is never offered to the Switch.
 2. On the Switch, open [hacBrewPackLZ](switch/README.md), and the games come up on **Game files**.
 3. Tick the games and press X.
 
@@ -84,7 +84,7 @@ Over Wi-Fi, the PC or phone and the Switch have to be on the same network, and W
 ## Before you install a compressed game
 
 - **The console needs firmware 12.0.0 or newer, and sigpatches.**
-- **Uninstall the game's old update first, and don't install official updates over a compressed game.** An update only works with the original game it was made for. To keep an update, compress the game and update together.
+- **Uninstall the game's old update first.** An update only works with the original game it was made for, so installed over a compressed game, it stops it starting until the Switch app makes it part of it. On a PC, give a new update to this app with the game: see [Updating a game](docs/help.md#updating-a-game).
 - Games that are already packed tightly can come out the same size or larger. Analyze tells you first.
 
 ## Updates

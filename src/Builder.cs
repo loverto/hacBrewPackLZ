@@ -96,7 +96,7 @@ internal sealed class Builder
         if (sections[2] is { } logo)
             builder.Add(2, logo);
 
-        summary = new CompressionSummary(compressed.VirtualSize, compressed.DataSize, compressed.Lz4Blocks, compressed.StoredBlocks, compressed.EntryCount);
+        summary = new CompressionSummary(compressed.VirtualSize, compressed.DataSize, compressed.Lz4Blocks, compressed.StoredBlocks, compressed.EntryCount, compressed.SharedBytes);
         return _nsp.EndNca(builder, NcaContentType.Program, titleId, signer);
     }
 
@@ -156,9 +156,11 @@ internal sealed class Builder
             Ui.Info($"RomFS size: {ProgressReporter.Format(s.VirtualSize)}");
             Ui.Info($"RomFS stored as: {ProgressReporter.Format(s.DataSize)} ({s.DataSize * 100.0 / s.VirtualSize:0.0}%, saved {ProgressReporter.Format(Math.Max(s.VirtualSize - s.DataSize, 0))})");
             Ui.Info($"RomFS blocks: {s.Lz4Blocks} LZ4, {s.StoredBlocks} stored raw ({s.EntryCount} table entries, {ProgressReporter.Format(_options.BlockSize)} block size, level {_options.Level})");
+            if (s.SharedBytes > 0)
+                Ui.Info($"RomFS held more than once: {ProgressReporter.Format(s.SharedBytes)}, stored once");
         }
         Ui.Info($"Created NSP: {nspPath} ({ProgressReporter.Format(new FileInfo(nspPath).Length)})");
     }
 
-    private sealed record CompressionSummary(long VirtualSize, long DataSize, long Lz4Blocks, long StoredBlocks, int EntryCount);
+    private sealed record CompressionSummary(long VirtualSize, long DataSize, long Lz4Blocks, long StoredBlocks, int EntryCount, long SharedBytes);
 }

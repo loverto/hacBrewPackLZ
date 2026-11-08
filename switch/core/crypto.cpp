@@ -599,8 +599,15 @@ void Keyset::load(const std::string& path) {
 
     size_t slash = path.find_last_of("/\\");
     std::string titleKeys = (slash == std::string::npos ? std::string() : path.substr(0, slash + 1)) + "title.keys";
-    if (sys::exists(titleKeys))
-        parse(readWholeFile(titleKeys), _titleKeys);
+    if (sys::exists(titleKeys)) {
+        std::string text;
+        // Only games with tickets of their own need these, and the card turning the file down for the moment is no reason to go without the rest.
+        try {
+            text = readWholeFile(titleKeys);
+        } catch (const ToolError&) {
+        }
+        parse(text, _titleKeys);
+    }
 }
 
 /// The keys each master key leads to, worked out the way Lockpick and hactool do, for any that the file doesn't have but has what they come

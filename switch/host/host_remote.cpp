@@ -30,10 +30,35 @@ public:
         to.sin_family = AF_INET;
         to.sin_port = htons(port);
         inet_pton(AF_INET, host.c_str(), &to.sin_addr);
-        if (::connect(_socket, (sockaddr*)&to, sizeof(to)) != 0) {
-            closesocket(_socket);
-            throw ToolError("Couldn't reach the PC over the network");
+        // As on the console: a little at a time, giving way when asked, and not for longer than a PC on the same network takes to answer.
+        u_long on = 1;
+        ioctlsocket(_socket, FIONBIO, &on);
+        bool connected = ::connect(_socket, (sockaddr*)&to, sizeof(to)) == 0;
+        if (!connected && WSAGetLastError() != WSAEWOULDBLOCK)
+            unreachable();
+        double until = sys::now() + 8;
+        while (!connected) {
+            if (shouldGiveWay()) {
+                closesocket(_socket);
+                throw Cancelled();
+            }
+            fd_set writable, failed;
+            FD_ZERO(&writable);
+            FD_ZERO(&failed);
+            FD_SET(_socket, &writable);
+            FD_SET(_socket, &failed);
+            timeval wait{0, 100000};
+            int n = select(0, nullptr, &writable, &failed, &wait);
+            if (n > 0) {
+                if (FD_ISSET(_socket, &failed))
+                    unreachable();
+                connected = true;
+            } else if (n < 0 || sys::now() > until) {
+                unreachable();
+            }
         }
+        u_long off = 0;
+        ioctlsocket(_socket, FIONBIO, &off);
     }
     ~TcpTransport() override { closesocket(_socket); }
 
@@ -62,6 +87,11 @@ public:
     }
 
 private:
+    [[noreturn]] void unreachable() {
+        closesocket(_socket);
+        throw ToolError("Couldn't reach the PC over the network");
+    }
+
     /// As on the console: a little at a time, so that whatever's waiting can give way, and no longer than it would otherwise wait.
     void waitFor(short events) {
         constexpr double MostSeconds = 20;
