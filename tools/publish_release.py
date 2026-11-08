@@ -52,8 +52,9 @@ FILES = [
     ('hacbrewpacklz-macos-x64', 'Mac with an Intel processor', 'package'),
     ('hacbrewpacklz-linux-x64', 'Linux', 'package'),
     ('hacbrewpacklz.exe', 'Windows, for a console window and the command line', 'package'),
-    ('hacbrewpacklz-update.txt', 'For the built-in updater (not needed)', 'other'),
-    ('hacbrewpacklz-update.sig', 'For the built-in updater (not needed)', 'other'),
+    # GitLab wants every link of a release to have a name of its own.
+    ('hacbrewpacklz-update.txt', 'For the built-in updater: what is in this release (not needed)', 'other'),
+    ('hacbrewpacklz-update.sig', 'For the built-in updater: its signature (not needed)', 'other'),
 ]
 
 
