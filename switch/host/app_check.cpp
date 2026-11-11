@@ -152,7 +152,7 @@ void Checker::setUp(const Settings& settings) {
             options.threads = sys::workerCount();
             for (auto& job : set.jobs) {
                 _compressedCopy = made + "/" + outputFileName(job, set, options);
-                NspOutput output(_compressedCopy, (int)job.contents.size());
+                NspOutput output(_compressedCopy, (int)job.contents.size(), 0, true);
                 TitleConverter(options, _keyset).run(job, output);
             }
         }
@@ -436,7 +436,7 @@ void Checker::checkSizes(const App::Snapshot& running, const std::string& step) 
                 options.threads = sys::workerCount();
                 TitleConverter converter(options, _keyset);
                 for (auto& job : set.jobs) {
-                    NspOutput output(made + "/" + outputFileName(job, set, options), (int)job.contents.size());
+                    NspOutput output(made + "/" + outputFileName(job, set, options), (int)job.contents.size(), 0, true);
                     converter.run(job, output);
                     total += output.outputBytes();
                 }
@@ -513,7 +513,7 @@ std::string Checker::step(Person& person, App& app, std::mt19937& random) {
     auto pick = [&](int n) { return (int)(random() % (unsigned)n); };
     App::Snapshot s = app.snapshot();
     int rows = (int)s.rows.size();
-    switch (pick(10)) {
+    switch (pick(12)) {
         case 0:
         case 1: {
             static const char* const options[] = {"Compression", "Game files and folders", "Hide games that are done", "Minimum saving", "Hide games under 1 MB", "Analysis"};
@@ -559,6 +559,60 @@ std::string Checker::step(Person& person, App& app, std::mt19937& random) {
         case 6:
             person.press(ButtonY);
             return "pressed Y";
+        case 7: {
+            // Asked to work a game out again, half the time from Done, which a game with no answer isn't under.
+            if (s.tab < 0)
+                return "nothing to analyze again on the overview";
+            if (pick(2) == 0) {
+                for (int i = 0; i < 2 && app.snapshot().views[s.tab] != "Done"; i++)
+                    person.press(app.snapshot().views[s.tab] == "To do" ? ButtonRight : ButtonLeft);
+            }
+            std::string view = app.snapshot().views[s.tab];
+            int shown = (int)app.snapshot().rows.size();
+            if (shown == 0)
+                return "nothing to analyze again under " + view;
+            int down = pick(shown);
+            for (int i = 0; i < down; i++)
+                person.press(ButtonDown);
+            static const char* const items[] = {"Analyze this game again", "Analyze the ticked games again", "Analyze every game again"};
+            std::string item = items[pick(3)];
+            if (!goToMenuRow(person, app, item)) {
+                backToList(person, app);
+                return "the menu had no " + item + " under " + view;
+            }
+            person.press(ButtonA);
+            return "chose " + item + " under " + view;
+        }
+        case 8: {
+            // Anything else in the menu that changes what's on the lists, from any view, going ahead with whatever it asks first. Never
+            // deleting or uninstalling: the files given to the checker are the only copies.
+            if (s.tab < 0)
+                return "nothing from the menu on the overview";
+            std::string view = s.views[s.tab];
+            static const char* const items[] = {"Hide this game from the list", "Show the hidden games again", "Refresh the list", "Extract this game", "Install this game"};
+            std::string item = items[pick(5)];
+            bool job = item == "Extract this game" || item == "Install this game";
+            if (job && _jobsRun >= 6)
+                return "nothing run, enough has been";
+            if (rows > 0) {
+                int down = pick(rows);
+                for (int i = 0; i < down; i++)
+                    person.press(ButtonDown);
+            }
+            if (!goToMenuRow(person, app, item)) {
+                backToList(person, app);
+                return "the menu had no " + item + " under " + view;
+            }
+            person.press(ButtonA);
+            std::string said = app.snapshot().dialog;
+            for (int i = 0; i < 4 && !app.snapshot().dialog.empty(); i++)
+                person.press(ButtonA);
+            person.waitUntilIdle();
+            _jobsRun += job ? 1 : 0;
+            std::string result = app.snapshot().resultsTitle;
+            backToList(person, app);
+            return "chose " + item + " under " + view + (said.empty() ? "" : ", asked \"" + said + "\"") + (result.empty() ? "" : ", " + result);
+        }
         default: {
             if (_jobsRun >= 6 || rows == 0)
                 return "nothing run, enough has been";
@@ -900,7 +954,8 @@ void Checker::checkThorough() {
         report("Analysis is set to Thorough on the settings screen", chosen == "Thorough", chosen);
         std::string wrong;
         for (auto& row : app.snapshot().all) {
-            if (row.tab != 1 || !row.visible || !row.hasEstimate || row.inDone)
+            // In whichever view, but not what's compressed already, which there's nothing to measure of.
+            if (row.tab != 1 || !(row.inToDo || row.inDone) || !row.hasEstimate || row.alreadyCompressed)
                 continue;
             if (row.notSure) {
                 wrong += row.name + ": still not sure; ";
@@ -909,11 +964,13 @@ void Checker::checkThorough() {
             if (!row.measured)
                 continue;
             measured++;
-            // Worth it, it's ticked with its figure. Otherwise it's unticked, saying why.
-            bool worthIt = row.ticked && row.saved != "Not sure" && !row.saved.empty();
-            bool out = !row.ticked && (row.second.rfind("Left out", 0) == 0 || row.second.rfind("Nothing to gain", 0) == 0);
+            // Worth it, it's to do and ticked, with its figure. One its developer compressed is to do as well, but only ever ticked by hand, as
+            // its updates then need its original, which its line says. Otherwise it's settled: under Done, unticked, saying why.
+            bool developer = row.second.rfind("Compressed by its developer", 0) == 0;
+            bool worthIt = (developer ? !row.ticked || row.byHand : row.ticked) && row.inToDo && row.saved != "Not sure" && !row.saved.empty();
+            bool out = !row.ticked && row.inDone && (row.second.rfind("Not worth it", 0) == 0 || row.second.rfind("Nothing to gain", 0) == 0);
             if (!worthIt && !out)
-                wrong += format("%s: ticked %d, saves \"%s\", \"%s\"; ", row.name.c_str(), row.ticked, row.saved.c_str(), row.second.c_str());
+                wrong += format("%s: ticked %d, to do %d, saves \"%s\", \"%s\"; ", row.name.c_str(), row.ticked, row.inToDo, row.saved.c_str(), row.second.c_str());
         }
         int left = 0;
         for (auto& row : app.snapshot().all)
@@ -950,13 +1007,15 @@ void Checker::checkThorough() {
     int kept = 0;
     std::string wrong;
     for (auto& row : app.snapshot().all) {
-        if (row.tab != 1 || !row.visible || !row.hasEstimate || row.inDone || !row.measured || row.notSure)
+        if (row.tab != 1 || !(row.inToDo || row.inDone) || !row.hasEstimate || row.alreadyCompressed || !row.measured || row.notSure)
             continue;
         kept++;
-        bool shows = row.ticked && row.saved != "Not sure" && !row.saved.empty();
-        bool out = !row.ticked && (row.second.rfind("Left out", 0) == 0 || row.second.rfind("Nothing to gain", 0) == 0);
+        // One its developer compressed is to do, but only ever ticked by hand (as above).
+        bool developer = row.second.rfind("Compressed by its developer", 0) == 0;
+        bool shows = (developer ? !row.ticked || row.byHand : row.ticked) && row.inToDo && row.saved != "Not sure" && !row.saved.empty();
+        bool out = !row.ticked && row.inDone && (row.second.rfind("Not worth it", 0) == 0 || row.second.rfind("Nothing to gain", 0) == 0);
         if (!shows && !out)
-            wrong += format("%s: ticked %d, saves \"%s\", \"%s\"; ", row.name.c_str(), row.ticked, row.saved.c_str(), row.second.c_str());
+            wrong += format("%s: ticked %d, to do %d, saves \"%s\", \"%s\"; ", row.name.c_str(), row.ticked, row.inToDo, row.saved.c_str(), row.second.c_str());
     }
     int again = measuringsSince(logBefore);
     report("opened again with a 5% minimum, what was measured is kept and judged again on it, not measured again", kept == measured && again == 0 && wrong.empty(),

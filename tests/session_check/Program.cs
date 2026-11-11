@@ -48,6 +48,12 @@ internal static class Program
     {
         if (args.Length == 1 && args[0] == "versions")
             return CheckVersions();
+        if (args.Length == 1 && args[0] == "plain")
+            return CheckPlainReasons();
+        if (args.Length == 3 && args[0] == "names")
+            return CheckNames(Path.GetFullPath(args[1]), Path.GetFullPath(args[2]));
+        if (args.Length == 3 && args[0] == "answers")
+            return CheckAnswers(Path.GetFullPath(args[1]), Path.GetFullPath(args[2]));
         if (args.Length < 5)
         {
             Console.WriteLine("session_check <prod.keys> <work folder> <seed> <steps> <game files or folders>...");
@@ -92,6 +98,13 @@ internal static class Program
         {
             string did = Step(session, random, ref jobs);
             WaitUntilIdle(session);
+            bool compressingNow = session.Settings.Get("--nocompress") != "1";
+            foreach (var row in Everything(session).Where(r => r.IsDone(BatchMode.Convert)))
+            {
+                s_made.Add(row.Key);
+                if (compressingNow)
+                    s_compressed.Add(row.Key);
+            }
             string step = $"step {i} ({did}; {Describe(session)})";
             Console.WriteLine(step);
             var running = session.Snapshot();
@@ -119,6 +132,127 @@ internal static class Program
     }
 
     /// <summary>A test version comes after the test versions before it and before its release, which comes after every one of them.</summary>
+    /// <summary>What a failed game's line under its name says, in a few plain words worked out from the failure (Help.PlainReason), for failures
+    /// as testers' logs and the tests have had them: the same as the Switch's (app_test's plainReasons), with the info button where it says.</summary>
+    /// <summary>
+    /// What the PC answers the Switch about a game folder it shares: a first look, and measured when the Switch asks for that, so the Switch
+    /// doesn't read all of it across the network itself. A folder under 1 GB, as the Switch lists it, is measured exactly, with no margin.
+    ///   session_check answers &lt;prod.keys&gt; &lt;game folder&gt;
+    /// </summary>
+    private static int CheckAnswers(string keys, string folder)
+    {
+        Ui.Sink = new QuietSink();
+        var answers = new SendAnswers(inside => inside == "game" ? folder : null, () => Keyset.Load(keys));
+        var options = new Options();
+        string[] Ask(bool measure)
+        {
+            // As the Switch asks: level, block size, compressing, the game, and 1 to have it measured, then where the game is.
+            string request = $"{options.Level}\t{options.BlockSize}\t1\t0{(measure ? "\t1" : "")}\ngame";
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            var answer = answers.Estimate(request);
+            while (!answer.Ready && clock.Elapsed < TimeSpan.FromMinutes(5))
+            {
+                Thread.Sleep(100);
+                answer = answers.Estimate(request);
+            }
+            return answer.Done ? System.Text.Encoding.UTF8.GetString(answer.Data).Split(' ') : [];
+        }
+        var first = Ask(false);
+        Report("a game folder's first look is answered, and says it isn't measured", first.Length >= 7 && first[6] == "0", string.Join(' ', first));
+        var measured = Ask(true);
+        Report("asked for it measured, the PC measures it rather than leave it to the Switch", measured.Length >= 7 && measured[6] == "1", string.Join(' ', measured));
+        Report("exactly, as it's under 1 GB: with no margin", measured.Length >= 7 && measured[2] == "0", string.Join(' ', measured));
+        Console.WriteLine($"{s_passes} passed, {s_failures} failed");
+        return s_failures > 0 ? 1 : 0;
+    }
+
+    private static int CheckPlainReasons()
+    {
+        (string failure, string said)[] seen =
+        [
+            ("f110b369185b0cf03a501931939e5dd1.nca section 1: hash check failed at offset 0x12e0000. The file is damaged. Dump or download it again, " +
+             "and check that an update is for this game's version.", "The game's file is damaged."),
+            ("8d5340a7ab803fef0a84f3cb8da468fb.nca section 1: hash check failed at offset 0x20c96c000. The file is damaged, or this update doesn't belong " +
+             "to this base game. If the game was compressed with an earlier update in it before version 1.5, or its developer compressed it, the " +
+             "original game is needed for this update.", "The game's file is damaged, or its update is for another version."),
+            ("Program: the update needs a part of the original game that the compressed game doesn't have", "This update needs the original game."),
+            ("Program: the update needs a part of the original game that the repacked game doesn't have", "This update needs the original game."),
+            ("Program: the update needs a part of the original game that the compressed copy doesn't have", "This update needs the original game."),
+            ("Couldn't create 'sdmc:/config/hacBrewPackLZ/analysis.txt' (2001-0123)", "The SD card stopped answering. Open the app again."),
+            ("Couldn't create 'sdmc:/switch/hacBrewPackLZ/journal/journal.new' (2001-0106)", "The SD card was busy. Try again."),
+            ("'Game.nsp' isn't a readable NCA3. Your keys may not be your console's, or may be damaged: dump them again with Lockpick_RCM.", "Your keys can't open this game."),
+            ("key_area_key_application_10 is not in the keyset. Update the Switch's firmware, then dump your keys again with Lockpick_RCM.", "Your keys are too old for this game."),
+            ("0100A00019C1A000 needs a title key, and its ticket isn't there", "This game's ticket is missing."),
+            ("There is not enough space on the disk.", "There isn't enough free space."),
+            ("There isn't enough free memory to decode this file: it needs 2.00 GB", "There isn't enough memory."),
+            ("'Game.nsp' is cut short: a partition lies outside the file", "The game's file is damaged."),
+            ("Cannot create 'E:\\\\out\\\\settings.txt' because a file or directory with the same name already exists.", "Something went wrong. The info button says what."),
+            ("Couldn't open 'sdmc:/games/Game.nsp' (2002-0001)", "A file it needed isn't there any more."),
+            ("Couldn't delete 'sdmc:/games/Game.nsp' (2002-0007)", "A file it needed was in use. Try again."),
+            ("Couldn't write to 'sdmc:/switch/hacBrewPackLZ/x.nsp': the card may be full (2002-0030)", "There isn't enough free space."),
+            ("Couldn't mount the new copy (2002-1004)", "This game's ticket is missing."),
+            ("Couldn't read 'sdmc:/games/Game.nsp' (2002-2001)", "The SD card couldn't be reached. Check it's in properly."),
+            ("Couldn't read the game card's game (2002-2520)", "The game card couldn't be read. Check it's in properly."),
+            ("Couldn't open a game's record (2002-3201)", "There isn't enough memory."),
+            ("Couldn't write the new copy (2002-3501)", "The console's own storage couldn't be reached. Restart it."),
+            ("Couldn't read 'sdmc:/games/Game.nsp' (2002-4687)", "The SD card's file system is damaged. Check it on a PC."),
+            ("Couldn't read the installed game (2002-4517)", "The game's file is damaged."),
+            ("Couldn't rename 'sdmc:/games/a.nsp' (2002-0002)", "Something went wrong. The info button says what."),
+            ("This console's firmware won't read compressed games, so nothing was changed. It needs firmware 12.0.0 or newer and sigpatches. The firmware reads /random.bin differently from what was written, so the original stays", "This console's firmware can't read compressed games."),
+            ("This console's firmware won't read compressed games, so nothing was changed. It needs firmware 12.0.0 or newer and sigpatches. Couldn't mount the test copy (2002-4604)", "This console's firmware can't read compressed games."),
+        ];
+        foreach (var (failure, said) in seen)
+        {
+            string got = Help.PlainReason(failure, "The info button says what.");
+            Report($"\"{failure[..Math.Min(50, failure.Length)]}...\" says \"{said}\"", got == said, $"says \"{got}\"");
+        }
+        Console.WriteLine($"{s_passes} passed, {s_failures} failed");
+        return s_failures > 0 ? 1 : 0;
+    }
+
+    /// <summary>
+    /// A file saved where one of that name is never goes over it: it takes " (2)", " (3)" and on, a game folder built beside the game it was
+    /// extracted from included. What a copy was saved as, numbered or not, is still known as this tool's.
+    /// </summary>
+    private static int CheckNames(string gameFolder, string work)
+    {
+        if (Directory.Exists(work))
+            Directory.Delete(work, true);
+        Directory.CreateDirectory(work);
+        string first = Path.Combine(work, "Game [0100ABCD12340000][v0][LZ4].nsp");
+        Report("a name nothing has is used as it is", LocalNames.FreePath(first) == first);
+        File.WriteAllText(first, "somebody else's");
+        string second = Path.Combine(work, "Game [0100ABCD12340000][v0][LZ4] (2).nsp");
+        Report("one that's taken gets (2)", LocalNames.FreePath(first) == second, LocalNames.FreePath(first));
+        File.WriteAllText(second, "and another");
+        Report("and then (3)", LocalNames.FreePath(first) == Path.Combine(work, "Game [0100ABCD12340000][v0][LZ4] (3).nsp"), LocalNames.FreePath(first));
+        Directory.CreateDirectory(Path.Combine(work, "Folder.nsp"));
+        Report("a folder of that name counts as taken", LocalNames.FreePath(Path.Combine(work, "Folder.nsp")) == Path.Combine(work, "Folder (2).nsp"));
+        Report("what a numbered copy was saved as", LocalNames.WithoutCopyNumber("DLC [LZ4] (2).nsp") == "DLC [LZ4].nsp");
+        Report("and one from before 1.5", LocalNames.WithoutCopyNumber("DLC [LZ4] (converted).nsp") == "DLC [LZ4].nsp");
+        Report("a name with brackets of its own stays as it is", LocalNames.WithoutCopyNumber("Game DLC (Japan) [LZ4].nsp") == "Game DLC (Japan) [LZ4].nsp");
+
+        // A game folder built where the game it came from is, named the way this names what it makes.
+        var folder = GameFolder.Open(gameFolder);
+        var options = Options.Parse([]);
+        string usual = folder.BuildOptions(options).OutputPath!;
+        Report("a game folder's NSP goes beside it", Path.GetDirectoryName(usual) == Path.GetDirectoryName(Path.GetFullPath(gameFolder)), usual);
+        bool made = !File.Exists(usual);
+        if (made)
+            File.WriteAllText(usual, "the game it came from");
+        string beside = folder.BuildOptions(Options.Parse([])).OutputPath!;
+        Report("and beside the game it came from, under that very name, it takes (2)", beside == Path.Combine(Path.GetDirectoryName(usual)!,
+            Path.GetFileNameWithoutExtension(usual) + " (2).nsp"), beside);
+        if (made)
+        {
+            Report("which is left as it was", File.ReadAllText(usual) == "the game it came from");
+            File.Delete(usual);
+        }
+        Directory.Delete(work, true);
+        Console.WriteLine($"{s_passes} passed, {s_failures} failed");
+        return s_failures > 0 ? 1 : 0;
+    }
+
     private static int CheckVersions()
     {
         (string candidate, string current, bool newer)[] cases =
@@ -423,19 +557,34 @@ internal static class Program
         Report($"{step}: back on the list, what the job compressed is under Done", problems.Count == 0, string.Concat(problems.Take(8).Select(d => "\n      " + d)));
     }
 
+    /// <summary>What a job has made in this run. A fresh session finds it where NSPs go and takes it in place of the game it was made from, while
+    /// this one goes on showing that game, done, and once an option changes, to do again, until its list is read again.</summary>
+    private static readonly HashSet<string> s_made = [];
+
+    /// <summary>Of those, what was compressed, which a fresh session finds and counts as compressed.</summary>
+    private static readonly HashSet<string> s_compressed = [];
+
     private static void Compare(SessionSnapshot a, TitleRow[] all, SessionSnapshot b, string step)
     {
         var differences = new List<string>();
         var byKey = b.Rows.ToDictionary(r => r.Key);
+        // A copy compressed this time is found where NSPs go, and takes the place of the game it was made from. One with nothing compressing
+        // could store compressed, such as a game with no game data, isn't counted as compressed, but is still what the fresh session goes by.
+        string made = Path.GetFullPath(Path.Combine(s_work, "out"));
+        foreach (string key in s_compressed)
+        {
+            if (byKey.TryGetValue(key, out var found) && !found.Files.Any(f => Path.GetFullPath(f).StartsWith(made + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)))
+                differences.Add($"'{found.Name}' was compressed this time, but a fresh session doesn't find its copy ({found.DetailWithEstimate}; {string.Join(", ", found.Files.Select(Path.GetFileName))})");
+        }
         var inA = a.Rows.Select(r => r.Key).ToHashSet();
-        // One done this time is under Done, which a fresh session doesn't know about, whichever of the two shows it.
-        var doneHere = all.Where(r => r.State != RowState.Ready).Select(r => r.Key).ToHashSet();
+        // One done this time is under Done, which a fresh session knows about only from the copy it finds, whichever of the two shows it.
+        var doneHere = all.Where(r => r.State != RowState.Ready).Select(r => r.Key).Concat(s_made).ToHashSet();
         foreach (var row in a.Rows.Where(r => !byKey.ContainsKey(r.Key) && !doneHere.Contains(r.Key)))
             differences.Add($"'{row.Name}' is listed, but not in a fresh session ({row.DetailWithEstimate})");
         foreach (var row in b.Rows.Where(r => !inA.Contains(r.Key) && !doneHere.Contains(r.Key)))
             differences.Add($"'{row.Name}' isn't listed, but is in a fresh session ({row.DetailWithEstimate})");
         // What's been done this time counts differently, which a fresh session doesn't know about, whichever view it's in.
-        bool anyDone = all.Any(r => r.State != RowState.Ready);
+        bool anyDone = all.Any(r => r.State != RowState.Ready) || s_made.Count > 0;
         if (!anyDone && (a.View != b.View || a.ToDoCount != b.ToDoCount || a.DoneCount != b.DoneCount || a.EverythingCount != b.EverythingCount))
             differences.Add($"{a.View}: {a.ToDoCount} to do, {a.DoneCount} done, {a.EverythingCount} in all, but {b.View}: {b.ToDoCount}, {b.DoneCount}, {b.EverythingCount} in a fresh session");
         if (a.ToDoCount + a.DoneCount != a.EverythingCount)
@@ -443,7 +592,7 @@ internal static class Program
 
         foreach (var row in a.Rows)
         {
-            if (!byKey.TryGetValue(row.Key, out var f) || row.State != RowState.Ready)
+            if (!byKey.TryGetValue(row.Key, out var f) || row.State != RowState.Ready || s_made.Contains(row.Key))
                 continue;
             string name = $"'{row.Name}'";
             if (row.Detail != f.Detail)

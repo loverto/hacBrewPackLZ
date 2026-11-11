@@ -405,6 +405,21 @@ def walk_empty(tool, keys):
                          'blocksize', 'tempdir'):
                 if layout.text(flag) is not None:
                     report(f'--{flag} is only on the command line', False)
+        # What only goes with compressing goes while compression is off, as on the Switch and Android, and comes back with it.
+        click(window, *layout.middle(section_titled(layout, 'Compression')))
+        had = layout.text('level') is not None
+        click(window, *layout.middle('nocompress'))
+        time.sleep(0.4)
+        gone = layout.text('level') is None and layout.text('nocompress') is not None
+        click(window, *layout.middle(section_titled(layout, 'Which titles are worth it')))
+        gone = gone and layout.text('minsaving') is None and layout.text('measure') is None and layout.text('hidesmall') is not None
+        shot(window, 'options_compression_off')
+        click(window, *layout.middle(section_titled(layout, 'Compression')))
+        click(window, *layout.middle('nocompress'))
+        time.sleep(0.4)
+        back = layout.text('level') is not None
+        report('with compression off, its level, the minimum saving and thorough analysis go, and come back with it', had and gone and back,
+               f'shown before {had}, gone {gone}, back {back}')
         click(window, *layout.middle(section_titled(layout, 'Which titles are worth it')))
         click(window, *layout.middle('minsaving'))
         popup = find(POPUP_CLASS, '', 2)
@@ -707,6 +722,52 @@ def walk_compress(tool, keys, nsp):
     report('closes after a job', finish(process, window))
 
 
+def walk_failed(tool, keys, source, work):
+    """A game that couldn't be done says what went wrong in a few plain words under its name, with the error itself behind its info button."""
+    folder = os.path.join(work, 'failing')
+    os.makedirs(folder, exist_ok=True)
+
+    def fails(nsp, sentence, what):
+        process, window = open_gui(tool, keys, [nsp])
+        if not window:
+            report(f'the main window opens for {what}', False)
+            return
+        time.sleep(3)
+        layout = Layout(window)
+        # Reading the game for a first look can find it damaged already, which leaves nothing ticked to compress.
+        if layout.text('said_0') != sentence:
+            try:
+                click(window, *layout.compress())
+            except AssertionError:
+                pass
+            wait_until(lambda: layout.text('said_0') == sentence and (layout.text('back_to_list') == 'Back to the list' or layout.text('compress') is None), 90)
+        report(f'{what} says so in plain words under its name', layout.text('said_0') == sentence, str(layout.text('said_0')))
+        report('with the error itself behind its info button', layout.text('info_0') is not None)
+        shot(window, 'failed_' + what.split()[-1])
+        finish(process, window)
+
+    # Bytes changed through the middle of it, where its game data is, which reading it in full finds.
+    damaged = os.path.join(folder, 'A Damaged Game.nsp')
+    shutil.copyfile(source, damaged)
+    size = os.path.getsize(damaged)
+    with open(damaged, 'r+b') as f:
+        for tenth in range(4, 9):
+            f.seek(size * tenth // 10)
+            byte = f.read(1)
+            f.seek(size * tenth // 10)
+            f.write(bytes([byte[0] ^ 0xFF]))
+    write_settings()
+    fails(damaged, "The game's file is damaged.", 'a game whose file is damaged')
+
+    # No folder can be made inside a file, which has nothing plainer to say than where to read it.
+    nsp = os.path.join(folder, 'A Failing Game.nsp')
+    shutil.copyfile(source, nsp)
+    write_settings('--nspdir=' + os.path.join(settings, 'a folder for NSPs that can never be made inside a file', 'out'))
+    fails(nsp, 'Something went wrong. The info button says what.', 'a failure with nothing plainer to say')
+    write_settings()
+    shutil.rmtree(folder, ignore_errors=True)
+
+
 # Where the first row's tick box is, from the top left as the window's layout has it.
 FIRST_TICK = (46, 62 + 34 + 28)
 
@@ -986,6 +1047,7 @@ def main():
         walk_no_keys(tool, nsp, work)
         walk_titles(tool, keys, nsp, extra)
         walk_compress(tool, keys, nsp)
+        walk_failed(tool, keys, source, work)
         walk_pick_compressed(tool, keys, work)
         walk_minimum(tool, keys, nsp)
         walk_themes(tool, keys, nsp)

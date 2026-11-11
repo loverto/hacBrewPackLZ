@@ -35,10 +35,19 @@ void randomBytes(void* out, size_t size) {
 static fs::path toPath(const std::string& path) { return fs::u8path(path); }
 
 /// For the tests: the system turning down every request about these files, '|' between them, while HBP_TEST_REFUSE names them, as a real
-/// console has been seen to with files in the app's own folder at start-up. As there, a file that isn't there is said not to be.
-static bool refusedForTest(const std::string& path) {
+/// console has been seen to with files in the app's own folder at start-up. As there, a file that isn't there is said not to be, unless its
+/// name has a ! in front: then making it is turned down too, as a tester's console did with log.txt each time the app opened.
+static std::string refusedNames() {
     const char* refused = getenv("HBP_TEST_REFUSE");
-    if (!refused || !*refused || (std::string("|") + refused + "|").find("|" + path + "|") == std::string::npos)
+    return refused && *refused ? std::string("|") + refused + "|" : std::string();
+}
+
+static bool refusedEvenIfMissing(const std::string& path) { return refusedNames().find("|!" + path + "|") != std::string::npos; }
+
+static bool refusedForTest(const std::string& path) {
+    if (refusedEvenIfMissing(path))
+        return true;
+    if (refusedNames().find("|" + path + "|") == std::string::npos)
         return false;
     std::error_code error;
     return fs::exists(toPath(path), error);
@@ -66,10 +75,10 @@ File::File(const std::string& path, Mode mode, i64) : _impl(new Impl) {
     }
     _impl->path = path;
 #ifdef _WIN32
-    const wchar_t* flags = mode == Mode::Read ? L"rb" : mode == Mode::Create || mode == Mode::CreateOnce || mode == Mode::Sized ? L"w+b" : L"r+b";
+    const wchar_t* flags = mode == Mode::Read ? L"rb" : mode == Mode::Create || mode == Mode::Sized ? L"w+b" : L"r+b";
     _impl->file = _wfopen(toPath(path).c_str(), flags);
 #else
-    const char* flags = mode == Mode::Read ? "rb" : mode == Mode::Create || mode == Mode::CreateOnce || mode == Mode::Sized ? "w+b" : "r+b";
+    const char* flags = mode == Mode::Read ? "rb" : mode == Mode::Create || mode == Mode::Sized ? "w+b" : "r+b";
     _impl->file = fopen(path.c_str(), flags);
 #endif
     if (!_impl->file) {
@@ -182,9 +191,18 @@ bool isDirectory(const std::string& path) {
     return fs::is_directory(toPath(path), error);
 }
 
+Presence folderPresence(const std::string& path) {
+    if (remote::isRemote(path))
+        return remote::folderPresence(path);
+    if (refusedForTest(path))
+        return Presence::CantTell;
+    std::error_code error;
+    return fs::is_directory(toPath(path), error) ? Presence::There : Presence::Missing;
+}
+
 std::vector<DirEntry> list(const std::string& path, bool sizes, bool* refused) {
     if (remote::isRemote(path))
-        return remote::list(path);
+        return remote::list(path, refused);
     if (refusedForTest(path)) {
         if (refused)
             *refused = true;
@@ -224,6 +242,7 @@ void makeDirectories(const std::string& path) {
 }
 
 Refusals refusals() { return {}; }
+std::vector<std::string> takeRefusalDetails() { return {}; }
 
 void makeDirectory(const std::string& path) {
     std::error_code error;
@@ -247,7 +266,29 @@ bool removeTree(const std::string& path) {
     return fs::remove_all(toPath(path), error) > 0;
 }
 
+/// For the tests: renaming anything to HBP_TEST_REFUSE_RENAME turned down the first HBP_TEST_REFUSE_RENAME_TIMES times, and then let through,
+/// as a card can turn a request down for a moment.
+static bool renameRefusedForTest(const std::string& to) {
+    static std::mutex lock;
+    static std::string counting;
+    static int left = 0;
+    const char* path = getenv("HBP_TEST_REFUSE_RENAME");
+    const char* times = getenv("HBP_TEST_REFUSE_RENAME_TIMES");
+    if (!path || !*path || to != path)
+        return false;
+    std::lock_guard<std::mutex> hold(lock);
+    // Counted afresh whenever what's asked for changes, the path or how many times.
+    std::string asked = to + "|" + (times ? times : "1");
+    if (counting != asked) {
+        counting = asked;
+        left = times ? atoi(times) : 1;
+    }
+    return left-- > 0;
+}
+
 void renameFile(const std::string& from, const std::string& to) {
+    if (refusedEvenIfMissing(from) || refusedEvenIfMissing(to) || renameRefusedForTest(to))
+        throw ToolError(format("Couldn't rename '%s' (2001-0106)", from.c_str()));
     std::error_code error;
     fs::rename(toPath(from), toPath(to), error);
     if (error)

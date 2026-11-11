@@ -33,7 +33,13 @@ std::string keyName(const MetaKey& key) { return format("%016llx_%u_%d", (unsign
 
 class SimWriter : public ContentWriter {
 public:
-    SimWriter(SimConsole& console, Storage storage, std::string token, i64 size) : _console(console), _storage(storage), _token(std::move(token)), _size(size), _file(new sys::File(console.placeholderPath(storage, _token), sys::File::Mode::Create)) {}
+    SimWriter(SimConsole& console, Storage storage, std::string token, i64 size) : _console(console), _storage(storage), _token(std::move(token)), _size(size) {}
+
+    /// A step of its own, as on a console, so the power can go between the journal knowing of it and its being made.
+    void create() override {
+        _console.tick();
+        _file.reset(new sys::File(_console.placeholderPath(_storage, _token), sys::File::Mode::Create));
+    }
 
     ~SimWriter() override {
         if (_file) {
@@ -247,6 +253,8 @@ InstalledGame SimConsole::describe(u64 applicationId) {
         meta.storage = record.second;
         int extended = rd16(blob.data());
         int count = rd16(blob.data() + 2);
+        if (meta.key.type == Cnmt::MetaApplication)
+            meta.attributes = blob[6];
         for (int i = 0; i < count; i++) {
             const u8* info = blob.data() + 8 + extended + i * 0x18;
             InstalledContent content;
@@ -317,6 +325,14 @@ void SimConsole::deleteContent(Storage storage, const ContentId& id) {
 void SimConsole::setMeta(Storage storage, const MetaKey& key, const Bytes& installMeta) {
     tick();
     writeAll(metaPath(storage, key), installMeta.data(), installMeta.size());
+}
+
+Bytes SimConsole::getMeta(Storage storage, const MetaKey& key) {
+    tick();
+    std::string path = metaPath(storage, key);
+    if (!sys::exists(path))
+        throw ToolError("(2005-0008) That record isn't there");
+    return readAll(path);
 }
 
 bool SimConsole::hasMeta(Storage storage, const MetaKey& key) {

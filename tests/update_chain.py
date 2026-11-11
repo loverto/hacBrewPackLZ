@@ -16,8 +16,11 @@ import shutil
 import subprocess
 import sys
 
+# Nothing a test does may reach the real report service.
+os.environ['HACBREWPACKLZ_REPORT_SITE'] = 'none'
+os.environ['HBP_TEST_REPORT_SITE'] = 'none'
 S = os.path.dirname(os.path.abspath(__file__))
-LIBHAC = os.path.join(S, 'libhac_check', 'bin', 'Release', 'net8.0', 'libhac_check.exe')
+LIBHAC = os.path.join(S, 'libhac_check', 'bin', 'Release', 'net10.0', 'libhac_check.exe')
 failures = 0
 
 
@@ -61,7 +64,7 @@ def main():
     report('the base with the older update is compressed', first is not None, said[-500:])
     second, said = convert(tool, keys, [first, newer], d('2'))
     direct, _ = convert(tool, keys, [base, newer], d('3'))
-    makers_compressed = second is None and "doesn't fit" in said
+    makers_compressed = second is None and 'needs parts of the original game' in said
     if makers_compressed:
         report("a game its makers compressed says the original is needed", 'original game' in said, said[-500:])
     else:

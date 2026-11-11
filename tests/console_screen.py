@@ -2,9 +2,10 @@
 Drives the console home screen in a real console window, the way someone double clicking the program would use it:
 it has to stay open, take dropped paths, and redraw at any window size with nothing wrapped or left behind.
 
-    python tests\\console_screen.py <tool.exe> <keys folder> <small.nsp> [folder for screenshots] [--large=<big.nsp>]
+    python tests\\console_screen.py <tool.exe> <keys folder> <small.nsp> [folder for screenshots] [--large=<big.nsp>] [--more=<a.nsp>;<b.nsp>...]
 
-With a big NSP, one that takes a while to compress, it also stops a job part way through. What it writes goes in its own folder.
+With a big NSP, one that takes a while to compress, it also stops a job part way through. With other games, it fills a list longer than
+the window, one game of it with more notes than fit below it. What it writes goes in its own folder.
 A window opens for a moment while this runs. Output goes to a temporary folder beside the copied input.
 Every frame the program draws goes in a log (HACBREWPACKLZ_SCREEN_LOG), and no row may be cleared before it's written, as that flickers.
 """
@@ -139,6 +140,27 @@ class Console:
                 record.Key.wRepeatCount = 1
                 record.Key.uChar = c
                 record.Key.wVirtualKeyCode = ord(c.upper()) if c.isascii() and (c.isalnum() or c == ' ') else 0
+        written = wt.DWORD()
+        kernel32.WriteConsoleInputW(self.input, records, len(records), ctypes.byref(written))
+
+    def burst(self, parts):
+        """Keys and text in one write, as the console hands them over together when a key is pressed while a path is dropped, or when they
+        pile up while the screen falls behind. Each part is ('key', name) or ('text', what's typed)."""
+        events = []
+        for kind, value in parts:
+            if kind == 'key':
+                events.append((VK[value], '\r' if value == 'enter' else '\x1b' if value == 'esc' else '\0'))
+            else:
+                events.extend((ord(c.upper()) if c.isascii() and (c.isalnum() or c == ' ') else 0, c) for c in value)
+        records = (INPUT_RECORD * (len(events) * 2))()
+        for i, (code, char) in enumerate(events):
+            for j, down in enumerate((True, False)):
+                record = records[i * 2 + j]
+                record.EventType = KEY_EVENT
+                record.Key.bKeyDown = down
+                record.Key.wRepeatCount = 1
+                record.Key.wVirtualKeyCode = code
+                record.Key.uChar = char
         written = wt.DWORD()
         kernel32.WriteConsoleInputW(self.input, records, len(records), ctypes.byref(written))
 
@@ -303,6 +325,146 @@ def check_asked_once(keys, work, settings):
             subprocess.run(['taskkill', '/PID', str(console.host.pid), '/F'], capture_output=True, stdin=subprocess.DEVNULL)
 
 
+def check_notes_room(keys, work, settings, source, more):
+    """Under the list, the game the pointer's on gets two lines for what its row has no room for, whichever game that is: the list neither
+    jumps about nor gives up more than those for a game with a lot to say. Eight copies of a game give it seven notes, more than fit."""
+    # NSPs go to a folder of their own, as the copy compressed earlier is found where NSPs go and would take its game's place.
+    notes_out = os.path.join(work, 'notes_out')
+    os.makedirs(notes_out, exist_ok=True)
+    with open(settings, 'w', encoding='utf-8') as f:
+        f.write(f'--noautoupdate=1\n--nspdir={notes_out}\nwelcomed=1\nproblemsasked=1\n')
+    folder = os.path.join(work, 'notes')
+    os.makedirs(folder, exist_ok=True)
+    for i in range(8):
+        shutil.copyfile(source, os.path.join(folder, f'A Test Game copy {i + 1} [0123456789ABCDEF].nsp'))
+    for path in more:
+        shutil.copyfile(path, os.path.join(folder, os.path.basename(path)))
+    console = Console(TOOL, keys, [])
+
+    def layout():
+        rows = console.rows()
+        games = [i for i, row in enumerate(rows) if '[x]' in row or '[ ]' in row]
+        rule = next((i for i, row in enumerate(rows) if i > (games[-1] if games else 0) and row.strip().startswith('─' * 10)), len(rows))
+        return rows, games, rule
+
+    # The row the pointer's on, among the games: the views above them end in arrows too.
+    def pointer():
+        return next(((i, row) for i, row in enumerate(console.rows()) if '►' in row and ('[x]' in row or '[ ]' in row)), (-1, ''))
+
+    try:
+        console.resize(760, 420)
+        console.wait_for('Drop game files or folders', 10)
+        time.sleep(0.5)
+        # Dropped with an arrow pressed just before and after it, which the console hands over all together: the path still goes in as a
+        # path, rather than its letters being taken as keys, which would compress, report, open the options and quit.
+        console.burst([('key', 'down'), ('text', f'"{folder}"'), ('key', 'up')])
+        listed = wait_until(lambda: any('To do' in r for r in console.rows()) and any('[x]' in r or '[ ]' in r for r in console.rows()), 60)
+        report('a path dropped together with arrow keys still goes in as a path', listed and console.alive(), ' / '.join(r for r in console.rows() if r))
+        # Every file read, which the screen stops changing for.
+        last, stable, deadline = None, 0, time.time() + 60
+        while stable < 4 and time.time() < deadline:
+            time.sleep(0.5)
+            now = console.rows()
+            stable = stable + 1 if now == last else 0
+            last = now
+        rows, games, rule = layout()
+        views = next((r for r in rows if 'To do' in r), '')
+        to_do = int(re.search(r'To do (\d+)', views).group(1)) if re.search(r'To do (\d+)', views) else -1
+        report('a game with seven notes leaves room for every game on the list', listed and to_do >= 3 and len(games) == to_do, f'{len(games)} of {to_do} / ' + ' / '.join(r for r in rows if r))
+        # The pointer can be anywhere on the list to start with, so it goes whichever way the game is. Each move waits for the screen to show
+        # it, or a slow redraw would have it go past.
+        target = next((i for i in games if 'LZ Test' in rows[i]), -1)
+        for _ in range(to_do):
+            at, was = pointer()
+            if 'LZ Test' in was:
+                break
+            console.press('down' if at < target else 'up')
+            wait_until(lambda: pointer()[1] != was, 3)
+        time.sleep(0.5)
+        rows, games, rule = layout()
+        said = [row for row in rows[games[-1] + 1:rule] if row.strip()] if games else []
+        report('on that game, two lines under the list say the start of it, and where the rest is', len(said) == 2 and said[0].strip().startswith('Another copy of this')
+               and said[1].rstrip().endswith('I shows all of it'), ' / '.join(said) or ' / '.join(r for r in rows if r))
+        console.shot('notes_room_noted')
+        before = games
+        console.press('up' if 'LZ Test' not in rows[games[0]] else 'down')
+        wait_until(lambda: 'LZ Test' not in pointer()[1], 3)
+        time.sleep(0.3)
+        rows, games, rule = layout()
+        said = [row for row in rows[games[-1] + 1:rule] if row.strip()] if games else []
+        report('on a game with nothing to say, those lines are empty, and the list stays where it was', not said and games == before, f'{before} then {games}: ' + ' / '.join(said))
+        console.shot('notes_room_other')
+        # Shorter than the list, it fills all of the window but those lines.
+        console.resize(760, 340)
+        time.sleep(1)
+        rows, games, rule = layout()
+        report('a list longer than the window has all of it but the two lines and the gap above them', bool(games) and len(games) < to_do and rule - games[-1] == 4,
+               f'{len(games)} of {to_do}, rule {rule - (games[-1] if games else 0)} rows after the last game / ' + ' / '.join(r for r in rows if r))
+        console.shot('notes_room_short')
+        console.type('q')
+        deadline = time.time() + 10
+        while console.alive() and time.time() < deadline:
+            time.sleep(0.2)
+    finally:
+        kernel32.CloseHandle(console.output)
+        kernel32.CloseHandle(console.input)
+        kernel32.FreeConsole()
+        subprocess.run(['taskkill', '/PID', str(console.pid), '/F'], capture_output=True, stdin=subprocess.DEVNULL)
+        try:
+            console.host.wait(10)
+        except subprocess.TimeoutExpired:
+            subprocess.run(['taskkill', '/PID', str(console.host.pid), '/F'], capture_output=True, stdin=subprocess.DEVNULL)
+
+
+def check_nsp_folder(keys, work, settings, source):
+    """A game compressed into the NSP folder, rather than beside its original, is found with it the next time the app opens: under Done,
+    rather than to do again."""
+    originals = os.path.join(work, 'originals')
+    elsewhere = os.path.join(work, 'nsp folder')
+    os.makedirs(originals, exist_ok=True)
+    os.makedirs(elsewhere, exist_ok=True)
+    game = os.path.join(originals, 'A Test Game [0123456789ABCDEF].nsp')
+    shutil.copyfile(source, game)
+    with open(settings, 'w', encoding='utf-8') as f:
+        f.write(f'--noautoupdate=1\n--nspdir={elsewhere}\nwelcomed=1\nproblemsasked=1\n')
+    for turn in ('compress', 'open again'):
+        console = Console(TOOL, keys, [])
+        try:
+            console.resize(900, 500)
+            console.wait_for('Drop game files or folders', 10)
+            time.sleep(0.5)
+            console.type(f'"{game}"')
+            if turn == 'compress':
+                listed = console.wait_for('Compress 1 game', 30)
+                console.type('c')
+                done = listed and console.wait_for('Compressed 1 game', 180)
+                made = [f for f in os.listdir(elsewhere) if f.endswith('[LZ4].nsp')]
+                report('a game is compressed into the NSP folder, away from its original', done and len(made) == 1 and len(os.listdir(originals)) == 1,
+                       f'{made} / {os.listdir(originals)} / ' + ' / '.join(r for r in console.rows() if r))
+                console.press('enter')
+                time.sleep(0.5)
+            else:
+                listed = wait_until(lambda: any('To do' in r for r in console.rows()), 30)
+                time.sleep(1.5)
+                views = next((r for r in console.rows() if 'To do' in r), '')
+                report('opened again, its original is under Done, as its copy in the NSP folder is found with it', listed and 'To do 0' in views and 'Done 1' in views,
+                       ' / '.join(r for r in console.rows() if r))
+                console.shot('nsp_folder_found')
+            console.type('q')
+            deadline = time.time() + 10
+            while console.alive() and time.time() < deadline:
+                time.sleep(0.2)
+        finally:
+            kernel32.CloseHandle(console.output)
+            kernel32.CloseHandle(console.input)
+            kernel32.FreeConsole()
+            subprocess.run(['taskkill', '/PID', str(console.pid), '/F'], capture_output=True, stdin=subprocess.DEVNULL)
+            try:
+                console.host.wait(10)
+            except subprocess.TimeoutExpired:
+                subprocess.run(['taskkill', '/PID', str(console.host.pid), '/F'], capture_output=True, stdin=subprocess.DEVNULL)
+
+
 def main():
     global TOOL, SHOTS
     sys.stdout.reconfigure(encoding='utf-8', errors='replace')
@@ -311,6 +473,8 @@ def main():
     source = os.path.abspath(sys.argv[3])
     SHOTS = os.path.abspath(sys.argv[4]) if len(sys.argv) > 4 and not sys.argv[4].startswith('--') else None
     large = next((a[len('--large='):] for a in sys.argv if a.startswith('--large=')), None)
+    # Other games, for a list longer than the window: separated by semicolons.
+    more = next((a[len('--more='):].split(';') for a in sys.argv if a.startswith('--more=')), [])
     if SHOTS:
         os.makedirs(SHOTS, exist_ok=True)
 
@@ -642,6 +806,9 @@ def main():
             console.host.wait(30)
             print(f'window closed {time.time() - started:.1f} s after the program ended')
         check_asked_once(keys, work, settings)
+        check_nsp_folder(keys, work, settings, source)
+        if more:
+            check_notes_room(keys, work, settings, source, more)
         if failures and SHOTS and os.path.exists(screen_log):
             # What it drew, frame by frame, to work out what went wrong.
             shutil.copyfile(screen_log, os.path.join(SHOTS, 'screen.log'))

@@ -116,7 +116,8 @@ try:
     report('without --sendproblems, nothing is sent, nor kept to send', not received and not waiting(), f'{received} {waiting()}')
 
     # With it, it goes before the command line is done.
-    rc, said = cli('convert', '-k', key_file, f'--nspdir={out}', '--sendproblems', nsp, HACBREWPACKLZ_TEST_PROBLEM='job')
+    rc, said = cli('convert', '-k', key_file, f'--nspdir={out}', '--sendproblems', '--level=9', '--keyareakey=00112233445566778899aabbccddeeff', nsp,
+                   HACBREWPACKLZ_TEST_PROBLEM='job')
     sent = [b for p, b in received if p == '/report']
     first = sent[0] if sent else {}
     report('with --sendproblems, the game that couldn\'t be done goes to the developer', len(sent) == 1 and first.get('kind') == 'failed-job', json.dumps(received)[:400])
@@ -126,6 +127,10 @@ try:
     report('from this version and system, as a device of its own', first.get('version') and first.get('platform') == 'Windows' and len(first.get('device', '')) == 32,
            json.dumps({k: v for k, v in first.items() if k != 'report'}))
     report('with no key in it', bool(first) and not any(v in json.dumps(first).lower() for v in secrets), 'a key value was in what was sent')
+    options = first.get('report', '')
+    report("its options are named, with only a number's value: no folder, and no key given on the command line",
+           '--nspdir' in options and out.lower() not in options.lower() and '--keyareakey' in options and '00112233445566778899' not in options and '--level=9' in options,
+           options[-400:])
     report('and nothing left waiting', not waiting(), str(waiting()))
 
     # The same problem again, in the same version, is only counted, and the count goes with the run after.

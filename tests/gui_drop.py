@@ -163,6 +163,8 @@ def main():
     keys = os.path.abspath(sys.argv[2])
     source = os.path.abspath(sys.argv[3])
     shots = os.path.abspath(sys.argv[4]) if len(sys.argv) > 4 else None
+    if shots:
+        os.makedirs(shots, exist_ok=True)
 
     work = tempfile.mkdtemp(prefix='hbplz_drop_')
     game = os.path.join(work, 'A Dropped Game [0123456789ABCDEF]' + os.path.splitext(source)[1])

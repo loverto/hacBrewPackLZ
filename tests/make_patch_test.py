@@ -14,6 +14,7 @@ menu for three languages, which end the same but differ in size, two unrelated f
 
 Two more kinds of file retail games come as: base_sparse.nsp, a base game cut down to what update.nsp still reads from it, with the same version
 as that update, and update_same.nsp, an update that changes nothing in the game data, which has no data of its own and an empty AES-CTR-Ex table.
+update_v2.nsp and update_same_v2.nsp are the same two as a newer version (131072), for a game that has update.nsp in it already.
 """
 import hashlib, os, random, shutil, struct, subprocess, sys
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
@@ -460,6 +461,18 @@ open(os.path.join(OUT, 'update_same.nsp'), 'wb').write(write_pfs0([
     (nca_name(same_meta, '.cnmt.nca'), same_meta),
     (rights_id.hex() + '.tik', bytes(ticket)),
 ]))
+
+# Both again as a newer version, as a later update comes, made against the original game too. To a game made one with update.nsp,
+# update_v2.nsp reads only what update.nsp kept of the original, and update_same_v2.nsp all of it, which such a game doesn't have.
+for name, program in (('update_v2.nsp', patch_program), ('update_same_v2.nsp', same_program)):
+    newer_meta = meta_nca(title_id + 0x800, f'Patch_{title_id + 0x800:016x}.cnmt',
+                          cnmt(title_id + 0x800, 131072, 0x81, extended, [record(program, 1), record(new_control_raw, 3)]))
+    open(os.path.join(OUT, name), 'wb').write(write_pfs0([
+        (nca_name(program), program),
+        (nca_name(new_control_raw), new_control_raw),
+        (nca_name(newer_meta, '.cnmt.nca'), newer_meta),
+        (rights_id.hex() + '.tik', bytes(ticket)),
+    ]))
 
 shutil.rmtree(os.path.join(OUT, 'exefs_new'), ignore_errors=True)
 shutil.copytree(os.path.join(TITLE, 'exefs'), os.path.join(OUT, 'exefs_new'))

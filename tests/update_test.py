@@ -10,6 +10,9 @@ import subprocess
 import sys
 import threading
 
+# Nothing a test does may reach the real report service.
+os.environ['HACBREWPACKLZ_REPORT_SITE'] = 'none'
+os.environ['HBP_TEST_REPORT_SITE'] = 'none'
 HERE = os.path.dirname(os.path.abspath(__file__))
 exe, key, work = sys.argv[1:]
 if not os.path.isfile(key) or os.path.isfile(work):

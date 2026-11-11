@@ -85,6 +85,8 @@ Args parse(int argc, char** argv) {
 int runTitles(const char* mode, const Args& args) {
     Keyset keyset;
     keyset.load(args.keys);
+    // A solid NCZ needed out of order is kept in memory, as on the console, only when a test gives it some.
+    NczSource::setSpoolMemory(sys::spareMemory());
 
     std::vector<std::string> notes;
     std::vector<InputIssue> problems;
@@ -113,6 +115,9 @@ int runTitles(const char* mode, const Args& args) {
             if (!strcmp(mode, "analyze") || !strcmp(mode, "measure")) {
                 ConvertOptions options = args.options;
                 options.tempDir = args.temp.empty() ? args.nspDir : args.temp;
+                // As the PC's analyze --measure: a game under 1 GB is measured exactly.
+                if (job.inputBytes < MeasureExactlyBelow)
+                    options.measureEvery = 1;
                 SizeEstimate e = !strcmp(mode, "measure") ? measureTitle(job, options) : estimateTitle(job, options);
                 printf("  In bytes:   %lld +/- %lld\n", (long long)e.outputBytes, (long long)e.marginBytes);
                 printf("  Now:        %lld\n", (long long)e.inputBytes);
@@ -132,7 +137,10 @@ int runTitles(const char* mode, const Args& args) {
                     if (!SavingRule::worthCompressing(e, options)) {
                         // As the command line on the PC: one a first look can't vouch for is measured, writing nothing.
                         if (SavingRule::notSure(e, options)) {
-                            e = measureTitle(job, options);
+                            ConvertOptions measuring = options;
+                            if (job.inputBytes < MeasureExactlyBelow)
+                                measuring.measureEvery = 1;
+                            e = measureTitle(job, measuring);
                             printf("  Measured in bytes: %lld +/- %lld\n", (long long)e.outputBytes, (long long)e.marginBytes);
                         }
                         if (!SavingRule::worthCompressing(e, options)) {
@@ -144,7 +152,7 @@ int runTitles(const char* mode, const Args& args) {
                 sys::makeDirectories(args.nspDir);
                 TitleConverter converter(options, keyset);
                 std::string path = args.nspDir + "/" + outputFileName(job, set, options);
-                NspOutput output(path, (int)job.contents.size());
+                NspOutput output(path, (int)job.contents.size(), 0, true);
                 converter.run(job, output);
                 printf("  Created %s, %lld bytes\n", path.c_str(), (long long)output.outputBytes());
             }
@@ -174,7 +182,7 @@ int runBuilds(const char* mode, const Args& args) {
             options.tempDir = args.temp.empty() ? args.nspDir : args.temp;
             sys::makeDirectories(args.nspDir);
             std::string path = args.nspDir + "/" + game.outputFileName(options);
-            NspOutput output(path, game.contentCount());
+            NspOutput output(path, game.contentCount(), 0, true);
             TitleConverter(options, keyset).build(game, output);
             printf("  Created %s, %lld bytes\n", path.c_str(), (long long)output.outputBytes());
         } catch (const ToolError& e) {
@@ -345,6 +353,54 @@ int signCheck(const char* hexData) {
     return 0;
 }
 
+/// Where an offset of a game's data is: in which file, and whether its update takes those bytes from its base game or holds them itself.
+/// For a hash check that fails, it says which part is damaged or doesn't belong. usage: hbptool where -k keys <files> <hex offset>
+int whereIs(Args args) {
+    if (args.inputs.size() < 2)
+        return 2;
+    i64 offset = (i64)strtoull(args.inputs.back().c_str(), nullptr, 16);
+    args.inputs.pop_back();
+    Keyset keyset;
+    keyset.load(args.keys);
+    std::vector<std::string> notes;
+    std::vector<InputIssue> problems;
+    TitleSet set(keyset);
+    for (auto& path : TitleSet::expand(args.inputs, notes, problems))
+        set.add(std::make_shared<FileArchive>(path));
+    set.group();
+    for (auto& job : set.jobs) {
+        for (auto& content : job.contents) {
+            if (content.type != Cnmt::ContentTypeProgram)
+                continue;
+            for (int i : content.sectionsInFileOrder()) {
+                SectionSource source = {};
+                if (!content.sectionAt(i, source) || source.section->fsType() != NcaFsSection::FsRomFs)
+                    continue;
+                printf("%s section %d, game data at 0x%llx\n", source.owner->name().c_str(), i, (unsigned long long)offset);
+                if (source.original && source.section->hasIndirect()) {
+                    bool fromBase = false;
+                    for (auto& kept : source.owner->keptInImage(*source.section, source.original)) {
+                        if (offset >= kept.image && offset < kept.image + kept.length) {
+                            printf("  comes from the base game, %s, at 0x%llx of its section (kept range 0x%llx, 0x%llx long)\n", source.original->name().c_str(),
+                                   (unsigned long long)(kept.original + (offset - kept.image)), (unsigned long long)kept.image, (unsigned long long)kept.length);
+                            fromBase = true;
+                        }
+                    }
+                    if (!fromBase)
+                        printf("  is the update's own\n");
+                }
+                SourcePtr image = source.owner->openRomFsImage(*source.section, source.original, false);
+                RomFsArchive archive = RomFsArchive::open(image, "the game data");
+                for (auto& file : archive.files) {
+                    if (offset >= file.offset && offset < file.offset + file.size)
+                        printf("  in %s, %lld bytes, 0x%llx into it\n", file.path.c_str(), (long long)file.size, (unsigned long long)(offset - file.offset));
+                }
+            }
+        }
+    }
+    return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -382,6 +438,8 @@ int main(int argc, char** argv) {
             return signCheck(argv[2]);
         if (mode == "build" || mode == "estimatebuild")
             return runBuilds(mode.c_str(), parse(argc, argv));
+        if (mode == "where")
+            return whereIs(parse(argc, argv));
         if (mode == "listing") {
             Args args = parse(argc, argv);
             bool whole = !args.inputs.empty() && args.inputs[0] == "whole";

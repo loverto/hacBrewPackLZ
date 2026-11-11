@@ -24,7 +24,8 @@ static class Check
     static int Main(string[] a)
     {
         string keys = a[0], nsp = a[1];
-        string? romfs = null, exefs = null, reference = null, dumpImage = null, baseNsp = null, updateNsp = null, patchNsp = null;
+        string? romfs = null, exefs = null, reference = null, dumpImage = null, baseNsp = null, updateNsp = null, patchNsp = null, readPatched = null, saveRange = null;
+        long from = 0, length = 0;
         int random = 20000;
         for (int i = 2; i < a.Length; i += 2)
         {
@@ -38,6 +39,10 @@ static class Check
                 case "--base": baseNsp = a[i + 1]; break;
                 case "--update": updateNsp = a[i + 1]; break;
                 case "--patch": patchNsp = a[i + 1]; break;
+                case "--read-patched": readPatched = a[i + 1]; break;
+                case "--from": from = Convert.ToInt64(a[i + 1], 16); break;
+                case "--length": length = Convert.ToInt64(a[i + 1], 16); break;
+                case "--save-range": saveRange = a[i + 1]; break;
             }
         }
 
@@ -70,6 +75,91 @@ static class Check
             using var output = File.Create(dumpImage);
             image.CopyToStream(output);
             Console.WriteLine($"dumped {output.Length} bytes");
+            return 0;
+        }
+
+        // The game data an official update makes, laid over this NSP's as its base, read the way the console does with every hash checked, from
+        // and for as far as asked (hex), and kept in a file if asked, to compare with what this tool reads there. Nothing else is written.
+        if (readPatched is not null)
+        {
+            var programNca = ncas.First(n => n.nca.Header.ContentType == NcaContentType.Program).nca;
+            var (_, patchNcas) = OpenNsp(readPatched);
+            var patch = patchNcas.First(n => n.nca.Header.ContentType == NcaContentType.Program).nca;
+            var image = programNca.OpenStorageWithPatch(patch, NcaSectionType.Data, IntegrityCheckLevel.ErrorOnInvalid);
+            image.GetSize(out long size).ThrowIfFailure();
+            long end = length > 0 ? Math.Min(size, from + length) : size;
+            Console.WriteLine($"patched game data 0x{size:x} bytes, reading 0x{from:x} to 0x{end:x}");
+            var chunk = new byte[1 << 20];
+            using var save = saveRange is null ? null : File.Create(saveRange);
+            // With --scan, it goes on past what fails, and says each stretch of 16 KB blocks that does.
+            bool scan = a.Contains("--scan");
+            const int Block = 0x4000;
+            long bad = 0, badStart = -1, badEnd = -1;
+            void Note(long start, long stop)
+            {
+                if (badStart >= 0 && start == badEnd)
+                {
+                    badEnd = stop;
+                    return;
+                }
+                if (badStart >= 0)
+                    Console.WriteLine($"  fails: 0x{badStart:x} to 0x{badEnd:x}");
+                badStart = start;
+                badEnd = stop;
+            }
+            for (long at = from; at < end; at += chunk.Length)
+            {
+                int n = (int)Math.Min(chunk.Length, end - at);
+                try
+                {
+                    image.Read(at, chunk.AsSpan(0, n)).ThrowIfFailure();
+                }
+                catch (Exception e)
+                {
+                    if (!scan)
+                    {
+                        Console.WriteLine($"read failed at 0x{at:x}: {e.GetType().Name} {e.Message}");
+                        return 1;
+                    }
+                    for (long b = at; b < at + n; b += Block)
+                    {
+                        int m = (int)Math.Min(Block, at + n - b);
+                        try
+                        {
+                            image.Read(b, chunk.AsSpan(0, m)).ThrowIfFailure();
+                        }
+                        catch (Exception)
+                        {
+                            bad++;
+                            Note(b, b + m);
+                        }
+                    }
+                    continue;
+                }
+                save?.Write(chunk, 0, n);
+            }
+            if (badStart >= 0)
+                Console.WriteLine($"  fails: 0x{badStart:x} to 0x{badEnd:x}");
+            Console.WriteLine(bad == 0 ? "read ok, every hash checked" : $"{bad} blocks of 16 KB failed their hash check");
+            return bad == 0 ? 0 : 1;
+        }
+
+        // The content meta as it's stored, byte for byte, to compare what a game says it is and needs.
+        if (a.Contains("--cnmt"))
+        {
+            foreach (var (name, nca) in ncas.Where(n => n.nca.Header.ContentType == NcaContentType.Meta))
+            {
+                var fs = nca.OpenFileSystem(0, IntegrityCheckLevel.ErrorOnInvalid);
+                var e = fs.EnumerateEntries("/", "*.cnmt").Single();
+                using var file = new UniqueRef<IFile>();
+                fs.OpenFile(ref file.Ref, e.FullPath.ToU8Span(), OpenMode.Read).ThrowIfFailure();
+                file.Get.GetSize(out long size).ThrowIfFailure();
+                var bytes = new byte[size];
+                file.Get.Read(out long _, 0, bytes).ThrowIfFailure();
+                Console.WriteLine($"{e.Name} ({size} bytes):");
+                for (int i = 0; i < bytes.Length; i += 16)
+                    Console.WriteLine($"  {i:x4}: {Convert.ToHexString(bytes, i, Math.Min(16, bytes.Length - i))}");
+            }
             return 0;
         }
 

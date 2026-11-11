@@ -29,6 +29,8 @@ def main():
         ('android/hacbrewpacklz-android.csproj', r'(<Version>)[^<]*(</Version>)', version),
         ('switch/app/app.h', r'(constexpr const char\* AppVersion = ")[^"]*(";)', version),
         ('switch/Makefile', r'(APP_VERSION\t:=\t)\S+()', version),
+        # What a compressed copy says made it, which both engines write the same, so their copies come out byte for byte the same.
+        ('switch/core/title.h', r'(constexpr const char\* EngineVersion = ")[^"]*(";)', version),
     ]
     for path, pattern, value in places:
         full = ROOT / path
