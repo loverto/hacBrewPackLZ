@@ -17,6 +17,10 @@ constexpr i64 RoomToSpare = 64LL << 20;
 /// A title that wouldn't shrink by even this much is already as small as it gets.
 constexpr double NothingToGain = 0.005;
 
+/// Compressing never makes game data more than a fraction of a percent bigger, so a game that would grow by more is packed with something
+/// stronger already: a fact about it. Less is only as small as it gets. As SavingRule::notSure has it.
+constexpr double GrowsForSure = 0.01;
+
 /// A game this small with nothing else to it isn't a game, but something like a forwarder.
 constexpr i64 SmallGameBytes = 1 << 20;
 
@@ -92,11 +96,6 @@ inline std::string readTextFile(const std::string& path) {
     return std::string(data.begin(), data.end());
 }
 
-/// Whether what went wrong was the system turning a request down (askAgainIfRefused in nx_sys.cpp), which can go through later on.
-inline bool refusedBySystem(const std::string& message) {
-    return message.find("(2001-0106)") != std::string::npos || message.find("(2001-0105)") != std::string::npos;
-}
-
 template <typename Fn>
 void forEachLine(const std::string& text, Fn fn) {
     size_t position = 0;
@@ -150,6 +149,9 @@ inline bool wantsKeys(const std::string& failure) {
 
 /// What's worth trying next, after a failure people can do something about. Just the failure, otherwise.
 std::string withNextStep(const std::string& failure);
+/// What went wrong in a few plain words, for the list, where a failure as it's said, with its files, offsets and codes, doesn't tell people
+/// much. The failure itself is under About this game. The same sentences as the PC's (Help.PlainReason).
+std::string plainReason(const std::string& failure);
 
 /// A few lines on what people most often need to know, each with where to read the rest.
 struct HelpTopic {
@@ -165,9 +167,9 @@ constexpr const char* NewIssuePage = "https://gitlab.com/ismaellozanoperezserran
 /// Said of a game this tool rebuilt that has had a newer official update installed over it since, which compressing makes part of it: on the
 /// list, and in full in About this game.
 constexpr const char* UpdateToMakePart = "Won't start until its update is made part of it";
-constexpr const char* UpdateToMakePartAbout = "An official update went in over this compressed copy. An update is made for the original game, so the game won't start like this. Compressing makes the update part of the copy, as one compressed game in place of both, without the original game.";
-/// An update that's no newer than the copy has nothing to add to it.
-constexpr const char* UpdateNoNewer = "The update installed over this compressed copy is no newer than what's in it, and stops it starting. Remove the update with the tool you install games with";
+constexpr const char* UpdateToMakePartAbout = "An official update went in over this compressed or repacked game. An update is made for the original game, so the game won't start like this. Compressing makes the update part of it, as one compressed game in place of both, without the original game.";
+/// An update that's no newer than the game it went in over has nothing to add to it.
+constexpr const char* UpdateNoNewer = "The update installed over this compressed or repacked game is no newer than what's in it, and stops it starting. Remove the update with the tool you install games with";
 
 inline bool startsWithNoCase(const std::string& text, const std::string& start) { return text.size() >= start.size() && equalsNoCase(text.substr(0, start.size()), start); }
 
@@ -187,6 +189,9 @@ inline bool lessNoCase(const std::string& a, const std::string& b) {
 
 /// What this tool made from a game says so in its name.
 inline bool isOwnOutput(const std::string& path) { return containsNoCase(fileNameOf(path), "[LZ4]"); }
+
+/// When this was built, which the log starts with (app_built.cpp, compiled afresh for every build).
+const char* builtAt();
 
 }  // namespace app
 }  // namespace hbp

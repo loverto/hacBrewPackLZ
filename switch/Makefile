@@ -121,6 +121,11 @@ $(OUTPUT).elf	:	$(OFILES)
 
 $(OFILES_SRC)	: $(HFILES_BIN)
 
+# When it was built, which the log gives (app/app_built.cpp), is compiled afresh every time, however little else changed, so that each build
+# can be told apart.
+app_built.o	:	FORCE
+FORCE:
+
 -include $(DEPENDS)
 
 #---------------------------------------------------------------------------------------

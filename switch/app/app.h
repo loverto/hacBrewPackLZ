@@ -182,6 +182,8 @@ public:
         bool analyzing = false;
         /// What's being analyzed is being read in full, for a thorough analysis.
         bool measuring = false;
+        /// What the footer says about analysis, as "Measuring X, 1 of 2". Empty when nothing is analyzed.
+        std::string analysisLine;
         /// Analysis reads every game in full by itself, as it does to begin with.
         bool thorough = false;
         bool scanning = false;
@@ -223,7 +225,7 @@ public:
         std::string headline;
         struct Line {
             int tab = 0;
-            /// Looking, ToDo, ToInstall, Done or Nothing.
+            /// Looking, ToDo, ToInstall, Done, Nothing, NotSure, WontStart or Developer.
             std::string kind, text, sub;
             i64 saved = 0;
             /// How many of its games it shows, the ones saving the most.
@@ -260,7 +262,7 @@ private:
     /// Settings is a screen of its own, opened from the + menu, so it's only ever come to on purpose.
     enum class Screen { Main, Job, Results, NoKeys, Browse, Welcome, Settings };
     enum class RowState { Ready, Working, Done, Failed };
-    enum class JobKind { None, Starting, Scanning, Compressing, Extracting, Checking, Removing };
+    enum class JobKind { None, Starting, Scanning, Compressing, Extracting, Checking, Removing, Fixing };
     enum class TickAction { All, None, WorthIt };
     /// Which games a list shows. It starts on what's still to do, and the - button goes through the others until the app closes.
     enum class View { ToDo, Done, Everything };
@@ -293,6 +295,8 @@ private:
         /// An installed game that won't start, as a newer official update went in over a copy this rebuilt, until compressing makes them one.
         /// That's always worth doing, whatever it saves.
         bool updateOverCopy = false;
+        /// An installed copy this rebuilt before version 1.5 still says it needs its update, and won't start until that's taken off its record.
+        bool markedIncomplete = false;
         /// An installed game has DLC installed with it. A game file's DLC is in dlcFiles.
         bool hasDlc = false;
         /// A file this compressed, which repacking with compression off only makes bigger.
@@ -303,12 +307,28 @@ private:
         bool byHand = false;
         bool hasEstimate = false;
         SizeEstimate estimate;
+        /// Why it isn't worth compressing, which settles it: it's under Done, saying so.
         std::string belowMinimum;
+        /// That's only the minimum saving: compressing it saves something, less than that.
+        bool underMinimum = false;
         /// A first look can't vouch for it, and only reading all of it can say: Measure does that, writing nothing. It isn't ticked until then,
         /// as that read takes a while and usually finds too little. See SavingRule::notSure.
         bool notSure = false;
+        /// Measured by a version from before games under 1 GB were measured exactly, which they are once more, in turn.
+        bool measureAgain = false;
+        /// Where it stood in the list when its answer was forgotten to work it out again, which it keeps until it has a new one, so the list
+        /// stays in order around it. A rank of -1 keeps nothing.
+        struct Kept {
+            int rank = -1;
+            double fraction = 0;
+            bool done = false;
+        } kept;
         /// What it's sure to save, as lists and totals count it: nothing for one that isn't sure yet.
         i64 sureSaved() const { return hasEstimate && !notSure ? estimate.sureSavedBytes() : 0; }
+        /// What measuring it reads through: its game data, as the first look found it, or the whole of it if that's not known.
+        i64 measureBytes() const { return hasEstimate && estimate.romFsBytes > 0 ? estimate.romFsBytes : now; }
+        /// Measured, it's measured exactly: every block compressed.
+        bool measuredExactly() const { return now < MeasureExactlyBelow; }
         RowState state = RowState::Ready;
         std::string message;
         i64 freed = 0;
@@ -329,6 +349,10 @@ private:
         /// one of which may be the update that's in what's installed, which says what it kept of the original.
         bool overInstalled = false;
         std::vector<std::string> otherUpdates;
+        /// What keeping its solid NSZs' streams aside can take, as a game file read with its update, or an update read over the installed game,
+        /// is read out of order: the largest of each file's (TitleSummary::solidBytes), added up. Zero with nothing packed solid, or nothing
+        /// read out of order.
+        i64 solidBytes = 0;
     };
 
     struct Settings {
@@ -434,6 +458,8 @@ private:
         i64 before = 0, after = 0;
         std::shared_ptr<Image> icon;
         Color tile;
+        /// Left out as it saves less than the minimum, rather than having nothing to gain at all.
+        bool notWorthIt = false;
     };
 
     /// Somewhere on the screen that does something when it's touched.
@@ -484,6 +510,8 @@ private:
         /// This tool compressed it, which its headers say, whatever the file is called, and what the game came to before, if the copy says.
         bool madeHere = false;
         i64 originalBytes = 0;
+        /// Its largest stream packed solid, as an NSZ's solid compression packs it: what keeping it aside takes, if an update reads it.
+        i64 solidBytes = 0;
     };
 
     struct IndexedFile {
@@ -530,6 +558,8 @@ private:
         std::vector<std::string> wontFit;
         i64 mostNeeded = 0;
         std::string reason;
+        /// What's needed counts a temporary copy of a solid NSZ, without which it's hard to see why.
+        bool countsCopy = false;
     };
 
     struct LoadedGame;
@@ -539,6 +569,7 @@ private:
     void logLine(const std::string& text);
     void removeOldLogs();
     void openLog();
+    void nameLogLocked();
     void logFolder(const std::string& folder);
     void noteUnexpected(const std::string& what);
     void loadKeys();
@@ -557,7 +588,8 @@ private:
 
     // What's kept between runs (app_saved.cpp)
     std::string readSaved(const char* name);
-    void saveTwice(const char* name, const char* what, const std::string& text);
+    /// How many of the two copies were written.
+    int saveTwice(const char* name, const char* what, const std::string& text);
     void noteSaveProblem(const std::string& what, const std::string& why);
     void loadSettings();
     void saveSettings();
@@ -593,11 +625,19 @@ private:
     Row rowFor(const InstalledGame& game);
     void applyContents(Row& row, const InstalledGame& game);
     void scanInstalled();
+    /// A game's version as installed, the newest of the game and its update, to set against what the console wants of it.
+    struct InstalledVersion {
+        u64 application = 0;
+        u32 version = 0;
+    };
+    void logVersions(const std::vector<InstalledVersion>& installed);
     FoundGames lookForGames(const std::vector<std::string>& roots);
     IndexedFile readIndexEntry(const std::string& path, i64 size, bool extracted);
     bool fromPc(const std::string& path, IndexedFile& entry);
     void showWhatsStillThere(const std::vector<std::string>& roots);
     void scanFiles();
+    /// With one folder chosen, adds what this made of its games where NSPs are saved, elsewhere, to the paths found.
+    void copiesInNspFolder(const std::vector<std::string>& roots, std::vector<std::string>& paths);
     void logWhatsDoneLocked();
     std::vector<std::string> indexedPathsLocked(const std::vector<std::string>& roots);
     void showIndexRowsLocked(const std::vector<std::string>& paths, bool ready);
@@ -618,6 +658,8 @@ private:
     void judgeFilesOfLocked(u64 application);
     void installedGoneLocked(const std::set<u64>& applications);
     void sortRowsLocked();
+    /// Where a game goes in a sort by gain: those with a figure, then those measured first, then those left out, then those with no answer yet.
+    static int gainRank(const Row& row) { return !row.hasEstimate ? 3 : !row.belowMinimum.empty() ? 2 : row.notSure ? 1 : 0; }
     Row* findLocked(const std::string& key);
     /// Compressed by now, or found to be already.
     bool isCompressed(const Row& row) const;
@@ -645,9 +687,20 @@ private:
     SizeEstimate workOutRow(const Row& row, bool measure);
     /// First looks, or reading games in full by itself for a thorough analysis.
     void analyze(const std::vector<std::string>& keys, bool measuring = false);
-    void needRoom(Storage storage, i64 output);
-    void needRoomIn(const std::string& folder, i64 output);
+    /// One game's first look, or reading it in full, and what it comes to.
+    void workOutOne(const std::string& key, bool measuring, int& tab);
+    /// While a game is read in full, games that need a first look get it there and then, the reading waiting where it is. Called by the analyst
+    /// between one part of what it reads and the next.
+    void firstLooksWhileMeasuring();
+    /// copy is a temporary copy beside it while it works, of a solid NSZ, which is said if that's what makes it too much.
+    void needRoom(Storage storage, i64 output, i64 copy = 0);
+    void needRoomIn(const std::string& folder, i64 output, i64 copy = 0);
     bool goesOnConsole(const Row& row) const;
+    /// How much memory a solid NSZ's stream read out of order can be kept in: what's spare, less what small sections are kept in.
+    static i64 solidMemory();
+    /// What of a row's solid streams may not fit in that memory, and so may go in a temporary copy on the SD card while it's worked on.
+    static i64 temporaryCopy(const Row& row);
+    bool onTheSdCard(const std::string& path);
     bool replacesInstalled() const { return _settings.replaceInstalled; }
     Storage installTarget() const { return _settings.installToConsole || _consoleOnce ? Storage::Nand : Storage::Sd; }
     /// For what's ticked, and then any of these as well.
@@ -659,6 +712,11 @@ private:
     std::vector<std::string> notSureKeysLocked(int tab, bool readyOnly = false);
     /// Whether reading a game in full would say more than its first look did.
     bool unmeasuredLocked(const Row& row);
+    /// Why a ticked game is left as it is, as far as is known before anything starts, or nothing if it gets done. The question before
+    /// compressing, the room plan and the job all go by it.
+    std::string leftAsItIsLocked(const Row& row);
+    /// Why an installed game is left as it is whoever ticked it, or nothing: compressed already by this version, or with no game data to compress.
+    static std::string nothingToGainReason(const Row& row, const SizeEstimate& estimate);
     /// A list is still coming up, or has games waiting for their first look, which come before reading any game in full.
     bool firstLooksLeftLocked();
     /// What analysis reads in full, in the order it does: the games it could change the answer for first, then the rest.
@@ -725,8 +783,16 @@ private:
     void askAboutStoppedGames();
     void gameDidntStart(const std::string& name, u64 application, bool crashed);
     std::string reportText();
+    /// Whether the base game installed is a copy this tool rebuilt, from its program's header. Read once a game, and remembered.
+    bool rebuiltHere(const InstalledGame& game, const InstalledMeta& base);
     /// Whether an official update has gone in over a game this tool rebuilt, which can't start like that.
     bool updatedOverRebuilt(const InstalledGame& game);
+    /// Whether a copy this rebuilt still says it's only whole with its update, which stops it starting, and sets markedIncomplete if so.
+    void judgeMark(InstalledGame& game);
+    /// What the overview's line of games that won't start does: says why, and offers to fix them.
+    void askToFixMarks();
+    /// Takes that off each game's record, and tells the console the version there is the one to start.
+    void fixMarks(const std::vector<std::string>& keys);
     /// What that comes to for a game: an update newer than the copy is to be made part of it, and one that isn't blocks it.
     void judgeUpdateOver(InstalledGame& game);
     /// Throws, saying what it takes, if an update to be made part of a game installed as a copy this compressed doesn't fit it.
@@ -826,8 +892,10 @@ private:
     /// A line of the overview: a count of games on one of the lists, which A opens that list on. Looking and Nothing are what a list
     /// with nothing to count says instead, filling its card.
     struct OverviewLine {
-        /// NotSure is the games a first look can't vouch for, which A on it measures.
-        enum Kind { Looking, ToDo, ToInstall, Done, Nothing, NotSure };
+        /// NotSure is the games a first look can't vouch for, which A on it measures. WontStart is installed copies an older version left
+        /// saying they need their update, which A on it offers to fix. Developer is the games their developer compressed that are worth
+        /// compressing again, but aren't ticked by themselves, as their updates then need their original: A on it opens the list.
+        enum Kind { Looking, ToDo, ToInstall, Done, Nothing, NotSure, WontStart, Developer };
         int tab = 0;
         Kind kind = Nothing;
         std::string text;
@@ -967,6 +1035,10 @@ private:
         std::string second;
         Kind secondKind = Plain;
         std::string now, after, saved, share, status;
+        /// Sure to save nothing: After is its size now, and Saves says so in words.
+        bool nothing = false;
+        /// Only a first look stands behind it, which can't say what it saves: Saves says it isn't sure.
+        bool notSure = false;
     };
     ShownRow shownLocked(const Row& row) const;
     void drawRow(Canvas& c, const Row& row, int y);
@@ -1014,6 +1086,9 @@ private:
     std::map<std::string, std::string> _previousAnswers;
     bool _cacheChanged = false;
     double _cacheSavedAt = 0;
+    /// What both copies of analysis.txt are known to hold, end and all, so that what would come out the same isn't written again. Empty when
+    /// that isn't known.
+    std::string _cacheOnCard;
     std::set<std::string> _hidden;
     std::map<std::string, IndexedFile> _fileIndex;
     bool _fileIndexChanged = false;
@@ -1045,6 +1120,36 @@ private:
     std::atomic<int> _analyzingTab{-1};
     /// It's reading games in full, for a thorough analysis, rather than taking first looks.
     std::atomic<bool> _analystMeasuring{false};
+    /// It was started on reading games in full, which it still is while it takes first looks in the middle of it, when it isn't measuring:
+    /// turning Thorough off stops it by this. Set only where it's started, and cleared once it's ended.
+    std::atomic<bool> _analystStartedMeasuring{false};
+    /// The analyst is taking first looks in the middle of reading a game in full, which waits for them, and when it last looked for any. It's
+    /// set and cleared under the lock, as the footer goes by it.
+    bool _lookingWhileMeasuring = false;
+    double _firstLooksCheckedAt = 0;
+    /// The games this run of analysis goes through, in order, and which it's on. Games given their first look in the middle of measuring join
+    /// it right after the one being measured, so they're measured next, and the count says so. Only the analyst's own.
+    std::vector<std::string> _analysisQueue;
+    size_t _analysisAt = 0;
+    /// While first looks are taken in the middle of measuring, the footer goes on showing the game being measured, as it was, rather than
+    /// flicking to a look that takes a second: the game in its row says it's being looked at.
+    struct MeasuringShown {
+        std::string title;
+        int index = 0, count = 0, tab = -1;
+        double fraction = 0;
+    } _measuringShown;
+    /// What the footer says about analysis (MeasuringShown).
+    struct AnalysisShown {
+        bool measuring = false;
+        std::string title;
+        int index = 0, count = 0, tab = -1;
+        double fraction = 0;
+    };
+    AnalysisShown analysisShownLocked() const {
+        if (_lookingWhileMeasuring)
+            return AnalysisShown{true, _measuringShown.title, _measuringShown.index, _measuringShown.count, _measuringShown.tab, _measuringShown.fraction};
+        return AnalysisShown{_analystMeasuring, _analysisTitle, _analysisIndex, _analysisCount, _analyzingTab, analysisFractionLocked()};
+    }
     /// Games from files go on the console for this job, as the SD card hadn't room for them and the console had.
     std::atomic<bool> _consoleOnce{false};
     /// What the last job installed from files that were kept, for asking the once whether to delete them.
@@ -1054,6 +1159,25 @@ private:
     int _analysisIndex = 0;
     int _analysisCount = 0;
     std::string _analysisTitle;
+    /// Measuring, how far it's got by the game data it reads, as games differ in size by thousands of times: what all of this run's games come
+    /// to, what the ones finished came to, and the one being read, image by image, as the engine says how far it's got.
+    i64 _analysisBytesTotal = 0, _analysisBytesBefore = 0, _analysisRowBytes = 0;
+    i64 _analysisImagesDone = 0, _analysisImageDone = 0, _analysisImageTotal = 0;
+    /// How fast this console has measured since the app opened, sampled and exactly, by the game data read and the time it took, which the
+    /// time it says is left goes by.
+    double _measuredBytes[2] = {}, _measuredSeconds[2] = {};
+    /// How much of the game data the one being measured has been read, from what the engine said.
+    i64 measuringDoneLocked() const { return std::min(_analysisImagesDone + _analysisImageDone, _analysisRowBytes); }
+    /// How far analysis has got: measuring, by the game data read, and a first look, by the games, which each take about as long.
+    double analysisFractionLocked() const {
+        if (_analystMeasuring && _analysisBytesTotal > 0)
+            return std::min(1.0, (double)(_analysisBytesBefore + measuringDoneLocked()) / (double)_analysisBytesTotal);
+        return _analysisCount > 0 ? (double)std::max(_analysisIndex - 1, 0) / _analysisCount : 0;
+    }
+    /// What reading a game's data takes, in bytes a second: what this console has done so far, starting from what it's been seen to do.
+    double measureRateLocked(bool exact) const;
+    /// About how long measuring what's left takes, on one list or on all of them.
+    std::string measureTimeLocked(int tab);
     bool _autoAnalyze[TabCount] = {true, true};
     /// The list whose analysis gave way to what X asked for, to go on by itself once that's been answered or done. -1 if none did.
     int _analysisPausedTab = -1;
@@ -1152,6 +1276,8 @@ private:
     /// When the app was opened before this time, for what's happened since, or 0 the first time.
     long long _lastOpened = 0;
     bool _askedAboutGames = false;
+    /// The versions the console wants of games have gone in the log, which is once each time the app opens.
+    bool _versionsLogged = false;
     /// What Atmosphere says crashed since the app was last open, and what the console's play history has closing within moments of starting,
     /// by program, read the once, and when to look at it again.
     bool _stoppedListed = false;
@@ -1173,11 +1299,20 @@ private:
     // The log
     sys::Mutex _logMutex;
     std::unique_ptr<sys::File> _log;
+    /// The log being kept, while it's kept, even when it's closed because the card turned down opening it again: it's asked again a second
+    /// later. Empty with no log.
     std::string _logPath;
     i64 _logPosition = 0;
     double _logClosedAt = 0;
+    /// How many more times the log, kept as log-other.txt as the system turned log.txt down, is to be given that name, since when, and when
+    /// next.
+    int _logNameTries = 0;
+    double _logNameTurnedDownAt = 0, _logNameNextTry = 0;
+    /// When the log, turned down, is to be asked for again.
+    double _logRetryAt = 0;
+    /// What's been said since the card last let the log be written, which goes in once it does.
+    std::string _logUnwritten;
     i64 _refusalsLogged = 0;
-    i64 _longRefusalsLogged = 0;
     /// What's said before there's any knowing whether there's to be a log, which is in the settings.
     std::vector<std::string> _earlyLog;
     /// The last of what's been said, kept whether or not there's a log, for a report.
@@ -1195,9 +1330,11 @@ private:
     Screen _screen = Screen::Main;
     int _tab = TabInstalled;
     View _view[TabCount] = {View::ToDo, View::ToDo};
-    /// The game that had the focus when the view last changed, and where it was on the screen, kept through a view with nothing in it.
+    /// The game that had the focus when the view last changed, and where it was on the screen, kept through a view with nothing in it, or one
+    /// without it that's only gone through, the pointer left at its top.
     std::string _viewAnchor[TabCount];
     double _anchorOnScreen[TabCount] = {0, 0};
+    bool _anchorKept[TabCount] = {false, false};
     /// The app opens on the overview, which says what there is to do on each list. _tab is then the list it last showed.
     bool _overview = true;
     /// Which of the overview's lines has the focus, counting the first card's first.

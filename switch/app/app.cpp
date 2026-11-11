@@ -41,6 +41,13 @@ bool isNewerVersion(const std::string& a, const std::string& b) {
 
 bool isTestVersion(const std::string& version) { return version.find(TestMark) != std::string::npos; }
 
+/// Whether this is the thread that analyzes and measures, beside the one for jobs and looking through lists, which both tell the same sink how
+/// they're getting on.
+thread_local bool t_analyst = false;
+
+/// How often log-other.txt is given its usual name again, while the system turns log.txt down (nameLogLocked).
+constexpr double LogNameEvery = 5;
+
 }  // namespace
 
 /// How the job on the worker thread tells the screen how it's getting on.
@@ -72,6 +79,21 @@ public:
     }
 
     void progress(const char* label, i64 done, i64 total, i64) override {
+        // The analyst's is how far it's got through the game it's measuring, image by image, which a list being looked through at the same
+        // time mustn't take for its own.
+        if (t_analyst) {
+            {
+                sys::Lock lock(_app._mutex);
+                if (total != _app._analysisImageTotal || done < _app._analysisImageDone) {
+                    _app._analysisImagesDone += _app._analysisImageDone;
+                    _app._analysisImageTotal = total;
+                }
+                _app._analysisImageDone = done;
+            }
+            // Between one part of a game being read in full and the next, a game that needs a first look gets it, the reading waiting.
+            _app.firstLooksWhileMeasuring();
+            return;
+        }
         bool changed;
         {
             sys::Lock lock(_app._mutex);
@@ -150,35 +172,55 @@ void App::logLine(const std::string& text) {
         _earlyLog.push_back(line);
         return;
     }
-    if (!_log)
+    if (_logPath.empty())
         return;
     // Said as soon as it's known rather than at the end, which a console that goes down never gets to.
     sys::Refusals refused = sys::refusals();
     if (refused.total() > _refusalsLogged) {
         _refusalsLogged = refused.total();
-        line += format("[%7.1f] The system has turned down opening a file, and been asked again: %lld times as out of handles (2001-0105), %lld for an invalid memory state (2001-0106)", sys::now(), (long long)refused.outOfHandles, (long long)refused.memoryState);
         // Which file or folder says more about why than any count.
-        if (refused.longOnes > _longRefusalsLogged) {
-            _longRefusalsLogged = refused.longOnes;
-            line += format(". The last one given up on was %s, after %.2f s", refused.lastLongFor.c_str(), refused.lastLongSeconds);
-        }
-        line += "\n";
+        line += format("[%7.1f] The system has turned down %lld requests to the card so far, %lld as out of handles (2001-0105) and %lld for an invalid memory "
+                       "state (2001-0106), each asked once. The last was for %s\n", sys::now(), (long long)refused.total(), (long long)refused.outOfHandles,
+                       (long long)refused.memoryState, refused.lastFor.c_str());
     }
+    // Each one in detail, the first few times, for working out why it happens.
+    for (auto& detail : sys::takeRefusalDetails())
+        line += format("[%7.1f] %s\n", sys::now(), detail.c_str());
+    // Kept until the card lets it be written, a few hundred KB at most, the newest.
+    constexpr size_t MostUnwritten = 256 << 10;
+    _logUnwritten += line;
+    if (_logUnwritten.size() > MostUnwritten)
+        _logUnwritten.erase(0, _logUnwritten.size() - MostUnwritten);
+    double now = sys::now();
+    // Each request to the card that's turned down is a chance of custom firmware's fs.mitm taking the console down (askCard in nx_sys.cpp), so
+    // a log turned down isn't asked for again for a few seconds.
+    constexpr double RetryAfter = 5;
     try {
-        _log->write(_logPosition, line.data(), line.size());
-        _logPosition += (i64)line.size();
+        // The card turned down opening it again, which some cards do now and then: it's asked again a few seconds later, and nothing said in
+        // between is lost. It used to stop the log for good, so all that was in it was the app opening.
+        if (!_log) {
+            if (now < _logRetryAt)
+                return;
+            _logClosedAt = now;
+            _log.reset(new sys::File(_logPath, _logPosition > 0 ? sys::File::Mode::Update : sys::File::Mode::Create));
+        }
+        _log->write(_logPosition, _logUnwritten.data(), _logUnwritten.size());
+        _logPosition += (i64)_logUnwritten.size();
+        _logUnwritten.clear();
         _log->flush();
         // If the console goes down, what's in a file that's still open can go with it, and the file too. Going through the lists is where that's been seen.
         // Closing it costs the card a change to its folder each time, so it's at most once a second, even while the lines come thick and fast.
-        double now = sys::now();
         if (now - _logClosedAt >= 1) {
             _logClosedAt = now;
             _log.reset();
             sys::commit(_logPath);
+            nameLogLocked();
             _log.reset(new sys::File(_logPath, sys::File::Mode::Update));
         }
     } catch (const ToolError&) {
-        // A log that can't be written isn't worth stopping for.
+        // A log that can't be written isn't worth stopping for, nor giving up on: it's tried again a few seconds later.
+        _log.reset();
+        _logRetryAt = now + RetryAfter;
     }
 }
 
@@ -190,23 +232,59 @@ void App::removeOldLogs() {
 }
 
 void App::openLog() {
+    // Whatever an earlier log was waiting to do, as Keep a log can be turned off and on again: renaming log-other.txt then would delete the
+    // log.txt this one is.
+    _logNameTries = 0;
+    _logNameNextTry = _logRetryAt = 0;
     try {
         removeOldLogs();
         _logPath = _platform.dataFolder() + "/log.txt";
         try {
-            _log.reset(new sys::File(_logPath, sys::File::Mode::CreateOnce));
+            _log.reset(new sys::File(_logPath, sys::File::Mode::Create));
         } catch (const ToolError& e) {
-            // There's been a card where this one name can't be created, which is no reason to go without.
+            // A console has been seen to turn this one name down each time the app opens, which is no reason to go without: it's kept as
+            // log-other.txt, which gets the usual name once the system lets it (nameLogLocked), every few seconds for about a minute, as
+            // asking straight away would only be turned down again.
             _logProblem = e.what();
             _logPath = _platform.dataFolder() + "/log-other.txt";
             _log.reset(new sys::File(_logPath, sys::File::Mode::Create));
+            constexpr int NameTries = 12;
+            _logNameTries = NameTries;
+            _logNameTurnedDownAt = sys::now();
+            _logNameNextTry = _logNameTurnedDownAt + LogNameEvery;
             logLine(_logProblem);
             _logProblem.clear();
         }
     } catch (const ToolError& e) {
         _logProblem = e.what();
         _log.reset();
+        _logPath.clear();
     }
+}
+
+/// The log kept as log-other.txt, as the system turned log.txt down when the app opened, gets the name it's looked for by once the system lets
+/// it, which it has been seen to a few seconds on. Renamed while it's closed, which writes nothing. Only every few seconds, as each time it's
+/// turned down is one more refused request to the card, and only so many times, as there's no telling a name turned down for good.
+void App::nameLogLocked() {
+    std::string usual = _platform.dataFolder() + "/log.txt";
+    // Only ever log-other.txt: the log already being log.txt, renaming would delete it.
+    if (_logNameTries <= 0 || _logPath == usual || sys::now() < _logNameNextTry)
+        return;
+    _logNameTries--;
+    _logNameNextTry = sys::now() + LogNameEvery;
+    try {
+        // There's one from an earlier time if deleting it was turned down too.
+        sys::removeFile(usual);
+        sys::renameFile(_logPath, usual);
+    } catch (const ToolError&) {
+        return;
+    }
+    _logPath = usual;
+    _logNameTries = 0;
+    std::string line = format("[%7.1f] Renamed log-other.txt to log.txt, as the system let that name be made %.1f s after turning it down\n", sys::now(),
+                              sys::now() - _logNameTurnedDownAt);
+    _recentLog.push_back(line);
+    _logUnwritten += line;
 }
 
 /// What's there, as it's the only way of telling afterwards what became of something that was saved.
@@ -272,12 +350,14 @@ void App::start() {
     }
     for (auto& line : std::vector<std::string>(std::move(_earlyLog)))
         logLine(line.substr(line.find(']') + 2, line.size() - line.find(']') - 3));
-    logLine(format("hacBrewPackLZ for Switch %s, built %s %s", AppVersion, __DATE__, __TIME__));
+    logLine(format("hacBrewPackLZ for Switch %s, built %s", AppVersion, builtAt()));
     logLine(_platform.aboutSystem());
     logFolder(_platform.dataFolder());
     logFolder(_platform.backupFolder());
 
     _memoryLimited = _platform.memoryIsLimited();
+    // A solid NSZ read out of order is kept in memory as far as there's room for it, and only the rest goes in a temporary file on the card.
+    NczSource::setSpoolMemory(solidMemory());
     loadCache();
     loadHidden();
     buildOptions();
@@ -472,10 +552,12 @@ void App::startAnalyzing() {
         _sink->stop = false;
     _analyzingTab = tab;
     _analystMeasuring = measuring;
+    _analystStartedMeasuring = measuring;
     _analystRunning = true;
     _dirty = true;
     _analyst.start(
         [this, keys = std::move(keys), measuring] {
+            t_analyst = true;
             remote::setGiveWay([this] { return _sink->stop.load(); });
             try {
                 analyze(keys, measuring);
@@ -487,6 +569,7 @@ void App::startAnalyzing() {
                 logLine("Unexpected failure");
             }
             _analystMeasuring = false;
+            _analystStartedMeasuring = false;
             _analystRunning = false;
             _dirty = true;
         },
@@ -687,12 +770,35 @@ void App::checkForUpdate(bool byHand) {
         sys::removeFile(fresh);
         throw ToolError("The new version doesn't read back the same, so it wasn't installed. The card may be failing");
     }
+    // A request the card turns down goes through a moment later, so each rename is asked again a few times before it's given up: turned down
+    // twice in a row, the program was left only as .old and .new, which the homebrew menu doesn't start.
+    auto renameAgain = [](const std::string& from, const std::string& to) {
+        for (int tries = 1;; tries++) {
+            try {
+                sys::renameFile(from, to);
+                return;
+            } catch (const ToolError& e) {
+                if (tries >= 4 || !refusedBySystem(e.what()))
+                    throw;
+                sys::sleepMs(1000 * tries);
+            }
+        }
+    };
+    // Left only as .old by a rename turned down last time, the program goes back under its own name first, rather than being deleted as an old one.
+    if (sys::presence(path) == sys::Presence::Missing && sys::presence(old) == sys::Presence::There)
+        renameAgain(old, path);
     sys::removeFile(old);
-    sys::renameFile(path, old);
+    renameAgain(path, old);
     try {
-        sys::renameFile(fresh, path);
+        renameAgain(fresh, path);
     } catch (const ToolError&) {
-        sys::renameFile(old, path);
+        try {
+            renameAgain(old, path);
+        } catch (const ToolError& e) {
+            throw ToolError("The new version couldn't be put in place, and the card turned putting this one back down too (" + std::string(e.what()) +
+                            "). Update again in a moment, before closing the app: until then the homebrew menu won't find it. On a PC, '" + fileNameOf(old) +
+                            "' can be renamed back to '" + fileNameOf(path) + "'");
+        }
         throw;
     }
     sys::removeFile(old);

@@ -393,7 +393,7 @@ void App::watchForFreezes() {
             if (noted || watchedQuiet < limit || !_settings.sendProblems)
                 continue;
             noted = true;
-            static const char* const Doing[] = {"nothing in particular", "starting", "looking through the lists", "compressing", "extracting", "checking", "removing"};
+            static const char* const Doing[] = {"nothing in particular", "starting", "looking through the lists", "compressing", "extracting", "checking", "removing", "fixing"};
             std::string text = std::string("Stopped answering while ") + Doing[(int)_jobKind.load()] + "\n\n";
             // Only if it can be had straight away: what's stuck may be holding it.
             if (_logMutex.tryLock()) {

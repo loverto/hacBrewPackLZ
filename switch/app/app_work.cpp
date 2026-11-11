@@ -73,14 +73,19 @@ std::unique_ptr<App::LoadedGame> App::loadGame(u64 application) {
 
 /// A copy an older version made is worked out like any other game, as made again it can come out smaller, and it says what compressing it freed.
 static void noteOlderCopy(const TitleJob& job, const ConvertOptions& options, SizeEstimate& estimate) {
-    if (!options.improveOlderCopies || job.update || !isMadeByThisTool(job))
+    if (!options.improveOlderCopies || job.update)
         return;
-    estimate.olderCopy = true;
-    estimate.freedBytes = freedBy(job, options);
+    if (isMadeByThisTool(job)) {
+        estimate.olderCopy = true;
+        estimate.freedBytes = freedBy(job, options);
+    } else if (hasCompressedGameData(job)) {
+        // Its developer compressed it, and what's worked out is what making it again here would come to.
+        estimate.byMakers = true;
+    }
 }
 
 /// There's no working out what a game would gain if all of it is already stored the way this would store it. A copy this tool made still
-/// says what compressing it freed.
+/// says what compressing it freed. A copy an older version made, or one its developer compressed, is worked out like any other game.
 SizeEstimate App::estimateJob(const TitleJob& job, const ConvertOptions& options) {
     if (isAlreadyCompressed(job, options))
         return alreadyCompressedEstimate(job, options);
@@ -159,8 +164,11 @@ SizeEstimate App::measureRow(const Row& row) { return workOutRow(row, true); }
 
 SizeEstimate App::workOutRow(const Row& row, bool measure) {
     ConvertOptions options = convertOptions();
-    // On the console, a copy an older version made can come out smaller made again.
+    // On the console, a copy an older version made, or one its developer compressed, can come out smaller made again.
     options.improveOlderCopies = row.tab == TabInstalled;
+    // A game under 1 GB is measured exactly, every block compressed: it takes little longer, and a margin would be most of what it saves.
+    if (measure && row.now < MeasureExactlyBelow)
+        options.measureEvery = 1;
     std::string where = !row.extracted.empty() ? row.extracted : row.mainFile;
     // A PC sharing the game works it out far faster than reading samples of it across the network would, and reading all of it far faster still.
     SizeEstimate fromPc;
@@ -172,7 +180,10 @@ SizeEstimate App::workOutRow(const Row& row, bool measure) {
     if (!row.extracted.empty())
         return estimateBuild(openExtracted(row.extracted), options, measure);
     if (row.tab != TabInstalled && row.dlcFiles.empty()) {
-        const TitleJob& job = *openJob(row).job;
+        // Held for as long as it's read: a first look taken in the middle of reading it in full opens another file, which the one kept open for
+        // the next time gives way to.
+        OpenedJob opened = openJob(row);
+        const TitleJob& job = *opened.job;
         // What's installed may be a copy this compressed, which an update doesn't always fit.
         if (row.overInstalled)
             checkUpdateFits(job, false);
@@ -204,9 +215,11 @@ SizeEstimate App::workOutRow(const Row& row, bool measure) {
     for (const TitleJob* job : jobs) {
         SizeEstimate one = measure ? measureJob(*job, options) : estimateJob(*job, options);
         anyCompressed = anyCompressed || one.alreadyCompressed;
-        // A part with nothing to gain, such as DLC with a few hundred bytes of game data, can't be told apart from compressed. A copy an older
-        // version made is to be looked at, whatever a first look says it gains.
-        anyNot = anyNot || one.olderCopy || (!one.alreadyCompressed && one.romFsBytes > 0 && one.savedFraction() >= NothingToGain);
+        // A part with no game data compressing would touch, such as DLC with a few hundred bytes of it, says nothing either way. Any other part
+        // that isn't compressed makes a game that isn't, whatever a first look says it gains, as only reading all of it can say it gains
+        // nothing: a first look under half a percent made a whole game with DLC count as compressed. A copy an older version made, or one its
+        // developer compressed, is to be looked at too.
+        anyNot = anyNot || one.olderCopy || (!one.alreadyCompressed && one.romFsBytes > 0);
         anyByMakers = anyByMakers || one.byMakers;
         // What's installed as it is, for a row with a packed file in it: each packed part unpacked, and the rest as it is.
         total.installedBytes += one.packedBytes > 0 ? one.installedBytes : one.inputBytes;
@@ -236,10 +249,20 @@ SizeEstimate App::workOutRow(const Row& row, bool measure) {
 }
 
 void App::analyze(const std::vector<std::string>& keys, bool measuring) {
+    // Gone through by place, as games looked at in the middle of measuring join it (firstLooksWhileMeasuring).
+    _analysisQueue = keys;
+    _analysisAt = 0;
     {
         sys::Lock lock(_mutex);
         _analysisCount = (int)keys.size();
         _analysisIndex = 0;
+        // Measuring goes by the game data read, as one game can be thousands of times the size of another.
+        _analysisBytesTotal = _analysisBytesBefore = _analysisRowBytes = 0;
+        _analysisImagesDone = _analysisImageDone = _analysisImageTotal = 0;
+        for (auto& key : keys) {
+            if (const Row* row = measuring ? findLocked(key) : nullptr)
+                _analysisBytesTotal += row->measureBytes();
+        }
     }
     int tab = -1;
     struct Sorted {
@@ -258,7 +281,9 @@ void App::analyze(const std::vector<std::string>& keys, bool measuring) {
         }
     } sorted{*this, tab};
 
-    for (auto& key : keys) {
+    for (_analysisAt = 0; _analysisAt < _analysisQueue.size(); _analysisAt++) {
+        // A copy, as the queue can grow while this one is worked out.
+        std::string key = _analysisQueue[_analysisAt];
         checkStop();
         // A list that's come up, or games that have, get their first looks before anything more is read in full.
         if (measuring) {
@@ -272,108 +297,244 @@ void App::analyze(const std::vector<std::string>& keys, bool measuring) {
             logLine("Measuring waits while the battery is low");
             return;
         }
-        Row copy;
-        {
-            sys::Lock lock(_mutex);
-            _analysisIndex++;
-            Row* found = findLocked(key);
-            if (!found)
-                continue;
-            found->state = RowState::Working;
-            copy = *found;
-            tab = copy.tab;
-            _analysisTitle = copy.name;
-            _dirty = true;
-        }
+        workOutOne(key, measuring, tab);
+    }
+}
 
-        std::string failure;
-        bool mayWorkNextTime = false;
-        SizeEstimate estimate;
-        double analyzeStarted = sys::now();
-        try {
-            logLine((measuring ? "Measuring " : "Analyzing ") + copy.name);
-            // For the tests, measuring slowly enough to be seen going on, giving way as it would.
-            if (const char* slow = getenv("HBP_TEST_SLOW_MEASURE"); measuring && slow && *slow) {
-                for (int waited = 0; waited < atoi(slow); waited += 10) {
-                    checkStop();
-                    sys::sleepMs(10);
-                }
-            }
-            estimate = measuring ? measureRow(copy) : estimateRow(copy);
-            logLine(format("%s took %.2f s", copy.name.c_str(), sys::now() - analyzeStarted));
-        } catch (const ToolError& e) {
-            failure = withNextStep(e.what());
-            // A drive that's been taken out can come back, where a game with no key for it will still have none.
-            // Keys dumped again, or a ticket installed since, can change it too, and a game that can't be read for that is turned down straight away.
-            mayWorkNextTime = failure.find("Couldn't read") != std::string::npos || failure.find("being looked through") != std::string::npos || wantsKeys(failure);
-            logLine(copy.name + ": " + failure);
-        } catch (const std::bad_alloc&) {
-            failure = NotEnoughMemory;
-            mayWorkNextTime = true;
-            logLine(copy.name + ": " + failure);
-        } catch (const Cancelled&) {
-            sys::Lock lock(_mutex);
-            if (Row* found = findLocked(key))
-                found->state = RowState::Ready;
-            throw;
-        }
-
+/// One game's first look, or reading it in full, and what it comes to.
+void App::workOutOne(const std::string& key, bool measuring, int& tab) {
+    Row copy;
+    {
         sys::Lock lock(_mutex);
+        _analysisIndex++;
         Row* found = findLocked(key);
         if (!found)
-            continue;
-        found->state = failure.empty() ? RowState::Ready : RowState::Failed;
-        found->message = failure;
-        if (failure.empty()) {
-            // If this one's about to go from the list, the focus stays on whatever it was on.
-            int above = 0;
-            for (auto* row : visibleRowsLocked(_tab)) {
-                if (row == found)
-                    break;
-                above++;
-            }
-            bool wasShown = !leftOffListLocked(*found);
-            found->hasEstimate = true;
-            found->estimate = estimate;
-            // The options may have been changed by now.
-            judgeLocked(*found, convertOptions());
-            if (found->tab == TabInstalled)
-                judgeFilesOfLocked(found->application);
-            rememberEstimateLocked(*found);
-            _resortWanted = true;
-            if (wasShown && leftOffListLocked(*found) && found->tab == _tab && _tab < TabCount && above < _focus[_tab])
-                _focus[_tab]--;
-        } else if (!measuring) {
-            if (!found->byHand)
-                found->ticked = false;
-            if (!mayWorkNextTime)
-                rememberFailureLocked(*found, failure);
-        }
+            return;
+        found->state = RowState::Working;
+        copy = *found;
+        tab = copy.tab;
+        _analysisTitle = copy.name;
+        _analysisBytesBefore += _analysisRowBytes;
+        _analysisRowBytes = measuring ? copy.measureBytes() : 0;
+        _analysisImagesDone = _analysisImageDone = _analysisImageTotal = 0;
         _dirty = true;
     }
+
+    std::string failure;
+    bool mayWorkNextTime = false;
+    SizeEstimate estimate;
+    double analyzeStarted = sys::now();
+    try {
+        logLine((measuring ? "Measuring " : "Analyzing ") + copy.name);
+        // For the tests, measuring slowly enough to be seen going on, giving way and taking first looks in the middle, as reading does, and a
+        // first look slowly enough for something to be done while it's taken.
+        if (const char* slow = getenv(measuring ? "HBP_TEST_SLOW_MEASURE" : "HBP_TEST_SLOW_LOOK"); slow && *slow) {
+            for (int waited = 0; waited < atoi(slow); waited += 10) {
+                checkStop();
+                firstLooksWhileMeasuring();
+                sys::sleepMs(10);
+            }
+        }
+        estimate = measuring ? measureRow(copy) : estimateRow(copy);
+        logLine(format("%s took %.2f s", copy.name.c_str(), sys::now() - analyzeStarted));
+    } catch (const ToolError& e) {
+        failure = withNextStep(e.what());
+        // A drive that's been taken out can come back, where a game with no key for it will still have none.
+        // Keys dumped again, or a ticket installed since, can change it too, and a game that can't be read for that is turned down straight away.
+        mayWorkNextTime = failure.find("Couldn't read") != std::string::npos || failure.find("being looked through") != std::string::npos || wantsKeys(failure);
+        logLine(copy.name + ": " + failure);
+    } catch (const std::bad_alloc&) {
+        failure = NotEnoughMemory;
+        mayWorkNextTime = true;
+        logLine(copy.name + ": " + failure);
+    } catch (const Cancelled&) {
+        sys::Lock lock(_mutex);
+        if (Row* found = findLocked(key))
+            found->state = RowState::Ready;
+        throw;
+    }
+
+    sys::Lock lock(_mutex);
+    // How fast this console measures, which the time left goes by, from each game read in full.
+    if (measuring && failure.empty()) {
+        _measuredBytes[copy.measuredExactly() ? 1 : 0] += (double)copy.measureBytes();
+        _measuredSeconds[copy.measuredExactly() ? 1 : 0] += sys::now() - analyzeStarted;
+    }
+    Row* found = findLocked(key);
+    if (!found)
+        return;
+    found->state = failure.empty() ? RowState::Ready : RowState::Failed;
+    found->message = failure;
+    if (failure.empty()) {
+        // Where it is on the list on the screen, or would be: how many are shown above it. The pointer stays on the game it's on, whether
+        // this one goes from the list above it or comes onto it there, unless it's at the top, which is where the best one is.
+        int above = 0;
+        for (auto& row : _rows) {
+            if (&row == found)
+                break;
+            above += row.tab == _tab && !leftOffListLocked(row) ? 1 : 0;
+        }
+        bool wasShown = !leftOffListLocked(*found);
+        found->hasEstimate = true;
+        found->estimate = estimate;
+        found->measureAgain = false;
+        // The options may have been changed by now.
+        judgeLocked(*found, convertOptions());
+        if (found->tab == TabInstalled)
+            judgeFilesOfLocked(found->application);
+        rememberEstimateLocked(*found);
+        _resortWanted = true;
+        bool shown = !leftOffListLocked(*found);
+        if (found->tab == _tab && _tab < TabCount && shown != wasShown) {
+            if (wasShown && above < _focus[_tab])
+                _focus[_tab]--;
+            else if (shown && above <= _focus[_tab] && _focus[_tab] > 0)
+                _focus[_tab]++;
+        }
+    } else {
+        if (!found->byHand)
+            found->ticked = false;
+        // Reading a game in full that turns out damaged would only go the same way each time the app opened, after minutes of reading,
+        // so that's remembered too, until it's analyzed again by hand or the game changes.
+        if (!mayWorkNextTime)
+            rememberFailureLocked(*found, failure);
+    }
+    _dirty = true;
+}
+
+/// Reading a game in full can take minutes, and given way to, that game starts over. A game that needs a first look meanwhile, asked to be
+/// worked out again or just come onto a list, gets it there and then, with the reading waiting where it is, and what the screen says about
+/// the reading put back afterwards. Only between one part of what the analyst reads and the next, and never from inside a first look.
+void App::firstLooksWhileMeasuring() {
+    if (!_analystMeasuring || _lookingWhileMeasuring)
+        return;
+    double now = sys::now();
+    if (now - _firstLooksCheckedAt < 0.25)
+        return;
+    _firstLooksCheckedAt = now;
+    std::vector<std::string> keys;
+    int lookTab = -1;
+    {
+        sys::Lock lock(_mutex);
+        // The list on the screen first, as when they're taken by themselves.
+        for (int i = 0; i < TabCount && keys.empty(); i++) {
+            int each = _tab >= 0 && _tab < TabCount ? (_tab + i) % TabCount : i;
+            if (_scanned[each] && _autoAnalyze[each] && _scanningTab != each) {
+                keys = keysToAnalyzeLocked(each);
+                lookTab = each;
+            }
+        }
+    }
+    if (keys.empty())
+        return;
+
+    struct Shown {
+        int index, count, tab;
+        std::string title;
+        i64 bytesTotal, bytesBefore, rowBytes, imagesDone, imageDone, imageTotal;
+    };
+    Shown shown;
+    {
+        sys::Lock lock(_mutex);
+        shown = Shown{_analysisIndex, _analysisCount, _analyzingTab.load(), _analysisTitle, _analysisBytesTotal, _analysisBytesBefore,
+                      _analysisRowBytes, _analysisImagesDone, _analysisImageDone, _analysisImageTotal};
+        // The footer goes on showing the reading as it was, as the looks take a second each and the games in their rows say so.
+        _measuringShown = MeasuringShown{_analysisTitle, _analysisIndex, _analysisCount, _analyzingTab.load(), analysisFractionLocked()};
+        _lookingWhileMeasuring = true;
+        _analysisIndex = 0;
+        _analysisCount = (int)keys.size();
+        _analysisBytesTotal = _analysisBytesBefore = _analysisRowBytes = 0;
+        _analysisImagesDone = _analysisImageDone = _analysisImageTotal = 0;
+        _analyzingTab = lookTab;
+        _analystMeasuring = false;
+        _dirty = true;
+    }
+    // However they end, even stopped, the reading is what's shown again.
+    struct Restore {
+        App& app;
+        const Shown& shown;
+        ~Restore() {
+            sys::Lock lock(app._mutex);
+            app._analysisIndex = shown.index;
+            app._analysisCount = shown.count;
+            app._analysisTitle = shown.title;
+            app._analysisBytesTotal = shown.bytesTotal;
+            app._analysisBytesBefore = shown.bytesBefore;
+            app._analysisRowBytes = shown.rowBytes;
+            app._analysisImagesDone = shown.imagesDone;
+            app._analysisImageDone = shown.imageDone;
+            app._analysisImageTotal = shown.imageTotal;
+            app._analyzingTab = shown.tab;
+            app._analystMeasuring = true;
+            app._lookingWhileMeasuring = false;
+            app._dirty = true;
+        }
+    } restore{*this, shown};
+    logLine("Measuring " + shown.title + " waits for " + (keys.size() == 1 ? std::string("a first look") : format("%d first looks", (int)keys.size())));
+    int tab = -1;
+    for (auto& key : keys) {
+        checkStop();
+        workOutOne(key, false, tab);
+    }
+    // The games just looked at join this run right after the one being read, as what was asked for goes first, and the count says so: it
+    // used to say 1 of 1 while they waited for a run of their own.
+    {
+        sys::Lock lock(_mutex);
+        size_t next = std::min(_analysisAt + 1, _analysisQueue.size()), at = next;
+        for (auto& key : keys) {
+            Row* row = findLocked(key);
+            if (!row || row->tab != shown.tab || !unmeasuredLocked(*row) ||
+                std::find(_analysisQueue.begin() + (std::ptrdiff_t)next, _analysisQueue.end(), key) != _analysisQueue.end())
+                continue;
+            _analysisQueue.insert(_analysisQueue.begin() + (std::ptrdiff_t)at++, key);
+            shown.count++;
+            shown.bytesTotal += row->measureBytes();
+        }
+    }
+    logLine("Measuring " + shown.title + " goes on");
 }
 
 // -------------------------------------------------------------------------------------------------------------------
 // Making room
 
 /// Refuses early rather than run out of room halfway. The new copy goes beside the old one, wherever that is.
-void App::needRoom(Storage storage, i64 output) {
-    i64 needed = output + RoomToSpare;
+void App::needRoom(Storage storage, i64 output, i64 copy) {
+    i64 needed = output + copy + RoomToSpare;
     i64 free = _console ? _console->freeBytes(storage) : sys::freeSpace(_platform.dataFolder());
-    if (free < needed)
-        throw ToolError(format("It needs %s free on %s while it works, and there's %s. Compressing smaller games first can make room", formatSize(needed).c_str(), storageName(storage), formatSize(free).c_str()));
+    if (free >= needed)
+        return;
+    if (copy > 0)
+        throw ToolError(format("It needs %s free on %s while it works, %s of it for a temporary copy of its solid NSZ, and there's %s", formatSize(needed).c_str(),
+                               storageName(storage), formatSize(copy).c_str(), formatSize(free).c_str()));
+    throw ToolError(format("It needs %s free on %s while it works, and there's %s. Compressing smaller games first can make room", formatSize(needed).c_str(), storageName(storage), formatSize(free).c_str()));
 }
 
-void App::needRoomIn(const std::string& folder, i64 output) {
+void App::needRoomIn(const std::string& folder, i64 output, i64 copy) {
     sys::makeDirectories(folder);
     if (!sys::isDirectory(folder))
         throw ToolError("The folder " + folder + " can't be reached. If it's on a USB drive, is the drive plugged in?");
     if (output >= sys::largestFile(folder))
         throw ToolError(format("It comes to %s, and %s can't hold a file that large. FAT32 stops at 4 GB, so exFAT or NTFS is what it takes", formatSize(output).c_str(), folder.c_str()));
-    i64 needed = output + RoomToSpare;
+    i64 needed = output + copy + RoomToSpare;
     i64 free = sys::freeSpace(folder);
-    if (free < needed)
-        throw ToolError(format("It needs %s free in %s, and there's %s", formatSize(needed).c_str(), folder.c_str(), formatSize(free).c_str()));
+    if (free >= needed)
+        return;
+    if (copy > 0)
+        throw ToolError(format("It needs %s free in %s, %s of it for a temporary copy of its solid NSZ, and there's %s", formatSize(needed).c_str(), folder.c_str(),
+                               formatSize(copy).c_str(), formatSize(free).c_str()));
+    throw ToolError(format("It needs %s free in %s, and there's %s", formatSize(needed).c_str(), folder.c_str(), formatSize(free).c_str()));
+}
+
+i64 App::solidMemory() { return std::max<i64>(sys::spareMemory() - (256LL << 20), 0); }
+
+i64 App::temporaryCopy(const Row& row) { return row.solidBytes > 0 ? std::max<i64>(row.solidBytes - solidMemory(), 0) : 0; }
+
+/// Somewhere on the SD card, where a temporary copy goes, rather than on a USB drive.
+bool App::onTheSdCard(const std::string& path) {
+    if (remote::isRemote(path))
+        return false;
+    auto drives = _platform.drives();
+    return std::none_of(drives.begin(), drives.end(), [&](const Drive& drive) { return drive.isUsb && startsWithNoCase(path, drive.root); });
 }
 
 bool App::goesOnConsole(const Row& row) const {
@@ -390,6 +551,8 @@ App::RoomPlan App::planRoom() {
         std::string pool;
         i64 peak = 0;
         i64 change = 0;
+        /// A temporary copy on the SD card while it's worked on, wherever the game goes, which is gone again afterwards.
+        i64 copy = 0;
         std::string tooLarge;
     };
 
@@ -406,7 +569,8 @@ App::RoomPlan App::planRoom() {
     {
         sys::Lock lock(_mutex);
         for (const Row* row : visibleRowsLocked(_tab)) {
-            if (!row->ticked || !row->blocked.empty() || !row->ready)
+            // What's left as it is, the question says so, and it takes no room.
+            if (!row->ticked || !row->blocked.empty() || !row->ready || !leftAsItIsLocked(*row).empty())
                 continue;
             Item item;
             item.key = row->key;
@@ -414,6 +578,7 @@ App::RoomPlan App::planRoom() {
             // Compressed, what's made can't come to much more than what it's made from, and not compressed, it's already been worked out.
             i64 output = row->hasEstimate ? row->estimate.outputBytes + row->estimate.marginBytes : row->now + row->now / 8;
             item.peak = output + RoomToSpare;
+            item.copy = temporaryCopy(*row);
             if (goesOnConsole(*row)) {
                 bool toConsole = row->tab == TabInstalled ? row->storage == Storage::Nand : _settings.installToConsole || _consoleOnce;
                 item.pool = toConsole ? "Console" : "SD";
@@ -445,6 +610,20 @@ App::RoomPlan App::planRoom() {
         return free[pool] = bytes;
     };
 
+    // How much more it needs, and where: none if it fits.
+    auto shortOf = [&](const Item& item, std::string& where) -> i64 {
+        where = item.pool;
+        i64 missing = item.peak - freeIn(item.pool);
+        if (item.copy > 0) {
+            i64 onSd = item.copy + (item.pool == "SD" ? item.peak : RoomToSpare) - freeIn("SD");
+            if (onSd > missing) {
+                missing = onSd;
+                where = "SD";
+            }
+        }
+        return missing;
+    };
+
     RoomPlan plan;
     std::vector<bool> done(items.size(), false);
     for (bool progress = true; progress;) {
@@ -452,9 +631,9 @@ App::RoomPlan App::planRoom() {
         for (size_t i = 0; i < items.size(); i++) {
             if (done[i] || !items[i].tooLarge.empty())
                 continue;
-            i64& room = freeIn(items[i].pool);
-            if (items[i].peak <= room) {
-                room += items[i].change;
+            std::string where;
+            if (shortOf(items[i], where) <= 0) {
+                freeIn(items[i].pool) += items[i].change;
                 plan.order.push_back(items[i].key);
                 done[i] = true;
                 progress = true;
@@ -465,11 +644,13 @@ App::RoomPlan App::planRoom() {
         if (done[i])
             continue;
         plan.wontFit.push_back(items[i].name);
-        plan.mostNeeded = std::max(plan.mostNeeded, items[i].peak - freeIn(items[i].pool));
+        std::string where;
+        plan.mostNeeded = std::max(plan.mostNeeded, shortOf(items[i], where));
+        plan.countsCopy = plan.countsCopy || (where == "SD" && items[i].copy > 0);
         if (!items[i].tooLarge.empty())
             plan.reason = items[i].tooLarge;
         else if (plan.reason.empty())
-            plan.reason = items[i].pool == "Console" ? "the console" : items[i].pool == "SD" ? "the SD card" : "the USB drive";
+            plan.reason = where == "Console" ? "the console" : where == "SD" ? "the SD card" : "the USB drive";
     }
     return plan;
 }
@@ -506,17 +687,33 @@ std::vector<const char*> App::stepsOfWorkFor(const Row& row) const {
 void App::workPlannedFor(const Row& row, JobKind kind, i64 (&planned)[2]) const {
     planned[0] = row.now;
     planned[1] = 0;
+    // A game's data and the rest of it as they come out, which is all of it unpacked. For a game made one with its update, that can be half
+    // of what it takes up on the disk.
+    auto unpacked = [](const SizeEstimate& estimate) { return estimate.romFsBytes + std::max<i64>(estimate.outputBytes - estimate.romFsStoredBytes, 0); };
+    if (kind == JobKind::Checking || kind == JobKind::Extracting) {
+        // Checking reads all of it unpacked, and extracting writes it. A first look leaves the game data of a copy this compressed as it is,
+        // so for one of those, it's what the game was before, which the copy says.
+        if (row.hasEstimate)
+            planned[0] = row.estimate.alreadyCompressed ? row.now + row.estimate.freedBytes : unpacked(row.estimate);
+        return;
+    }
     if (kind != JobKind::Compressing)
         return;
-    if (!_settings.compress) {
-        // Once to check it and work out its hash tree, and once to write it.
-        planned[0] = row.now * 2;
-    } else if (row.hasEstimate && row.estimate.romFsBytes > 0) {
-        planned[0] = row.estimate.romFsBytes;
-    }
-    // A new copy of a game on the console gets all of it read back if it's being checked, and otherwise, whatever fits in memory doesn't.
     i64 output = row.hasEstimate ? row.estimate.outputBytes : row.now;
-    planned[1] = _settings.checkResult && goesOnConsole(row) ? output : std::max<i64>(output - sys::spareMemory(), 0);
+    i64 gameData = row.hasEstimate ? row.estimate.romFsBytes : row.now;
+    if (!_settings.compress) {
+        // Its game data checked and its hash tree worked out, and then all of it written, as it comes out.
+        planned[0] = gameData + output;
+    } else if (row.hasEstimate) {
+        // The game data compressed, and the rest of the game written as it is.
+        planned[0] = unpacked(row.estimate);
+    }
+    // A new copy of a game on the console gets all of it read back if it's being checked. Otherwise only compressed game data is, to work out
+    // its hash, and none of what fits in memory.
+    if (_settings.checkResult && goesOnConsole(row))
+        planned[1] = output;
+    else if (_settings.compress && gameData > 0)
+        planned[1] = std::max<i64>(output - sys::spareMemory(), 0);
     // One a first look can't vouch for is read in full first, as reading a copy back does.
     if (_settings.compress && row.hasEstimate && row.notSure && !row.byHand)
         planned[1] += row.estimate.romFsBytes > 0 ? row.estimate.romFsBytes : row.now;
@@ -647,7 +844,9 @@ void App::noteWorkLocked(const char* label, i64 done) {
 }
 
 /// How far through it all this is, going by how much has been got through and how long the rest takes at the rate it's going. Reading a byte
-/// back takes less time than compressing one, so it counts for less. Each game counts for a little on top, for all that isn't either of those.
+/// back takes less time than compressing one, so it counts for less. Each game counts for a little on top, for all that isn't either of those,
+/// which the game under way earns as its own work goes: with small games that little is much of the bar, and all of it coming at once as a game
+/// ends would hold the bar well short of the end until the job is over.
 double App::overallLocked(double* secondsLeft) {
     constexpr double AssumedFirstPass = 24.0 * (1 << 20), AssumedSecondPass = 64.0 * (1 << 20);
     // What goes with compressing a game, which has nothing to do with how much of it there is. There's nothing like that to anything else.
@@ -660,6 +859,11 @@ double App::overallLocked(double* secondsLeft) {
     double second = rateOf(1, std::max(AssumedSecondPass, first * 2.5));
     double weight = first / second;
     double done = (double)_work[0].done + (double)_work[1].done * weight + _gamesFinished * GameOverhead;
+    double gamePlanned = (double)_gamePlanned[0] + (double)_gamePlanned[1] * weight;
+    if (gamePlanned > 0) {
+        double gameDone = (double)(_work[0].done - _gameDoneBefore[0]) + (double)(_work[1].done - _gameDoneBefore[1]) * weight;
+        done += std::min(gameDone / gamePlanned, 1.0) * GameOverhead;
+    }
     double total = (double)std::max(_work[0].planned, _work[0].done) + (double)std::max(_work[1].planned, _work[1].done) * weight + _jobCount * GameOverhead;
     if (total > 0)
         _overallShown = std::max(_overallShown, std::min(done / total, 1.0));
@@ -924,8 +1128,13 @@ void App::compress(const std::vector<std::string>& keys) {
                 // Back to what the game came to before it was ever compressed, for a copy an older version made.
                 found->freed = frees ? result.before - result.after + (copy.hasEstimate && copy.estimate.olderCopy ? copy.estimate.freedBytes : 0) : 0;
             }
+            // Its game files are judged by how it's installed, which may just have changed: a compressed one is done once the game is
+            // installed compressed, and stayed ticked to be installed until the app was opened again.
+            if (found->tab == TabInstalled)
+                judgeFilesOfLocked(found->application);
         }
-        if (frees && (state == RowState::Done || partly))
+        // A game left out wasn't touched, so it freed nothing: counted, it went down as freed in full.
+        if (frees && ((state == RowState::Done && !leftOut) || partly))
             _jobFreed += result.before - (partly ? nowBytes : result.after);
         if (!stopped) {
             result.state = leftOut ? RowState::Ready : state;
@@ -987,23 +1196,26 @@ void App::compress(const std::vector<std::string>& keys) {
 
 /// How it went, in a sentence.
 std::string App::compressSummary(double seconds) {
-    int finished = 0, failed = 0, left = 0;
+    int finished = 0, failed = 0, left = 0, notWorthIt = 0;
     i64 freed;
     {
         sys::Lock lock(_mutex);
         for (auto& r : _results) {
-            if (r.state == RowState::Done)
+            if (r.state == RowState::Done) {
                 finished++;
-            else if (r.state == RowState::Failed)
+            } else if (r.state == RowState::Failed) {
                 failed++;
-            else
+            } else {
                 left++;
+                notWorthIt += r.notWorthIt ? 1 : 0;
+            }
         }
         freed = _jobFreed;
     }
     std::string detail = finished == 1 ? format("1 game %s", verbed()) : format("%d games %s", finished, verbed());
+    // Each says why on its own line: below the minimum, or nothing to gain at all.
     if (left > 0)
-        detail += format(", %d left out as not worth it", left);
+        detail += notWorthIt == left ? format(", %d left out as not worth it", left) : format(", %d left as %s", left, left == 1 ? "it was" : "they were");
     if (failed > 0)
         detail += format(", %d couldn't be done", failed);
     if (freed > 0)
@@ -1027,6 +1239,7 @@ bool App::measureBeforeAnything(const Row& row, ResultLine& result) {
     if (Row* found = findLocked(row.key)) {
         found->hasEstimate = true;
         found->estimate = estimate;
+        found->measureAgain = false;
         rememberEstimateLocked(*found);
         judgeLocked(*found, options);
     }
@@ -1034,11 +1247,15 @@ bool App::measureBeforeAnything(const Row& row, ResultLine& result) {
     if (judged.belowMinimum.empty())
         return false;
     result.message = judged.belowMinimum;
+    result.notWorthIt = judged.underMinimum;
     return true;
 }
 
 void App::compressOne(const Row& row, ResultLine& result, bool& leftOut) {
     ConvertOptions options = convertOptions();
+    // What it may keep of a solid NSZ in memory comes first: the new copy holds less of itself in memory, rather than leave that no room.
+    if (row.solidBytes > 0)
+        options.holdInMemory = std::max<i64>(options.holdInMemory - std::min(row.solidBytes, solidMemory()), 0);
     checkStop();
 
     // Installing something that's already compressed only takes copying it across. What's installed already, made by an older version, can
@@ -1064,11 +1281,11 @@ void App::compressOne(const Row& row, ResultLine& result, bool& leftOut) {
             rememberEstimateLocked(*found);
         }
     }
-    // An installed game that's compressed already, by its developer or by this version, has nothing to gain, whoever ticked it, as on the
-    // other versions. Read to be made again, one its developer compressed was turned down as damaged, which it isn't.
-    if (row.tab == TabInstalled && options.compress && estimate.alreadyCompressed) {
+    // An installed game compressed already by this version, or with no game data to compress, has nothing to gain, whoever ticked it, as
+    // on the other versions. One its developer compressed is made again like any other game, ticked by hand, as it's never ticked by itself.
+    if (std::string why = options.compress ? nothingToGainReason(row, estimate) : ""; !why.empty()) {
         leftOut = true;
-        result.message = estimate.byMakers ? "Compressed by its developer: nothing to gain" : "Already compressed: nothing to gain";
+        result.message = why;
         return;
     }
     // Asking for it to be installed is asking for it to be installed, whatever it would gain. One a first look can't vouch for is read in full
@@ -1084,8 +1301,9 @@ void App::compressOne(const Row& row, ResultLine& result, bool& leftOut) {
             sys::Lock lock(_mutex);
             judgeLocked(judged, options);
         }
-        // One a first look can't vouch for is read in full first, writing nothing, and done if that finds it's worth it.
-        if (judged.notSure) {
+        // One a first look can't vouch for is read in full first, writing nothing, and done if that finds it's worth it. One that reading in
+        // full can need a temporary copy on the SD card for goes by its first look, rather than have that copy written twice.
+        if (judged.notSure && temporaryCopy(row) == 0) {
             if (measureBeforeAnything(row, result)) {
                 leftOut = true;
                 return;
@@ -1093,9 +1311,10 @@ void App::compressOne(const Row& row, ResultLine& result, bool& leftOut) {
             sys::Lock lock(_mutex);
             if (Row* found = findLocked(row.key))
                 estimate = found->estimate;
-        } else if (!judged.belowMinimum.empty()) {
+        } else if (!judged.notSure && !judged.belowMinimum.empty()) {
             leftOut = true;
             result.message = judged.belowMinimum;
+            result.notWorthIt = judged.underMinimum;
             return;
         }
     }
@@ -1118,13 +1337,35 @@ static i64 sizeHintFor(const SizeEstimate& estimate, i64 titleBytes) {
     return expected + expected / 16;
 }
 
+/// Where a file the app saves goes: the name given if nothing's there, or else the same with " (2)", " (3)" and on before ".nsp", as the PC
+/// versions do. What's there already is somebody's, and may well be what this is being made from, such as an original game named the way this
+/// names what it makes. A card that won't say whether a name is free stops it there, rather than anything being written over.
+static std::string freeOutputPath(const std::string& folder, const std::string& fileName) {
+    constexpr int MostCopies = 999;
+    size_t dot = fileName.rfind('.');
+    std::string stem = dot == std::string::npos ? fileName : fileName.substr(0, dot);
+    std::string extension = dot == std::string::npos ? std::string() : fileName.substr(dot);
+    for (int copy = 1; copy <= MostCopies; copy++) {
+        std::string path = joinPath(folder, copy == 1 ? fileName : format("%s (%d)%s", stem.c_str(), copy, extension.c_str()));
+        switch (sys::presence(path)) {
+            case sys::Presence::Missing:
+                return path;
+            case sys::Presence::There:
+                break;
+            case sys::Presence::CantTell:
+                throw ToolError("Couldn't tell whether '" + path + "' is there already, so nothing was saved over it. Try again in a moment");
+        }
+    }
+    throw ToolError(format("%s has %d files called '%s' already, with a number after it. Delete some, or choose another NSP folder", folder.c_str(), MostCopies, stem.c_str()));
+}
+
 void App::compressInstalled(const Row& row, const SizeEstimate& estimate, const ConvertOptions& options, ResultLine& result) {
     if (!replacesInstalled()) {
         std::string folder = nspFolder();
         needRoomIn(folder, estimate.outputBytes + estimate.marginBytes);
         auto loaded = loadGame(row.application);
         for (auto& job : loaded->set->jobs) {
-            std::string path = joinPath(folder, outputFileName(job, *loaded->set, options));
+            std::string path = freeOutputPath(folder, outputFileName(job, *loaded->set, options));
             NspOutput nsp(path, (int)job.contents.size(), sizeHintFor(estimate, job.inputBytes));
             TitleConverter(options, _keyset).run(job, nsp);
             result.after += nsp.outputBytes();
@@ -1187,7 +1428,8 @@ void App::buildExtracted(const Row& row, const SizeEstimate& estimate, const Con
     }
     std::string folder = nspFolder();
     needRoomIn(folder, estimate.outputBytes + estimate.marginBytes);
-    std::string path = joinPath(folder, game.outputFileName(options));
+    // Beside where it was extracted from, the game it came from may well be, under this very name.
+    std::string path = freeOutputPath(folder, game.outputFileName(options));
     NspOutput nsp(path, game.contentCount(), sizeHintFor(estimate, game.inputBytes));
     TitleConverter(options, _keyset).build(game, nsp);
     result.after = nsp.outputBytes();
@@ -1200,10 +1442,15 @@ void App::compressFiles(const Row& row, const SizeEstimate& estimate, const Conv
     OpenedJobs opened = openJobs(row);
     bool installing = goesOnConsole(row);
     std::string folder = nspFolder();
+    // A temporary copy of a solid NSZ goes on the SD card, beside the new copy if that's where it goes too.
+    i64 copy = temporaryCopy(row);
+    bool besideIt = installing ? installTarget() == Storage::Sd : onTheSdCard(folder);
     if (installing)
-        needRoom(installTarget(), estimate.outputBytes);
+        needRoom(installTarget(), estimate.outputBytes, besideIt ? copy : 0);
     else
-        needRoomIn(folder, estimate.outputBytes + estimate.marginBytes);
+        needRoomIn(folder, estimate.outputBytes + estimate.marginBytes, besideIt ? copy : 0);
+    if (copy > 0 && !besideIt)
+        needRoom(Storage::Sd, 0, copy);
     for (const TitleJob* job : opened.jobs) {
         checkStop();
         if (installing) {
@@ -1218,11 +1465,7 @@ void App::compressFiles(const Row& row, const SizeEstimate& estimate, const Conv
             result.after += job->inputBytes;
             continue;
         }
-        std::string name = joinPath(folder, outputFileName(*job, *opened.set, options));
-        // What's there already is somebody's, and may well be what this is being made from.
-        std::string path = name;
-        for (int copy = 1; sys::exists(path); copy++)
-            path = name.substr(0, name.size() - 4) + (copy == 1 ? std::string(" (repacked).nsp") : format(" (repacked %d).nsp", copy));
+        std::string path = freeOutputPath(folder, outputFileName(*job, *opened.set, options));
         NspOutput nsp(path, (int)job->contents.size(), sizeHintFor(estimate, job->inputBytes));
         TitleConverter(options, _keyset).run(*job, nsp);
         result.after += nsp.outputBytes();
@@ -1571,11 +1814,71 @@ void App::uninstall(const Row& row) {
     }
 }
 
+/// What the console goes by is its record of a game, not what the game's own files say, so that's all that changes. A power cut leaves the
+/// record as it was or as it's meant to be, as the console writes it whole.
+void App::fixMarks(const std::vector<std::string>& keys) {
+    std::vector<std::string> looked;
+    workThrough(keys, "Not fixed", [&](const Row& row, ResultLine& result) {
+        sink().progress("Fixing it", 0, 1, 0);
+        InstalledGame game = _console->describe(row.application);
+        if (!game.blocked.empty())
+            throw ToolError(game.blocked);
+        looked.push_back(row.key);
+        judgeMark(game);
+        // Fixed already, or changed since: there's nothing it says that it shouldn't.
+        if (!game.markedIncomplete) {
+            result.outcome = "Nothing to fix";
+            return;
+        }
+        const InstalledMeta* base = nullptr;
+        for (auto& meta : game.metas)
+            base = meta.key.type == Cnmt::MetaApplication ? &meta : base;
+        Bytes record = _console->getMeta(base->storage, base->key);
+        if (record.size() < 8)
+            throw ToolError("Its record isn't one the console would have, so it's been left as it is");
+        record[6] &= (u8)~Cnmt::AttributeCompacted;
+        _console->setMeta(base->storage, base->key, record);
+        // The version installed is the one it has to be happy with, as after compressing. The game starts without it, so a no isn't a failure.
+        try {
+            _console->setLaunchVersion(row.application, base->key.version);
+        } catch (const ToolError& e) {
+            logLine(row.name + ": couldn't tell the console which version to start: " + e.what());
+        }
+        result.outcome = "Fixed";
+        logLine("Fixed " + row.name + ": its record no longer says it needs its update");
+    }, [&](int failed, double seconds) { return failed == 0 ? format("Done in %s.", formatElapsed(seconds).c_str()) : failed == 1 ? std::string("One of them couldn't be fixed.") : format("%d of them couldn't be fixed.", failed); });
+
+    // What the list says goes by what's there now.
+    for (auto& key : looked) {
+        u64 application = 0;
+        {
+            sys::Lock lock(_mutex);
+            Row* found = findLocked(key);
+            if (!found)
+                continue;
+            application = found->application;
+        }
+        try {
+            InstalledGame now = _console->describe(application);
+            judgeUpdateOver(now);
+            judgeMark(now);
+            sys::Lock lock(_mutex);
+            if (Row* found = findLocked(key)) {
+                applyContents(*found, now);
+                _listChanged = true;
+                _dirty = true;
+            }
+        } catch (const ToolError& e) {
+            logLine(format("%016llx can't be read: %s", (unsigned long long)application, e.what()));
+        }
+    }
+}
+
 /// The folder of an extracted game, a file at a time, as with thousands of them, all at once would look like it had got stuck.
 void App::deleteFolder(const std::string& path) {
-    // Whatever the list says, this only ever goes for what's plainly a game.
-    if (!ExtractedGame::isOne(path))
-        throw ToolError("This folder no longer looks like a game, so it's been left alone");
+    // Whatever the list says, this only ever goes for what's plainly a game: a question the system won't answer doesn't count as a yes.
+    if (sys::presence(path + "/exefs/main.npdm") != sys::Presence::There || sys::presence(path + "/control/control.nacp") != sys::Presence::There)
+        throw ToolError("This folder no longer looks like a game, or the system wouldn't say just now, so it's been left alone");
     std::vector<std::string> folders{path};
     std::vector<std::pair<std::string, i64>> files;
     i64 total = 0;

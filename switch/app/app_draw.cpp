@@ -484,7 +484,8 @@ App::ShownRow App::shownLocked(const Row& row) const {
         shown.second = row.blocked;
         shown.secondKind = ShownRow::Faint;
     } else if (row.state == RowState::Failed) {
-        shown.second = row.message;
+        // In a few plain words, which the failure as it's said, under About this game, doesn't always manage.
+        shown.second = plainReason(row.message);
         shown.secondKind = ShownRow::Bad;
     } else if (row.state == RowState::Done) {
         shown.second = row.freed > 0 ? format("%s. %s freed", _settings.compress ? "Compressed" : "Repacked", formatSize(row.freed).c_str()) : "Done" + whichFile;
@@ -503,12 +504,17 @@ App::ShownRow App::shownLocked(const Row& row) const {
         bool installed = row.tab == TabInstalled;
         shown.second = row.hasEstimate && row.estimate.byMakers ? "Compressed by its developer" + whichFile
                      : freed > 0 ? format(installed ? "Compressed, %s freed" : "Compressed, %s smaller", formatSize(freed).c_str()) + whichFile
-                     : installed ? "Nothing to gain: it's already as small as it gets" : "Already compressed" + whichFile;
+                     : installed ? "Nothing to gain: no game data to compress" : "Already compressed" + whichFile;
         shown.secondKind = ShownRow::Good;
     } else if (row.hasEstimate && row.estimate.olderCopy && isDoneLocked(row)) {
-        // Done as it was, until compressing it again is sure to be worth it: what it freed, whatever a first look or Measure said of more.
+        // Done as it was, until compressing it again is sure to be worth it: what it freed, and the columns what making it again would save.
         shown.second = row.estimate.freedBytes > 0 ? format("Compressed by an older version, %s freed", formatSize(row.estimate.freedBytes).c_str()) : "Compressed by an older version";
         shown.secondKind = ShownRow::Good;
+    } else if (row.hasEstimate && row.estimate.byMakers && row.belowMinimum.empty() && !row.notSure && _settings.compress) {
+        // Its developer compressed it, and making it again here is worth it, which the columns say: to do, but only ever ticked by hand, as
+        // its updates then need its original. Not worth it, or not sure yet, it says so as any other game does, below.
+        shown.second = whichFile.empty() ? std::string("Compressed by its developer: updating it then needs its original") : "Compressed by its developer" + whichFile;
+        shown.secondKind = ShownRow::Warn;
     } else if (!row.belowMinimum.empty()) {
         shown.second = whichFile.empty() ? row.belowMinimum : row.belowMinimum.substr(0, row.belowMinimum.find(':')) + whichFile;
         shown.secondKind = ShownRow::Warn;
@@ -527,23 +533,51 @@ App::ShownRow App::shownLocked(const Row& row) const {
     shown.now = formatSize(row.hasEstimate && row.estimate.packedBytes > 0 ? row.estimate.inputBytes : row.now);
     if (row.state == RowState::Working) {
         // Read in full, it takes a while, so it says that's what's going on.
-        shown.status = row.hasEstimate && !row.estimate.measured && _analystMeasuring ? "Measuring" : "Looking at it";
+        // A game being read in full is still "Measuring" while it waits for first looks in the middle of it.
+        shown.status = row.hasEstimate && (!row.estimate.measured || row.measureAgain) && (_analystMeasuring || _lookingWhileMeasuring) ? "Measuring" : "Looking at it";
     } else if (toInstall) {
         // Nothing to save, as it's compressed already: what's left is putting it on the console.
         shown.status = "Ready to install";
+        shown.after = shown.now;
+        shown.saved = "Nothing more";
+        shown.nothing = true;
     } else if (compressed) {
+        // "Nothing" alone, beside what it freed and under a heading of Saved, would read as if compressing it had saved nothing.
         shown.status = "(tick)";
+        shown.after = shown.now;
+        shown.saved = "Nothing more";
+        shown.nothing = true;
     } else if (row.notSure) {
         // A first look can't vouch for it, so there's no figure to give until it's measured.
         shown.saved = "Not sure";
+        shown.notSure = true;
     } else if (row.hasEstimate) {
-        // One that would come out larger says by how much, below zero and in red, ticked or not. Otherwise it's what it's sure to save,
-        // and what it comes to with that, so the two add up.
-        shown.after = formatSize(row.estimate.mostBytes());
-        shown.saved = formatSize(row.estimate.sureSavedBytes());
-        double fraction = row.estimate.sureSavedFraction();
-        shown.share = row.estimate.savedBytes() < 0 && fraction > -0.005 ? format("%.1f%%", fraction * 100) : format("%.0f%%", fraction * 100);
+        // What it's sure to save, and what it comes to with that, so the two add up. One that would come out larger says by how much, below
+        // zero and in red, when that's a fact about it (sureToGrow).
+        bool grows = row.estimate.sureToGrow(_settings.compress) && !row.estimate.olderCopy && !row.estimate.byMakers;
+        // Sure to gain under half a percent, as the figure shown would say, is nothing to gain, as its line says: a figure of a few kilobytes
+        // is only the margin of error.
+        bool tiny = _settings.compress && row.estimate.sureSavedFraction() < NothingToGain;
+        if ((row.estimate.sureSavedBytes() > 0 && !tiny) || grows) {
+            shown.after = formatSize(row.estimate.mostBytes());
+            shown.saved = formatSize(row.estimate.sureSavedBytes());
+            // Under 1%, to a tenth, as a whole number would say 0% beside what it saves.
+            double fraction = row.estimate.sureSavedFraction();
+            shown.share = fraction > -0.01 && fraction < 0.01 ? format("%.1f%%", fraction * 100) : format("%.0f%%", fraction * 100);
+        } else if (_settings.compress && !row.estimate.measured) {
+            // A first look can't say a game saves nothing, as for one its developer compressed, made again here: it may save more, which
+            // reading it in full finds out.
+            shown.saved = "Not sure";
+            shown.notSure = true;
+        } else {
+            // Measured, or nothing to compress: it saves nothing, or only the margin of error, at the size it is. 0 B or a figure below zero
+            // misled, and no figure at all looked like one still to come.
+            shown.after = shown.now;
+            shown.saved = "Nothing";
+            shown.nothing = true;
+        }
     } else if (!blocked && row.state != RowState::Failed) {
+        // Not looked at yet, so nothing is known about it.
         shown.after = shown.saved = "\xE2\x80\x93";
     }
     return shown;
@@ -576,9 +610,9 @@ void App::drawRow(Canvas& c, const Row& row, int y) {
         c.textRight(_font, BarRight, number, shown.status, 16.5f, row.ticked ? t.accent : t.dim, row.ticked);
     } else if (compressed) {
         drawTick(c, BarRight - 13.0f, y + RowH / 2.0f, 13, true, true);
-    } else if (row.notSure) {
+    } else if (shown.notSure) {
         c.textRight(_font, SavedRight, number, shown.saved, 16.5f, row.ticked ? t.text : t.dim);
-    } else if (row.hasEstimate) {
+    } else if (row.hasEstimate && !shown.nothing) {
         bool wanted = row.belowMinimum.empty();
         bool grows = row.estimate.savedBytes() < 0;
         Color strong = grows ? t.bad : !row.ticked ? t.dim : wanted ? t.accent : t.warn;
@@ -586,9 +620,14 @@ void App::drawRow(Canvas& c, const Row& row, int y) {
         c.textRight(_font, SavedRight, number, shown.saved, 16.5f, strong, true);
         c.textRight(_font, BarRight, mid - 4, shown.share, 16.5f, strong, true);
         drawBar(c, Rect{BarX, (int)(mid + 6), BarRight - BarX, 6}, row.estimate.sureSavedFraction(), strong);
-    } else if (!shown.after.empty()) {
+    } else if (!shown.after.empty() && !shown.nothing) {
         c.textRight(_font, AfterRight, number, shown.after, 16.5f, t.faint);
         c.textRight(_font, SavedRight, number, shown.saved, 16.5f, t.faint);
+    }
+    // Sure to save nothing, compressed already or not: the size it stays at, and that in words, beside its tick or what's left to do.
+    if (shown.nothing) {
+        c.textRight(_font, AfterRight, number, shown.after, 16.5f, main);
+        c.textRight(_font, SavedRight, number, shown.saved, 16.5f, blocked ? t.faint : t.dim);
     }
 }
 
@@ -928,7 +967,10 @@ void App::drawOverviewCard(Canvas& c, int tab, const OverviewCard& card, const O
         bool button = primaryLine(card) >= 0;
         float center = body.x + body.w / 2.0f, mid = body.y + body.h / 2.0f - (button ? 40 : 0);
         drawTick(c, center, mid - 22, 22, true, true);
-        c.textCenter(_font, center, mid + 30, "Everything here is done", 20, t.text, true);
+        // A game that won't start isn't done with, whatever compressing has left, which the line under it says.
+        bool wontStart = std::any_of(card.lines.begin(), card.lines.end(), [](const OverviewLine& line) { return line.kind == OverviewLine::WontStart; });
+        const char* said = !wontStart ? "Everything here is done" : _settings.compress ? "Nothing left to compress here" : "Nothing left to repack here";
+        c.textCenter(_font, center, mid + 30, said, 20, t.text, true);
     }
 
     for (int index = 0; index < (int)layout.stops.size(); index++) {
@@ -977,6 +1019,11 @@ void App::drawOverviewCard(Canvas& c, int tab, const OverviewCard& card, const O
                     // A question in a ring: what a first look couldn't say.
                     c.strokeRound(Rect{(int)glyph - 10, (int)mid - 10, 20, 20}, 10, 2, t.accent);
                     c.textCenter(_font, glyph, mid + 5.5f, "?", 15, t.accent, true);
+                } else if (line.kind == OverviewLine::WontStart || line.kind == OverviewLine::Developer) {
+                    // Something wrong, which can be put right, or worth knowing before it's done: an exclamation mark in a ring, in the colour
+                    // of a warning.
+                    c.strokeRound(Rect{(int)glyph - 10, (int)mid - 10, 20, 20}, 10, 2, t.warn);
+                    c.textCenter(_font, glyph, mid + 5.5f, "!", 15, t.warn, true);
                 } else {
                     // Down into the console: an arrow in a ring.
                     c.strokeRound(Rect{(int)glyph - 10, (int)mid - 10, 20, 20}, 10, 2, t.accent);
@@ -984,18 +1031,20 @@ void App::drawOverviewCard(Canvas& c, int tab, const OverviewCard& card, const O
                     c.line(glyph - 4, mid + 1.5f, glyph, mid + 5.5f, 2.0f, t.accent);
                     c.line(glyph + 4, mid + 1.5f, glyph, mid + 5.5f, 2.0f, t.accent);
                 }
-                if (line.kind == OverviewLine::ToInstall) {
-                    // A on it installs them, which it says where the arrow to open the list would be.
-                    const char* does = "Install";
+                if (line.kind == OverviewLine::ToInstall || line.kind == OverviewLine::WontStart) {
+                    // A on it installs them, or offers to fix them, which it says where the arrow to open the list would be.
+                    const char* does = line.kind == OverviewLine::ToInstall ? "Install" : "Fix";
                     float word = _font.measure(does, 16, true);
                     c.textFit(_font, r.x + 52.0f, mid + 6, line.text, 18, r.w - 52 - 40.0f - word, t.text);
                     c.textRight(_font, (float)(r.right() - 20), mid + 6, does, 16, t.accent, true);
                 } else if (line.kind == OverviewLine::NotSure) {
-                    // How long it has left, where the arrow would be. A on it says what it is.
-                    float left = line.sub.empty() ? 0 : _font.measure(line.sub, 15);
+                    // How long it has left, where the arrow would be, worked out as it's drawn, as it goes down while a game is read. A on it
+                    // says what it is.
+                    std::string sub = _settings.thorough && !line.sub.empty() ? measureTimeLocked(line.tab) : line.sub;
+                    float left = sub.empty() ? 0 : _font.measure(sub, 15);
                     c.textFit(_font, r.x + 52.0f, mid + 6, line.text, 18, r.w - 52 - 40.0f - left, t.text);
-                    if (!line.sub.empty())
-                        c.textRight(_font, (float)(r.right() - 20), mid + 6, line.sub, 15, t.dim);
+                    if (!sub.empty())
+                        c.textRight(_font, (float)(r.right() - 20), mid + 6, sub, 15, t.dim);
                 } else {
                     c.textFit(_font, r.x + 52.0f, mid + 6, line.text, 18, r.w - 52 - 50.0f, t.text);
                     chevron(r, focused);
@@ -1065,9 +1114,10 @@ void App::drawOverviewFooter(Canvas& c) {
     constexpr float Width = 440;
     JobKind kind = _jobKind;
     if (_analystRunning) {
-        c.textFit(_font, Margin, Line1, (_analystMeasuring ? "Measuring " : "Analyzing ") + _analysisTitle, 17, Width, t.text, true);
-        drawBar(c, Rect{Margin, (int)Line2 - 10, 300, 5}, _analysisCount > 0 ? (double)std::max(_analysisIndex - 1, 0) / _analysisCount : 0, t.accent);
-        c.text(_font, Margin + 312, Line2 - 3, format("%d of %d", _analysisIndex, _analysisCount), 14.5f, t.dim);
+        AnalysisShown a = analysisShownLocked();
+        c.textFit(_font, Margin, Line1, (a.measuring ? "Measuring " : "Analyzing ") + a.title, 17, Width, t.text, true);
+        drawBar(c, Rect{Margin, (int)Line2 - 10, 300, 5}, a.fraction, t.accent);
+        c.text(_font, Margin + 312, Line2 - 3, format("%d of %d", a.index, a.count), 14.5f, t.dim);
     } else if (kind == JobKind::Starting || kind == JobKind::Scanning) {
         int tab = _scanningTab;
         c.text(_font, Margin, Line1, tab == TabFiles ? "Looking for game files" : "Looking at what's installed", 17, t.text, true);
@@ -1122,15 +1172,17 @@ void App::drawFooter(Canvas& c, const std::vector<Row*>& rows) {
     // A list that hasn't come up yet may only be waiting for another one to give way. What's being analyzed for another list is that list's business.
     bool scanningThis = _scanningTab == _tab && kind == JobKind::Scanning;
     bool looking = kind == JobKind::Starting || scanningThis || !_scanned[_tab];
-    bool analyzing = _analystRunning && _analyzingTab == _tab && !looking;
+    // While first looks are taken in the middle of measuring, it's the measuring that's shown (analysisShownLocked).
+    AnalysisShown a = analysisShownLocked();
+    bool analyzing = _analystRunning && a.tab == _tab && !looking;
     // What's going on for another list, as there's otherwise no telling anything is.
     static const char* const ListNames[] = {"installed games", "game files"};
     bool scanningOther = kind == JobKind::Scanning && _scanningTab != _tab && _scanningTab >= 0 && _scanningTab < TabCount;
     std::string elsewhere;
     if (scanningOther)
         elsewhere = std::string("Also looking through ") + ListNames[_scanningTab.load()];
-    else if (_analystRunning && _analyzingTab != _tab)
-        elsewhere = (_analystMeasuring ? "Also measuring " : "Also analyzing ") + _analysisTitle;
+    else if (_analystRunning && a.tab != _tab)
+        elsewhere = (a.measuring ? "Also measuring " : "Also analyzing ") + a.title;
 
     int ticked = 0, unknown = 0, notSure = 0;
     i64 saved = 0;
@@ -1149,9 +1201,9 @@ void App::drawFooter(Canvas& c, const std::vector<Row*>& rows) {
     }
 
     if (analyzing) {
-        c.textFit(_font, Margin, Line1, (_analystMeasuring ? "Measuring " : "Analyzing ") + _analysisTitle, 17, Width, t.text, true);
-        drawBar(c, Rect{Margin, (int)Line2 - 10, 300, 5}, _analysisCount > 0 ? (double)std::max(_analysisIndex - 1, 0) / _analysisCount : 0, t.accent);
-        c.text(_font, Margin + 312, Line2 - 3, format("%d of %d", _analysisIndex, _analysisCount), 14.5f, t.dim);
+        c.textFit(_font, Margin, Line1, (a.measuring ? "Measuring " : "Analyzing ") + a.title, 17, Width, t.text, true);
+        drawBar(c, Rect{Margin, (int)Line2 - 10, 300, 5}, a.fraction, t.accent);
+        c.text(_font, Margin + 312, Line2 - 3, format("%d of %d", a.index, a.count), 14.5f, t.dim);
     } else if (looking) {
         const char* what = !rows.empty() ? "Bringing the list up to date" : _tab == TabInstalled ? "Looking at what's installed" : "Looking for game files";
         c.text(_font, Margin, Line1, what, 17, t.text, true);
@@ -1160,7 +1212,7 @@ void App::drawFooter(Canvas& c, const std::vector<Row*>& rows) {
         if (scanningOther)
             second = std::string("After ") + ListNames[_scanningTab.load()];
         else if (_analystRunning)
-            second += (second.empty() ? "" : Dot) + std::string("Also analyzing ") + _analysisTitle;
+            second += (second.empty() ? "" : Dot) + std::string(a.measuring ? "Also measuring " : "Also analyzing ") + a.title;
         c.textFit(_font, Margin, Line2, second, 14.5f, Width, t.dim);
     } else if (!rows.empty()) {
         c.text(_font, Margin, Line1, format("%d of %d ticked", ticked, (int)rows.size()), 17, t.text, true);
@@ -1528,7 +1580,7 @@ void App::drawJob(Canvas& c) {
     sys::Lock lock(_mutex);
     JobKind kind = _jobKind;
     c.text(_font, Margin, 47, kind == JobKind::Extracting ? "Extracting" : kind == JobKind::Checking ? "Checking" : kind == JobKind::Removing ? "Removing"
-                            : verbing(), 24, t.text, true);
+                            : kind == JobKind::Fixing ? "Fixing" : verbing(), 24, t.text, true);
     if (_jobCount > 1)
         c.textRight(_font, ScreenW - Margin, 47, format("Game %d of %d", std::max(_jobIndex, 1), _jobCount), 17, t.dim);
     c.fill(Rect{0, TopBarH, ScreenW, 1}, t.line);
@@ -1675,10 +1727,11 @@ void App::drawJob(Canvas& c) {
 
     c.fill(Rect{0, FooterY, ScreenW, 1}, t.line);
     bool replacing = _jobSteps.size() > 2;
-    c.textWrapped(_font, Margin, 686, replacing ? (_settings.checkResult ? "The original stays until the new copy has been checked. If the power goes, it's put right next time this opens." : "The original stays until the new copy has been written. If the power goes, it's put right next time this opens.") : "The original isn't changed.", 15, 880, 21, t.dim, 2);
+    c.textWrapped(_font, Margin, 686, replacing ? (_settings.checkResult ? "The original stays until the new copy has been checked. If the power goes, it's put right next time this opens." : "The original stays until the new copy has been written. If the power goes, it's put right next time this opens.")
+                                    : kind == JobKind::Fixing ? "Only the console's record of each game changes. Its files stay as they are." : "The original isn't changed.", 15, 880, 21, t.dim, 2);
 
     std::vector<Hint> hints;
-    if (kind == JobKind::Removing)
+    if (kind == JobKind::Removing || kind == JobKind::Fixing)
         hints.clear();
     else if (stopAsked())
         hints.push_back({"B", "Stopping", [] {}, false});
@@ -1765,7 +1818,11 @@ void App::drawResults(Canvas& c) {
         }
         std::string heading = failed > 0 ? format("%d done, %d couldn't be", done, failed) : format("%d done", done);
         c.text(_font, (float)(card.x + 24), card.y + 38.0f, heading, 19, t.text, true);
-        c.textRight(_font, (float)(card.right() - 24), card.y + 38.0f, failed > 0 ? "What went wrong first" : "Biggest saving first", 15, t.dim);
+        // The order only goes by saving when something saved: fixing, removing, checking or extracting doesn't.
+        bool anySaved = std::any_of(_results.begin(), _results.end(), [](const ResultLine& r) { return r.state == RowState::Done && r.after > 0 && r.after < r.before; });
+        const char* sortedBy = failed > 0 ? "What went wrong first" : anySaved ? "Biggest saving first" : "";
+        if (*sortedBy)
+            c.textRight(_font, (float)(card.right() - 24), card.y + 38.0f, sortedBy, 15, t.dim);
 
         // What went wrong first, then the biggest saving, then the rest as they came.
         std::vector<int> order((size_t)count);

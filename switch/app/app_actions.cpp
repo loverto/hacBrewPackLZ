@@ -260,7 +260,10 @@ void App::setView(View view) {
     if (_view[tab] == view)
         return;
     auto before = visibleRowsLocked(tab);
-    if (!before.empty()) {
+    // A view without the game, only gone through, with the pointer still at its top where the change put it, keeps the game to go back to:
+    // right twice from To do to Everything goes through Done.
+    bool goneThrough = _anchorKept[tab] && _focus[tab] == 0;
+    if (!before.empty() && !goneThrough) {
         int focus = std::max(0, std::min(_focus[tab], (int)before.size() - 1));
         _viewAnchor[tab] = before[(size_t)focus]->key;
         _anchorOnScreen[tab] = focus * (double)RowH - _scroll[tab];
@@ -282,6 +285,7 @@ void App::setView(View view) {
     }
     double most = std::max(0.0, (double)count * RowH - ListH);
     _focus[tab] = std::max(found, 0);
+    _anchorKept[tab] = found < 0 && !key.empty();
     _focusSeen[tab] = _focus[tab];
     _scroll[tab] = found < 0 ? 0.0 : std::max(0.0, std::min(most, found * (double)RowH - onScreen));
     _focusShown = _focus[tab];
@@ -337,7 +341,7 @@ u64 App::overviewKeyLocked() const {
     mix(_rows.size());
     for (auto& row : _rows) {
         mix((u64)row.tab | (u64)row.state << 4 | (u64)row.ticked << 8 | (u64)row.hasEstimate << 9 | (u64)row.ready << 10 | (u64)row.blocked.empty() << 11 |
-            (u64)row.tiny << 12 | (u64)row.storage << 16 | (u64)(row.hasEstimate && row.estimate.alreadyCompressed) << 24);
+            (u64)row.tiny << 12 | (u64)row.storage << 16 | (u64)(row.hasEstimate && row.estimate.alreadyCompressed) << 24 | (u64)row.markedIncomplete << 25);
         mix((u64)row.now);
         mix(row.hasEstimate ? (u64)row.estimate.outputBytes ^ (u64)row.estimate.inputBytes << 1 : 0);
         mix(row.application ^ row.titleId << 1 ^ (u64)row.gameVersion << 7);
@@ -365,10 +369,29 @@ const App::Overview& App::overviewLocked() {
     return _overviewCache;
 }
 
-/// About how long reading all of these takes: about as long as the SD card takes to read them, as that's what it mostly waits on.
-static std::string measureTime(i64 bytes) {
-    constexpr double ReadPerSecond = 70.0 * (1 << 20);
-    int minutes = (int)ceil((double)bytes / ReadPerSecond / 60);
+/// What reading a game's data in full takes, in bytes a second: what this console has done since the app opened, starting from what one was
+/// seen to do, as if it had done that for half a minute. Reading games installed on the SD card, a console measured about 54 MB/s, and with
+/// every block compressed it's about half that.
+double App::measureRateLocked(bool exact) const {
+    constexpr double Seen[2] = {54.0 * (1 << 20), 27.0 * (1 << 20)};
+    constexpr double PriorSeconds = 30;
+    int i = exact ? 1 : 0;
+    return (Seen[i] * PriorSeconds + _measuredBytes[i]) / (PriorSeconds + _measuredSeconds[i]);
+}
+
+/// About how long reading what's left takes, on one list: each game's data at the speed this console reads it, less what's been read of the
+/// one being measured, so the time goes down as it reads, however big the game.
+std::string App::measureTimeLocked(int tab) {
+    double seconds = 0;
+    for (auto& row : _rows) {
+        if (row.tab != tab || !unmeasuredLocked(row))
+            continue;
+        double bytes = (double)row.measureBytes();
+        if (row.state == RowState::Working && _analystRunning && _analystMeasuring)
+            bytes -= (double)measuringDoneLocked();
+        seconds += std::max(bytes, 0.0) / measureRateLocked(row.measuredExactly());
+    }
+    int minutes = (int)ceil(seconds / 60);
     return minutes <= 1 ? "about a minute" : minutes < 60 ? format("about %d minutes", minutes) : format("about %d h %d min", minutes / 60, minutes % 60);
 }
 
@@ -379,7 +402,7 @@ App::Overview App::workOutOverviewLocked() {
     JobKind kind = _jobKind;
     i64 frees = 0, smaller = 0;
     bool anyAtLeast = false;
-    int tickedAll = 0, toDoAll = 0, doneAll = 0;
+    int tickedAll = 0, toDoAll = 0, doneAll = 0, wontStartAll = 0;
     bool looking = false;
     for (int tab = 0; tab < TabCount; tab++) {
         OverviewCard& card = o.cards[tab];
@@ -400,26 +423,25 @@ App::Overview App::workOutOverviewLocked() {
         looking = looking || scanning;
         bool savesNsps = tab == TabFiles && !installsGameFiles();
         bool canInstall = savesNsps && _console && _settings.compress && _platform.firmwareReadsCompression();
-        int all = 0, toDo = 0, ticked = 0, done = 0, unknown = 0, notSure = 0;
+        int all = 0, toDo = 0, ticked = 0, done = 0, unknown = 0, notSure = 0, wontStart = 0, developer = 0;
         i64 saved = 0, now = 0, known = 0, freed = 0;
         bool atLeast = false;
         std::vector<const Row*> savers;
         std::vector<std::string> toInstall;
         int unmeasured = 0;
-        i64 unmeasuredBytes = 0;
         for (auto& row : _rows) {
             if (row.tab != tab)
                 continue;
             all++;
+            if (row.markedIncomplete && row.blocked.empty() && row.state != RowState::Working)
+                wontStart++;
             if (inViewLocked(row, View::Everything)) {
                 card.games++;
                 card.bytes += row.now;
             }
             // What analysis hasn't read in full yet, which it goes on to.
-            if (unmeasuredLocked(row)) {
+            if (unmeasuredLocked(row))
                 unmeasured++;
-                unmeasuredBytes += row.estimate.romFsBytes > 0 ? row.estimate.romFsBytes : row.now;
-            }
             if (inViewLocked(row, View::Done)) {
                 done++;
                 // What compressing has freed so far, which each copy says.
@@ -438,6 +460,9 @@ App::Overview App::workOutOverviewLocked() {
             // What a first look can't vouch for has a line of its own, which measures it.
             if (row.hasEstimate && row.notSure && row.blocked.empty())
                 notSure++;
+            // So does what its developer compressed that's worth compressing again, as it's left unticked: its updates then need its original.
+            if (!row.ticked && row.blocked.empty() && row.hasEstimate && row.estimate.byMakers && !row.estimate.alreadyCompressed && !row.notSure && _settings.compress)
+                developer++;
             if (!row.ticked || !row.blocked.empty())
                 continue;
             ticked++;
@@ -487,6 +512,14 @@ App::Overview App::workOutOverviewLocked() {
         } else if (toDo > 0) {
             add(OverviewLine::ToDo, format("%d %s, none ticked", toDo, toDo == 1 ? "game" : "games"), "Open the list to tick the ones to do");
         }
+        // What its developer compressed, worth compressing again but not ticked, first of what's at the bottom, as it's to do: A opens the list,
+        // where each says why it isn't ticked.
+        if (developer > 0)
+            add(OverviewLine::Developer, developer == 1 ? std::string("1 compressed by its developer, not ticked")
+                                                        : format("%d compressed by their developer, not ticked", developer));
+        // Copies an older version left saying they need their update come first of what's at the bottom, as those games don't start at all.
+        if (wontStart > 0)
+            add(OverviewLine::WontStart, format("%d won't start as %s", wontStart, wontStart == 1 ? "it is" : "they are"));
         // Thorough, how far reading every game in full has got. Quick, the games a first look can't vouch for, which stay as they are unless
         // they're ticked, and which Thorough would read.
         if (_settings.compress && (_settings.thorough ? unmeasured > 0 : notSure > 0)) {
@@ -495,8 +528,9 @@ App::Overview App::workOutOverviewLocked() {
             OverviewLine& line = add(OverviewLine::NotSure, text);
             line.acts = true;
             line.count = _settings.thorough ? unmeasured : notSure;
+            // Worked out again each time it's drawn, as it goes down while a game is read.
             if (_settings.thorough)
-                line.sub = measureTime(unmeasuredBytes);
+                line.sub = measureTimeLocked(tab);
         }
         if (!toInstall.empty()) {
             OverviewLine& line = add(OverviewLine::ToInstall, format("%d compressed, not installed", (int)toInstall.size()));
@@ -518,6 +552,7 @@ App::Overview App::workOutOverviewLocked() {
         tickedAll += ticked;
         toDoAll += toDo;
         doneAll += done;
+        wontStartAll += wontStart;
     }
 
     // The one number that matters most: space freed on the console, or else how much smaller game files come out.
@@ -529,6 +564,9 @@ App::Overview App::workOutOverviewLocked() {
         o.headline = "Looking at your games";
     else if (_analystRunning)
         o.headline = "Working out what you can save";
+    // With nothing to free, a game that won't start matters more than anything else that could be said.
+    else if (wontStartAll > 0)
+        o.headline = wontStartAll == 1 ? "1 game won't start as it is" : format("%d games won't start as they are", wontStartAll);
     else if (tickedAll > 0)
         o.headline = tickedAll == 1 ? "1 game is ready" : format("%d games are ready", tickedAll);
     else if (toDoAll > 0)
@@ -628,6 +666,8 @@ void App::pressOverviewStop(const OverviewStop& stop, const OverviewLine& line) 
                 actOnOverviewLine(line);
             else if (stop.kind == OverviewStop::Line && line.kind == OverviewLine::NotSure)
                 explainMeasuring(line.tab);
+            else if (stop.kind == OverviewStop::Line && line.kind == OverviewLine::WontStart)
+                askToFixMarks();
             else
                 openOverviewLine(line);
             break;
@@ -732,19 +772,43 @@ void App::toggleSource(bool& source) {
     lookElsewhere();
 }
 
-/// Forgets what was worked out for what's ticked, or for everything if nothing is, so that it gets worked out again.
+/// Forgets what was worked out for what's ticked, or for everything if nothing is, so that it gets worked out again. A list being looked
+/// through gives way first, as what it comes up with goes by what's known, and so does the analyst if it's working on one of these. A game
+/// being read in full that isn't one of them goes on, and these get their first looks in the middle of it (firstLooksWhileMeasuring): giving
+/// way, it would start over.
 void App::analyzeAgain() {
-    quietenWorker();
+    if (_jobKind == JobKind::Scanning) {
+        _scanStop = true;
+        _worker.join();
+    }
+    // What's ticked on the list, or all of it if nothing is, and whether anything was.
+    auto chosenLocked = [this](bool& anyTicked) {
+        auto rows = visibleRowsLocked(_tab);
+        anyTicked = std::any_of(rows.begin(), rows.end(), [](const Row* row) { return row->ticked && row->blocked.empty(); });
+        std::vector<Row*> chosen;
+        for (auto* row : rows) {
+            if (row->blocked.empty() && (!anyTicked || row->ticked))
+                chosen.push_back(row);
+        }
+        return chosen;
+    };
+    bool anyTicked = false, workingOnOne = false;
+    {
+        sys::Lock lock(_mutex);
+        for (auto* row : chosenLocked(anyTicked))
+            workingOnOne = workingOnOne || row->state == RowState::Working;
+    }
+    if (workingOnOne)
+        stopAnalyst();
     int count = 0;
     {
         sys::Lock lock(_mutex);
-        auto rows = visibleRowsLocked(_tab);
-        bool anyTicked = std::any_of(rows.begin(), rows.end(), [](const Row* row) { return row->ticked && row->blocked.empty(); });
-        for (auto* row : rows) {
-            if (!row->blocked.empty() || (anyTicked && !row->ticked))
-                continue;
+        for (auto* row : chosenLocked(anyTicked)) {
             _cache.erase(cacheKey(*row));
             _previousAnswers.erase(cacheKey(*row));
+            // It keeps its place until its new answer, rather than the list going by name until every game on it has one.
+            if (row->hasEstimate)
+                row->kept = Row::Kept{gainRank(*row), row->estimate.sureSavedFraction(), isCompressed(*row)};
             row->hasEstimate = false;
             row->belowMinimum.clear();
             row->byHand = false;
@@ -756,7 +820,6 @@ void App::analyzeAgain() {
             count++;
         }
         _cacheChanged = true;
-        _sortedByGain[_tab] = false;
         sortRowsLocked();
         _dirty = true;
     }
@@ -1023,19 +1086,42 @@ std::vector<std::string> App::notSureKeysLocked(int tab, bool readyOnly) {
     return keys;
 }
 
-/// Whether reading a game in full would say more than its first look did: not once it's measured, compressed already, or packed with something
-/// stronger, which is a fact about the file, nor what isn't to be done at all.
+/// Whether reading a game in full would say more than its first look did: not once it's measured, compressed already, or sure to grow, which
+/// is a fact about the file, nor what isn't to be done at all.
 bool App::unmeasuredLocked(const Row& row) {
-    // The one being read in full counts too, until it's done.
-    if (!row.hasEstimate || row.estimate.measured || row.estimate.alreadyCompressed || !row.blocked.empty() || !row.ready ||
+    // The one being read in full counts too, until it's done. One under 1 GB measured before those were measured exactly is read once more.
+    if (!row.hasEstimate || (row.estimate.measured && !row.measureAgain) || row.estimate.alreadyCompressed || !row.blocked.empty() || !row.ready ||
         (row.state != RowState::Ready && row.state != RowState::Working))
         return false;
-    // As the not-sure rule has it: compressing never makes game data more than a fraction of a percent bigger.
-    constexpr double GrowsForSure = 0.01;
-    if (row.estimate.savedFraction() < -GrowsForSure && !row.estimate.olderCopy)
+    // Growing on a first look's say is no fact: such games, compressed, came to a few kilobytes less, so they're measured like any other. An
+    // NSZ made into a file, compared with that file, does grow.
+    if (row.estimate.sureToGrow(_settings.compress))
         return false;
-    // A copy an older version made waits under Done, and is measured all the same.
-    return inViewLocked(row, View::ToDo) || (row.estimate.olderCopy && inViewLocked(row, View::Done));
+    // Nor is one that reading in full can need a temporary copy on the SD card for: a number isn't worth wearing the card for.
+    if (temporaryCopy(row) > 0)
+        return false;
+    // Wherever it's shown: what's under Done, such as a copy an older version made or one its developer compressed, is measured all the same.
+    return inViewLocked(row, View::Everything);
+}
+
+std::string App::nothingToGainReason(const Row& row, const SizeEstimate& estimate) {
+    if (row.tab != TabInstalled || !estimate.alreadyCompressed)
+        return "";
+    // One its developer compressed is worked out like any other game now, so this is only one remembered from before.
+    if (estimate.byMakers)
+        return "Compressed by its developer: nothing to gain";
+    return estimate.freedBytes > 0 ? "Already compressed: nothing to gain" : "Nothing to gain: no game data to compress";
+}
+
+/// What's compressed already by this version, or has no game data to compress, has nothing to gain whoever ticked it. One ticked by itself
+/// that's settled as not worth it is left out too, as the job would leave it out. One ticked by hand otherwise is done whatever it saves.
+std::string App::leftAsItIsLocked(const Row& row) {
+    if (!_settings.compress || !row.hasEstimate)
+        return "";
+    std::string why = nothingToGainReason(row, row.estimate);
+    if (why.empty() && !row.byHand && !_installNow && !row.notSure && !row.belowMinimum.empty() && !compressedToInstallLocked(row))
+        why = row.belowMinimum;
+    return why;
 }
 
 bool App::firstLooksLeftLocked() {
@@ -1077,6 +1163,7 @@ std::vector<std::string> App::measureKeysLocked(int tab) {
 void App::explainMeasuring(int tab) {
     int left = 0, doubtful = 0;
     i64 bytes = 0;
+    std::string time;
     {
         sys::Lock lock(_mutex);
         for (auto& row : _rows) {
@@ -1084,25 +1171,26 @@ void App::explainMeasuring(int tab) {
                 continue;
             left++;
             doubtful += row.notSure ? 1 : 0;
-            bytes += row.estimate.romFsBytes > 0 ? row.estimate.romFsBytes : row.now;
+            bytes += row.measureBytes();
         }
+        time = measureTimeLocked(tab);
     }
     auto dialog = std::make_unique<Dialog>();
     if (_settings.thorough) {
         dialog->title = "Measuring for exact figures";
-        dialog->paragraphs.push_back("A first look at each game is quick, but only reading all of it says exactly what it saves. That goes on by itself while the app is "
-                                     "open, the games it could change the answer for first, ticking the ones worth it, and gives way to anything you start. Nothing "
-                                     "is written but what it finds.");
+        dialog->paragraphs.push_back("A first look at each game is quick, but only reading all of it says what it saves: to the byte for a game under 1 GB, and "
+                                     "within a fraction of a percent for a bigger one. That goes on by itself while the app is open, the games it could change the "
+                                     "answer for first, ticking the ones worth it, and gives way to anything you start. Nothing is written but what it finds.");
         if (left > 0)
-            dialog->paragraphs.push_back(format("%d %s left on this list, %s, which takes %s.", left, left == 1 ? "game is" : "games are", formatSize(bytes).c_str(),
-                                                measureTime(bytes).c_str()));
+            dialog->paragraphs.push_back(format("%d %s left on this list, %s of game data, which takes %s at the speed it's reading.", left,
+                                                left == 1 ? "game is" : "games are", formatSize(bytes).c_str(), time.c_str()));
         dialog->paragraphs.push_back("Turned off, games a first look can't vouch for stay unticked, and are left as they are unless you tick them. Analysis, in "
                                      "Settings, turns it back on.");
         dialog->choices.push_back({"Keep measuring", nullptr});
         dialog->choices.push_back({"Turn it off", [this] {
             _settings.thorough = false;
             saveSettings();
-            if (_analystRunning && _analystMeasuring)
+            if (_analystRunning && _analystStartedMeasuring)
                 stopAnalyst();
             _dirty = true;
         }});
@@ -1128,20 +1216,35 @@ void App::explainMeasuring(int tab) {
     _dirty = true;
 }
 
+/// Said after what more needs to be free, when that's for a temporary copy as well as the game.
+static const char* const CopyCounted = " That includes room for a temporary copy while a game packed solid is worked on.";
+
 void App::askToCompress(bool toConsole) {
     if (_workerRunning)
         return;
     if (askAboutGamesWithoutUpdates())
         return;
 
-    int count = 0, unknown = 0, extracted = 0, onConsole = 0, toFile = 0;
+    int count = 0, unknown = 0, extracted = 0, onConsole = 0, toFile = 0, developer = 0;
     i64 saved = 0;
     bool atLeast = false;
+    // What's ticked and left as it is all the same, said here rather than found out at the end, and what its developer compressed, which
+    // compressed again here needs its original to be updated.
+    std::vector<std::string> leftNames;
+    bool nothingToGain = true;
+    std::string leftWhy, developerName;
     {
         sys::Lock lock(_mutex);
         for (auto* row : visibleRowsLocked(_tab)) {
             if (!row->ticked || !row->blocked.empty())
                 continue;
+            std::string why = leftAsItIsLocked(*row);
+            if (!why.empty()) {
+                leftNames.push_back(row->name);
+                leftWhy = why;
+                nothingToGain = nothingToGain && !row->underMinimum;
+                continue;
+            }
             count++;
             extracted += row->extracted.empty() ? 0 : 1;
             if (goesOnConsole(*row))
@@ -1151,6 +1254,13 @@ void App::askToCompress(bool toConsole) {
             if (row->hasEstimate) {
                 saved += row->sureSaved();
                 atLeast = atLeast || row->estimate.atLeast();
+                // Repacked, it's unpacked, and its developer's packing is gone just the same. A game file installed with compression off goes
+                // in as it is, packing and all.
+                bool asItIs = !_settings.compress && row->tab == TabFiles && goesOnConsole(*row);
+                if (row->estimate.byMakers && !row->estimate.alreadyCompressed && !asItIs) {
+                    developer++;
+                    developerName = row->name;
+                }
             } else {
                 unknown++;
             }
@@ -1161,8 +1271,14 @@ void App::askToCompress(bool toConsole) {
     std::string word = installing ? "Install" : verb();
     std::string lower = word;
     lower[0] = (char)tolower((u8)lower[0]);
+    std::string leftSaid = leftNames.empty() ? ""
+                         : leftNames.size() == 1 ? format("%s is left as it is. %s.", leftNames[0].c_str(), leftWhy.c_str())
+                         : someNames(leftNames, 3) + (nothingToGain ? " are left as they are: they have nothing to gain." : " are left as they are, as each says on the list.");
     if (count == 0) {
-        showMessage("Nothing is ticked", "Press A on the games you want to " + lower + ", then try again.");
+        if (!leftNames.empty())
+            showMessage("Nothing to " + lower, leftSaid);
+        else
+            showMessage("Nothing is ticked", "Press A on the games you want to " + lower + ", then try again.");
         return;
     }
 
@@ -1209,7 +1325,8 @@ void App::askToCompress(bool toConsole) {
         if (tooLarge)
             showMessage("That won't fit", notFitting + ": " + plan.reason + ". FAT32 stops at 4 GB, so exFAT or NTFS is what it takes.");
         else
-            showMessage("There isn't enough room", format("%s: %s more needs to be free on %s.", notFitting.c_str(), formatSize(plan.mostNeeded).c_str(), plan.reason.c_str()));
+            showMessage("There isn't enough room", format("%s: %s more needs to be free on %s.%s", notFitting.c_str(), formatSize(plan.mostNeeded).c_str(), plan.reason.c_str(),
+                                                          plan.countsCopy ? CopyCounted : ""));
         return;
     }
 
@@ -1236,7 +1353,36 @@ void App::askToCompress(bool toConsole) {
     if (extracted > 0 && !installing)
         say(std::string(extracted == 1 ? "An NSP of the extracted game" : "An NSP of each extracted game") + " is saved in " + folder + ", and the folders aren't changed.");
     if (!notFitting.empty())
-        say(notFitting + (tooLarge ? ": " + plan.reason + ", so left out." : format(": left out, as %s more would have to be free on %s.", formatSize(plan.mostNeeded).c_str(), plan.reason.c_str())));
+        say(notFitting + (tooLarge ? ": " + plan.reason + ", so left out."
+                                   : format(": left out, as %s more would have to be free on %s.%s", formatSize(plan.mostNeeded).c_str(), plan.reason.c_str(), plan.countsCopy ? CopyCounted : "")));
+    if (!leftSaid.empty())
+        say(leftSaid);
+    // A solid NSZ with more to keep aside than there's memory for can take a temporary copy on the SD card, which is said now, as it wears the card.
+    std::vector<std::string> copyNames;
+    i64 mostCopy = 0;
+    {
+        sys::Lock lock(_mutex);
+        for (auto& key : plan.order) {
+            const Row* row = findLocked(key);
+            i64 copy = row ? temporaryCopy(*row) : 0;
+            if (copy > 0) {
+                copyNames.push_back(row->name);
+                mostCopy = std::max(mostCopy, copy);
+            }
+        }
+    }
+    if (copyNames.size() == 1)
+        say(format("%s is packed solid, so it can need a temporary copy of up to %s on the SD card while it's worked on. The copy is deleted afterwards.", copyNames[0].c_str(),
+                   formatSize(mostCopy).c_str()));
+    else if (copyNames.size() > 1)
+        say(format("%s are packed solid, so each can need a temporary copy on the SD card while it's worked on, up to %s. Each copy is deleted afterwards.",
+                   someNames(copyNames, 3).c_str(), formatSize(mostCopy).c_str()));
+    // An official update patches the bytes its developer stored, which compressing again here doesn't keep, and which can't be made again.
+    const char* again = _settings.compress ? "compressed again" : "repacked";
+    if (developer == 1)
+        say(developerName + format(" was compressed by its developer. Once it's %s here, updating it needs its original game file.", again));
+    else if (developer > 1)
+        say(format("%d of them were compressed by their developer. Once one is %s here, updating it needs its original game file.", developer, again));
     // Only what's ticked is done. Thorough, the games a first look can't vouch for that are still to be read in full may be ticked afterwards,
     // which is worth knowing before pressing it, unless they were unticked by hand. Not when what's ticked is to be installed as it is.
     int toMeasure = 0;
@@ -1289,23 +1435,54 @@ void App::askToStop() {
 }
 
 void App::askToRemove(bool allTicked) {
-    std::vector<std::string> keys, names;
+    std::vector<std::string> keys, names, others;
     bool installed = false, anyFolder = false, anyFile = false;
-    i64 bytes = 0;
+    i64 bytes = 0, rowFileBytes = 0;
     {
         sys::Lock lock(_mutex);
         auto rows = visibleRowsLocked(_tab);
         int index = _focus[_tab];
+        auto filesOf = [](const Row& row) {
+            std::vector<std::string> files{row.mainFile};
+            if (!row.updateFile.empty())
+                files.push_back(row.updateFile);
+            files.insert(files.end(), row.dlcFiles.begin(), row.dlcFiles.end());
+            return files;
+        };
+        std::set<std::string> files;
         for (int i = 0; i < (int)rows.size(); i++) {
             const Row& row = *rows[(size_t)i];
             if (allTicked ? !(row.ticked && row.blocked.empty()) : i != index)
                 continue;
             keys.push_back(row.key);
             names.push_back(row.name);
-            bytes += row.now;
             installed = installed || row.tab == TabInstalled;
             anyFolder = anyFolder || !row.extracted.empty();
-            anyFile = anyFile || (row.tab != TabInstalled && row.extracted.empty());
+            bool file = row.tab != TabInstalled && row.extracted.empty();
+            anyFile = anyFile || file;
+            if (file) {
+                rowFileBytes += row.now;
+                for (auto& path : filesOf(row))
+                    files.insert(path);
+            } else {
+                bytes += row.now;
+            }
+        }
+        // A file can hold more than one game, each a row of its own, and deleting it takes them all: they're named, and what goes is the files.
+        bool sized = !files.empty();
+        i64 fileBytes = 0;
+        for (auto& path : files) {
+            auto known = _fileIndex.find(path);
+            sized = sized && known != _fileIndex.end() && known->second.size >= 0;
+            fileBytes += sized ? known->second.size : 0;
+        }
+        bytes += sized ? fileBytes : rowFileBytes;
+        for (auto& row : _rows) {
+            if (row.tab != TabFiles || !row.extracted.empty() || std::find(keys.begin(), keys.end(), row.key) != keys.end())
+                continue;
+            auto rowFiles = filesOf(row);
+            if (std::any_of(rowFiles.begin(), rowFiles.end(), [&](const std::string& path) { return files.count(path) > 0; }))
+                others.push_back(row.name);
         }
     }
     if (keys.empty())
@@ -1318,6 +1495,9 @@ void App::askToRemove(bool allTicked) {
     // Most of a list can be ticked without anyone having ticked it, so it says exactly what's about to go.
     if (!one)
         dialog->paragraphs.push_back(someNames(names, 6) + ".");
+    if (!others.empty())
+        dialog->paragraphs.push_back(std::string(one && !anyFolder ? "Its file holds " : "Their files hold ") + someNames(others, 6) + " as well, which " +
+                                     (others.size() == 1 ? "goes" : "go") + (one && !anyFolder ? " with it." : " with them."));
     dialog->paragraphs.push_back(installed ? format("This takes %s off the console, with updates and DLC. Save data stays.", formatSize(bytes).c_str()) : format("This deletes %s. It can't be undone.", formatSize(bytes).c_str()));
     dialog->choices.push_back({one ? "Keep it" : "Keep them", nullptr});
     dialog->choices.push_back({what, [this, keys] {
@@ -1328,6 +1508,48 @@ void App::askToRemove(bool allTicked) {
     }});
     dialog->cancelChoice = 0;
     dialog->focus = 0;
+    _dialog = std::move(dialog);
+    _dirty = true;
+}
+
+/// The copies an older version left saying they need their update: why they don't start, and that fixing them changes nothing else.
+void App::askToFixMarks() {
+    std::vector<std::string> keys, names;
+    {
+        sys::Lock lock(_mutex);
+        for (auto& row : _rows) {
+            if (row.tab == TabInstalled && row.markedIncomplete && row.blocked.empty() && row.state != RowState::Working) {
+                keys.push_back(row.key);
+                names.push_back(row.name);
+            }
+        }
+    }
+    if (keys.empty())
+        return;
+    bool one = keys.size() == 1;
+    auto dialog = std::make_unique<Dialog>();
+    dialog->title = one ? names[0] + " won't start as it is" : format("%d games won't start as they are", (int)keys.size());
+    dialog->paragraphs.push_back(one ? "Version 1.4.3 or older made this copy from a game that's only whole with its update, and left it saying so. The copy is whole, but "
+                                       "the console goes by what it says: it asks for an update and won't start it."
+                                     : "Version 1.4.3 or older made these copies from games that are only whole with their update, and left them saying so. The copies "
+                                       "are whole, but the console goes by what they say: it asks for an update and won't start them.");
+    if (!one)
+        dialog->paragraphs.push_back(someNames(names, 6) + ".");
+    dialog->paragraphs.push_back(one ? "Fixing it takes that off the console's record of the game, in a moment. Nothing else changes."
+                                     : "Fixing them takes that off the console's record of each game, in a moment. Nothing else changes.");
+    dialog->choices.push_back({"Not now", nullptr});
+    dialog->choices.push_back({one ? "Fix it" : "Fix them", [this, keys] {
+        // As with what the overview's buttons do, the list it's done on is the one behind it.
+        {
+            sys::Lock lock(_mutex);
+            _tab = TabInstalled;
+            _focusShown = _focus[_tab];
+            _scrollShown = _scroll[_tab];
+        }
+        doWhenFree([this, keys] { beginJob(JobKind::Fixing, keys, [this, keys] { fixMarks(keys); }); });
+    }});
+    dialog->cancelChoice = 0;
+    dialog->focus = 1;
     _dialog = std::move(dialog);
     _dirty = true;
 }
@@ -1682,7 +1904,7 @@ App::OptionItem App::nspFolderOption(const char* section) {
 }
 
 App::OptionItem App::minimumSavingOption(const char* section) {
-    return OptionItem{section, "Minimum saving", "Games that would save less than this are left unticked, so the time goes where it gains the most. You can still tick them yourself.",
+    return OptionItem{section, "Minimum saving", "Games measured to save less than this go under Done, so the time goes where it gains the most. You can still tick them yourself.",
                       [this] { return _settings.minSaving == 0 ? std::string("Off") : format("%d%%", _settings.minSaving); },
                       [this](int direction) {
                           _settings.minSaving = nextChoice(MinSavingChoices, _settings.minSaving, direction);
@@ -1750,8 +1972,9 @@ void App::buildOptions() {
         [this] { return _settings.thorough ? std::string("Thorough") : std::string("Quick"); }, [this](int) {
             _settings.thorough = !_settings.thorough;
             saveSettings();
-            // Back to quick, measuring that was going on by itself stops, even beside a list being looked through, which picks up again.
-            if (!_settings.thorough && _analystRunning && _analystMeasuring)
+            // Back to quick, measuring that was going on by itself stops, even beside a list being looked through, which picks up again, and
+            // even while it waits for a first look in the middle of it.
+            if (!_settings.thorough && _analystRunning && _analystStartedMeasuring)
                 stopAnalyst();
             sys::Lock lock(_mutex);
             _dirty = true;
@@ -1808,6 +2031,8 @@ void App::buildOptions() {
         {
             sys::Lock lock(_logMutex);
             _log.reset();
+            _logPath.clear();
+            _logUnwritten.clear();
         }
         if (_settings.writeLog) {
             _logPosition = 0;

@@ -203,6 +203,7 @@ void App::applyContents(Row& row, const InstalledGame& game) {
     row.now = game.totalBytes();
     row.blocked = game.blocked;
     row.updateOverCopy = game.updateOverCopy;
+    row.markedIncomplete = game.markedIncomplete;
     row.fingerprint = fingerprintOf(game);
     row.ready = true;
 
@@ -234,6 +235,41 @@ void App::applyContents(Row& row, const InstalledGame& game) {
         row.blocked = "Its base game isn't installed, so it can't be rebuilt";
     if (row.blocked.empty() && row.storage == Storage::GameCard)
         row.blocked = "It's on a game card";
+}
+
+/// Why a game asks for an update before it starts is something the console keeps to itself, so the log says, once each time the app opens:
+/// every game the console won't start as it is, as it wants a newer version than the one installed (a newer one was started before, or its
+/// version list requires it), and every compressed game it knows a newer version of, which it offers first, along with Start Software.
+void App::logVersions(const std::vector<InstalledVersion>& installed) {
+    std::vector<u64> ids;
+    for (auto& game : installed)
+        ids.push_back(game.application);
+    std::vector<VersionFigures> figures;
+    try {
+        figures = _console->versionFigures(ids);
+    } catch (const ToolError& e) {
+        logLine(std::string("Couldn't ask the console which versions of its games it wants: ") + e.what());
+        return;
+    }
+    for (size_t i = 0; i < figures.size() && i < installed.size(); i++) {
+        const InstalledVersion& game = installed[i];
+        const VersionFigures& wanted = figures[i];
+        bool wontStart = wanted.launchRequired > game.version || (wanted.listed && wanted.required > game.version);
+        if (!wontStart && !(wanted.listed && wanted.newest > game.version))
+            continue;
+        // Named as on the list, where a game new to it isn't yet, and by its title ID, which a tester can look up.
+        std::string name;
+        {
+            sys::Lock lock(_mutex);
+            Row* row = findLocked(format("%016llx", (unsigned long long)game.application));
+            if (!wontStart && (!row || !isCompressed(*row)))
+                continue;
+            name = row && !row->name.empty() ? row->name + " " : std::string();
+        }
+        std::string list = wanted.listed ? format("its version list has v%u as the newest and v%u as required", wanted.newest, wanted.required) : std::string("it isn't in its version list");
+        logLine(format("%s[%016llX]: v%u installed, and the console %s: it wants v%u to start it, and %s", name.c_str(), (unsigned long long)game.application,
+                       game.version, wontStart ? "won't start it as it is" : "offers a newer version before starting it", wanted.launchRequired, list.c_str()));
+    }
 }
 
 void App::scanInstalled() {
@@ -274,6 +310,7 @@ void App::scanInstalled() {
         try {
             described[i] = _console->describe(list[i]);
             judgeUpdateOver(described[i]);
+            judgeMark(described[i]);
             readable[i] = 1;
         } catch (const ToolError& e) {
             logLine(format("%016llx can't be read: %s", (unsigned long long)list[i], e.what()));
@@ -281,6 +318,19 @@ void App::scanInstalled() {
         sys::Lock lock(_mutex);
         _jobIndex = ++gone;
     });
+
+    // The versions installed, taken before what's new is moved on, for the log once the list says what's compressed.
+    std::vector<InstalledVersion> versions;
+    for (size_t i = 0; i < list.size() && !_versionsLogged; i++) {
+        if (!readable[i] || described[i].totalBytes() == 0)
+            continue;
+        InstalledVersion installed{list[i], 0};
+        for (auto& meta : described[i].metas) {
+            if (meta.key.type == Cnmt::MetaApplication || meta.key.type == Cnmt::MetaPatch)
+                installed.version = std::max(installed.version, meta.key.version);
+        }
+        versions.push_back(installed);
+    }
 
     std::vector<InstalledGame> toRead;
     for (size_t i = 0; i < list.size(); i++) {
@@ -316,6 +366,10 @@ void App::scanInstalled() {
         }
     }
     logLine(format("%d games installed, %d of them not seen before, gone over in %.1f s", (int)list.size(), (int)toRead.size(), sys::now() - started));
+    if (!_versionsLogged) {
+        _versionsLogged = true;
+        logVersions(versions);
+    }
 
     {
         sys::Lock lock(_mutex);
@@ -435,7 +489,9 @@ App::FoundGames App::lookForGames(const std::vector<std::string>& roots) {
 
             // What's in the folder of an extracted game is that game, whatever else it may look like.
             if (has("exefs") && has("control")) {
-                i64 npdm = sys::fileSize(folder + "/exefs/main.npdm"), nacp = sys::fileSize(folder + "/control/control.nacp");
+                // An extraction that didn't finish leaves its note there, and is only part of a game, however much of one it looks like.
+                bool unfinished = std::any_of(entries.begin(), entries.end(), [](const sys::DirEntry& e) { return !e.isDirectory && equalsNoCase(e.name, ExtractedGame::NotFinished); });
+                i64 npdm = unfinished ? -1 : sys::fileSize(folder + "/exefs/main.npdm"), nacp = unfinished ? -1 : sys::fileSize(folder + "/control/control.nacp");
                 if (npdm >= 0 && nacp >= 0) {
                     i64 romFs = (i64)sys::list(folder + "/romfs", false).size();
                     sys::Lock lock(collecting);
@@ -498,6 +554,12 @@ App::FoundGames App::lookForGames(const std::vector<std::string>& roots) {
 }
 
 /// What it takes to put a game file or an extracted game on the list, which is a few small reads and an icon to decode.
+/// A problem that was only passing, such as the card turning a request down, or a folder it wouldn't let all of be read: looked at again the
+/// next time rather than remembered, which kept a game that could be read unusable until its file changed.
+static bool passingProblem(const std::string& problem) {
+    return !problem.empty() && (refusedBySystem(problem) || problem.find("Try again in a moment") != std::string::npos);
+}
+
 App::IndexedFile App::readIndexEntry(const std::string& path, i64 size, bool extracted) {
     IndexedFile entry;
     entry.size = size;
@@ -533,6 +595,7 @@ App::IndexedFile App::readIndexEntry(const std::string& path, i64 size, bool ext
                 title.icon = listIconFrom(summary.icon);
                 title.madeHere = summary.madeHere;
                 title.originalBytes = summary.originalBytes;
+                title.solidBytes = summary.solidBytes;
                 entry.titles.push_back(std::move(title));
             }
             if (!set.problems.empty())
@@ -674,7 +737,7 @@ void App::scanFiles() {
             there.insert(item.first);
             paths.push_back(item.first);
             auto known = _fileIndex.find(item.first);
-            if (known == _fileIndex.end() || known->second.size != item.second || known->second.extracted != extracted)
+            if (known == _fileIndex.end() || known->second.size != item.second || known->second.extracted != extracted || passingProblem(known->second.problem))
                 toRead.push_back(ToRead{item.first, item.second, extracted});
         };
         for (auto& file : _found.files)
@@ -719,10 +782,66 @@ void App::scanFiles() {
             saveFileIndex();
     });
 
+    copiesInNspFolder(roots, paths);
     sys::Lock lock(_mutex);
     showIndexRowsLocked(paths, true);
     logLine(format("%d game files and folders on this list, %d of them opened, gone over in %.2f s", (int)paths.size(), (int)toRead.size(), sys::now() - started));
     logWhatsDoneLocked();
+}
+
+/// With one folder chosen, what this made of its games where NSPs are saved, elsewhere, goes on the list too, as a copy saved beside its original
+/// would: otherwise a game compressed there would be to do again the next time this opens. Only copies of its games come, found by the names
+/// this gives them, without opening anything else: a game's has its title ID and [LZ4] in it, and DLC's is its own file's name with [LZ4] after.
+void App::copiesInNspFolder(const std::vector<std::string>& roots, std::vector<std::string>& paths) {
+    std::string folder = nspFolder();
+    if (_settings.filesFolder.empty() || isWithinAny(folder, roots) || !sys::isDirectory(folder))
+        return;
+    std::set<std::string> ids, names;
+    {
+        sys::Lock lock(_mutex);
+        for (auto& path : paths) {
+            auto found = _fileIndex.find(path);
+            if (found == _fileIndex.end())
+                continue;
+            for (auto& title : found->second.titles) {
+                ids.insert(format("[%016llX]", (unsigned long long)title.id));
+                if (title.linked)
+                    ids.insert(format("[%016llX]", (unsigned long long)title.linked));
+            }
+            std::string stem = fileNameOf(path);
+            stem = stem.substr(0, stem.rfind('.'));
+            if (!stem.empty())
+                names.insert(stem + (stem.back() == ']' ? "[LZ4].nsp" : " [LZ4].nsp"));
+        }
+    }
+    std::string base = folder.back() == '/' ? folder : folder + "/";
+    for (auto& entry : sys::list(folder)) {
+        if (entry.isDirectory || !FileArchive::isGameFile(entry.name) || !containsNoCase(entry.name, "[LZ4]"))
+            continue;
+        // Saved beside something of the same name, it has a number after it ("… [LZ4] (2).nsp"), or with a version before 1.5, "(repacked)".
+        std::string saved = entry.name;
+        size_t dot = saved.rfind('.'), open = dot != std::string::npos && dot > 0 && saved[dot - 1] == ')' ? saved.rfind(" (", dot) : std::string::npos;
+        if (open != std::string::npos)
+            saved = saved.substr(0, open) + saved.substr(dot);
+        bool ours = std::any_of(names.begin(), names.end(), [&](const std::string& name) { return equalsNoCase(name, entry.name) || equalsNoCase(name, saved); }) ||
+                    std::any_of(ids.begin(), ids.end(), [&](const std::string& id) { return containsNoCase(entry.name, id); });
+        std::string path = base + entry.name;
+        if (!ours || std::find(paths.begin(), paths.end(), path) != paths.end())
+            continue;
+        paths.push_back(path);
+        bool known;
+        {
+            sys::Lock lock(_mutex);
+            auto found = _fileIndex.find(path);
+            known = found != _fileIndex.end() && found->second.size == entry.size && !found->second.extracted && !passingProblem(found->second.problem);
+        }
+        if (known)
+            continue;
+        IndexedFile read = readIndexEntry(path, entry.size, false);
+        sys::Lock lock(_mutex);
+        _fileIndex[path] = std::move(read);
+        _fileIndexChanged = true;
+    }
 }
 
 /// What decides whether a game file is done, for each one whose game is installed.
@@ -915,6 +1034,8 @@ App::Row App::rowForUpdate(const IndexedCopy& update, const Row& installed) {
     row.titleId = title.linked;
     row.updateFile = *update.path;
     row.overInstalled = true;
+    // What's installed can be read in any order, and the update is read out of order.
+    row.solidBytes = title.solidBytes;
     row.fingerprint = format("%lld+%s", (long long)title.bytes, installed.fingerprint.c_str());
     row.name = !title.name.empty() ? title.name : installed.name;
     row.detail = joined({format("Update v%u for the installed game", title.version), fileNameOf(*update.path), whereIs(*update.path)}, Dot);
@@ -1032,6 +1153,8 @@ App::Row App::rowForGame(const IndexedCopy& main, const IndexedCopy* update, con
     i64 bytes = title.bytes;
     if (update) {
         row.updateFile = *update->path;
+        // Made one with its update, the game is read out of order, and so is the update itself.
+        row.solidBytes = title.solidBytes + update->title->solidBytes;
         // Together in a file with nothing else in it, the whole file is theirs.
         bytes = update->path == main.path && main.file->titles.size() == 2 ? main.file->size : bytes + update->title->bytes;
     }
@@ -1194,6 +1317,7 @@ ExtractedGame App::openExtracted(const std::string& path) {
 
 void App::judgeLocked(Row& row, const ConvertOptions& options) {
     row.belowMinimum.clear();
+    row.underMinimum = false;
     row.notSure = false;
     // A packed file, such as an NSZ, is compared with what it takes installed as it is when it's installed, as every other installer unpacks
     // it, and with the file itself when an NSP is made of it.
@@ -1203,19 +1327,23 @@ void App::judgeLocked(Row& row, const ConvertOptions& options) {
         // It won't start as it is, which matters more than whatever making its update part of it saves.
     } else if (row.hasEstimate && options.compress) {
         // A compressed game file can still be installed, which is all that's left to do with it.
+        // One its developer compressed (byMakers) is judged as any other on what making it again here saves, and is to do when that's worth
+        // it, but it's never ticked by itself, below: its updates then need its original, which its line and the question say.
         if (row.estimate.alreadyCompressed) {
             if (!compressedToInstallLocked(row))
                 row.belowMinimum = "Already compressed";
         } else if (SavingRule::notSure(row.estimate, options)) {
             // A first look can say a game is worth compressing, but not that it isn't. Measure reads it to know, and until then it isn't ticked.
             row.notSure = true;
-        } else if (row.estimate.savedBytes() < 0) {
+        } else if (row.estimate.savedFraction() < -GrowsForSure) {
+            // Only growing that's a fact gets here (sureToGrow): over its size on a first look alone, a game is not sure, above.
             row.belowMinimum = format("Nothing to gain: it would grow by %.0f%%", -row.estimate.savedFraction() * 100);
-        } else if (row.estimate.savedFraction() < NothingToGain) {
+        } else if (row.estimate.sureSavedFraction() < NothingToGain) {
             row.belowMinimum = "Nothing to gain: it's already as small as it gets";
         } else if (!SavingRule::worthCompressing(row.estimate, options)) {
             // What the rule says goes without "it" on a PC, where nothing comes before it.
-            row.belowMinimum = std::string(row.estimate.atLeast() && !row.estimate.measured ? "Left out: it's " : "Left out: it ") + SavingRule::reason(row.estimate, options);
+            row.belowMinimum = std::string(row.estimate.atLeast() && !row.estimate.measured ? "Not worth it: it's " : "Not worth it: it ") + SavingRule::reason(row.estimate, options);
+            row.underMinimum = true;
         }
     } else if (!options.compress) {
         if (row.tab == TabFiles && installsGameFiles()) {
@@ -1232,7 +1360,8 @@ void App::judgeLocked(Row& row, const ConvertOptions& options) {
         }
     }
     if (!row.byHand)
-        row.ticked = row.belowMinimum.empty() && !row.notSure && row.blocked.empty() && row.state != RowState::Done && row.state != RowState::Failed;
+        row.ticked = row.belowMinimum.empty() && !row.notSure && row.blocked.empty() && row.state != RowState::Done && row.state != RowState::Failed &&
+                     !(row.hasEstimate && row.estimate.byMakers && !row.estimate.alreadyCompressed);
 }
 
 /// Whether a game file is done, and so ticked, depends on how its game is installed, which can change after it's been judged: once the
@@ -1278,23 +1407,30 @@ void App::sortRowsLocked() {
             focused[row.tab] = row.key;
     }
 
+    // A game being worked out again keeps its place until it has a new answer (Analyze again), and only until then.
+    for (auto& row : _rows) {
+        if (row.hasEstimate)
+            row.kept = Row::Kept{};
+    }
+    auto kept = [](const Row& row) { return !row.hasEstimate && row.kept.rank >= 0; };
+
     int sort = _settings.sort;
     std::stable_sort(_rows.begin(), _rows.end(), [&](const Row& a, const Row& b) {
         if (a.tab != b.tab)
             return a.tab < b.tab;
         // What's been done is out of the way of what's still to do.
-        bool aDone = isCompressed(a), bDone = isCompressed(b);
+        bool aDone = kept(a) ? a.kept.done : isCompressed(a), bDone = kept(b) ? b.kept.done : isCompressed(b);
         if (aDone != bDone)
             return bDone;
         if (sort == 0 && _sortedByGain[a.tab]) {
-            // What gains the most for the time it takes, as on the other versions: those with a figure, then those measured first, then
-            // those left out, then those with no answer yet.
-            auto rank = [](const Row& row) { return !row.hasEstimate ? 3 : !row.belowMinimum.empty() ? 2 : row.notSure ? 1 : 0; };
+            // What gains the most for the time it takes, as on the other versions (gainRank).
+            auto rank = [&](const Row& row) { return kept(row) ? row.kept.rank : gainRank(row); };
             if (rank(a) != rank(b))
                 return rank(a) < rank(b);
             // By what each is sure to save, as the list shows it.
-            if (a.hasEstimate && a.estimate.sureSavedFraction() != b.estimate.sureSavedFraction())
-                return a.estimate.sureSavedFraction() > b.estimate.sureSavedFraction();
+            auto fraction = [&](const Row& row) { return kept(row) ? row.kept.fraction : row.estimate.sureSavedFraction(); };
+            if (rank(a) < 3 && fraction(a) != fraction(b))
+                return fraction(a) > fraction(b);
         } else if (sort == 1 && a.now != b.now) {
             return a.now > b.now;
         }
@@ -1345,9 +1481,13 @@ bool App::isDoneLocked(const Row& row) const {
         return repackGainsNothingLocked(row);
     if (row.tab == TabFiles && installsGameFiles())
         return installedCompressedLocked(row);
-    // A copy an older version made is done as it was, saying what it freed, until compressing it again is sure to be worth it, from its first
-    // look or once Measure has read it. Then it's to do, and ticked.
-    if (row.state == RowState::Ready && row.hasEstimate && row.estimate.olderCopy && (row.notSure || !row.belowMinimum.empty()))
+    // Settled, saying why: measured not worth it, nothing to gain, or compressed already, by this version, an older one or its developer, and
+    // not worth compressing again. To do keeps what's worth doing and what isn't known yet. A copy an older version made is done as it was,
+    // saying what it freed, until compressing it again is sure to be worth it, from its first look or once it's measured: then it's to do,
+    // and ticked.
+    if (row.state == RowState::Ready && row.hasEstimate && !row.belowMinimum.empty() && !row.notSure)
+        return true;
+    if (row.state == RowState::Ready && row.hasEstimate && row.estimate.olderCopy && row.notSure)
         return true;
     return isCompressed(row);
 }
@@ -1418,12 +1558,14 @@ std::vector<App::Row*> App::visibleRowsLocked(int tab) {
     return rows;
 }
 
-/// Every game on the list without an answer, ticked or not: every game gets one by itself, and one left unticked can be ticked later.
+/// Every game on the list without an answer, ticked or not, whichever view is shown: every game gets one by itself, and one left unticked
+/// can be ticked later. A game with no answer isn't under Done, so one asked to be worked out again from there would otherwise wait until
+/// To do was gone to. Games under 1 MB, while they're hidden, aren't in any view.
 std::vector<std::string> App::keysToAnalyzeLocked(int tab) {
     std::vector<std::string> keys;
-    for (auto* row : visibleRowsLocked(tab)) {
-        if (row->ready && !row->hasEstimate && row->blocked.empty() && row->state == RowState::Ready)
-            keys.push_back(row->key);
+    for (auto& row : _rows) {
+        if (row.tab == tab && !(_settings.hideSmall && row.tiny) && row.ready && !row.hasEstimate && row.blocked.empty() && row.state == RowState::Ready)
+            keys.push_back(row.key);
     }
     return keys;
 }

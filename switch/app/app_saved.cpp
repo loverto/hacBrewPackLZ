@@ -13,9 +13,9 @@ namespace {
 constexpr u32 ListMagic = 0x4C504248;  // "HBPL"
 constexpr u32 ListVersion = 3;
 constexpr u32 IndexMagic = 0x46504248;  // "HBPF"
-/// 2 has each title's display version, and 3 whether this tool made it, by what's in it rather than its name, and what it came to before, so
-/// what's known from before gets read again.
-constexpr u32 IndexVersion = 3;
+/// 2 has each title's display version, 3 whether this tool made it, by what's in it rather than its name, and what it came to before, and 4
+/// its largest stream packed solid, so what's known from before gets read again.
+constexpr u32 IndexVersion = 4;
 
 /// Whatever's saved ends with this, so anything that doesn't was cut off.
 constexpr const char* LastLine = "end\n";
@@ -191,14 +191,14 @@ std::string App::readSaved(const char* name) {
 }
 
 /// One copy and then the other, so that whenever the power goes, one of them is whole. It's only a problem if neither can be saved.
-void App::saveTwice(const char* name, const char* what, const std::string& text) {
+int App::saveTwice(const char* name, const char* what, const std::string& text) {
     std::string whole = text + LastLine;
     std::string problem;
     int saved = 0;
     for (const std::string& folder : {_platform.backupFolder(), _platform.dataFolder()}) {
         std::string path = folder + "/" + name;
         // The card can be busy for a moment, and the folder may have gone. Neither is worth troubling anyone with. The system turning a file
-        // down (2001-0106) has already been asked about again by the time it's said here (askAgainIfRefused in nx_sys.cpp).
+        // down (2001-0106) is asked about once each time (askCard in nx_sys.cpp), as each time is a chance of the console going down.
         constexpr int Tries = 3;
         for (int attempt = 1; attempt <= Tries; attempt++) {
             try {
@@ -217,6 +217,7 @@ void App::saveTwice(const char* name, const char* what, const std::string& text)
         noteSaveProblem(what, problem);
     else
         logLine(format("%s saved, %d bytes", name, (int)whole.size()));
+    return saved;
 }
 
 /// Said on the screen, once, as it's the sort of thing nobody would otherwise find out about until it's all been lost.
@@ -325,8 +326,20 @@ std::string App::cacheKey(const Row& row) const {
 
 std::string App::rebuiltKey(const std::string& fingerprint) const { return AnswerGeneration + std::string("rebuilt|") + fingerprint; }
 
+/// What's put right here is put right the same way each time this opens, so it waits to be saved with something that has really changed. Saved
+/// for that alone, both copies were written again every time the app was opened and closed, while an answer from the one before waited for its
+/// game to come up.
 void App::loadCache() {
-    forEachLine(readSaved("analysis.txt"), [this](const std::string& line) {
+    std::string saved = readSaved("analysis.txt");
+    // What both copies hold, when they hold the same, is what a save that comes out the same can leave as it is. Reading it doesn't wear the
+    // card; writing it again does.
+    _cacheOnCard.clear();
+    try {
+        if (endsProperly(saved) && readTextFile(_platform.dataFolder() + "/analysis.txt") == saved && readTextFile(_platform.backupFolder() + "/analysis.txt") == saved)
+            _cacheOnCard = saved;
+    } catch (const ToolError&) {
+    }
+    forEachLine(saved, [this](const std::string& line) {
         size_t tab = line.find('\t');
         if (tab == std::string::npos)
             return;
@@ -337,14 +350,11 @@ void App::loadCache() {
             if (key.rfind(PreviousGeneration, 0) != 0)
                 return;
             key = AnswerGeneration + key.substr(strlen(PreviousGeneration));
-            _cacheChanged = true;
         }
         bool failure = answer.rfind(RememberedFailure, 0) == 0;
         // Remembered by an earlier version, a game that wanted keys gets another go, as they may have been dumped again since.
-        if (failure && wantsKeys(answer)) {
-            _cacheChanged = true;
+        if (failure && wantsKeys(answer))
             return;
-        }
         // What the one before worked out with compression on waits for its game to come up, which says whether it's still good. With
         // compression off nothing has changed, and whether a game was rebuilt is about what's installed.
         if (!current && !failure && key.rfind(rebuiltKey(""), 0) != 0 && !endsWithNoCase(key, "|0|0")) {
@@ -366,8 +376,13 @@ void App::saveCacheLocked() {
     for (auto& entry : _previousAnswers)
         text += PreviousGeneration + entry.first.substr(strlen(AnswerGeneration)) + "\t" + entry.second + "\n";
     _cacheChanged = false;
+    // A game worked out again usually comes to what it did before, and both copies already say so.
+    if (text + LastLine == _cacheOnCard) {
+        logLine("analysis.txt not saved: it would come out the same as on the card");
+        return;
+    }
     _cacheSavedAt = sys::now();
-    saveTwice("analysis.txt", "what's been worked out", text);
+    _cacheOnCard = saveTwice("analysis.txt", "what's been worked out", text) == 2 ? text + LastLine : std::string();
 }
 
 /// With hundreds of games to get through, not after every one of them, and often enough that a power cut wouldn't lose much.
@@ -384,9 +399,10 @@ void App::rememberEstimateLocked(const Row& row) {
     // freed, whether its makers compressed it, and whether it's a copy an older version made.
     // A packed file is kept as the file itself, and what it takes installed as it is with it, whichever it's being compared with now.
     i64 input = e.packedBytes > 0 ? e.packedBytes : e.inputBytes;
-    // The last field says this version's way of telling the copies this tool made worked it out, as one that took older ones for its
-    // makers' didn't, and they're looked at once more.
-    _cache[cacheKey(row)] = format("%lld %lld %lld %lld %lld %d %d %lld %d %d %lld 1", (long long)input, (long long)e.outputBytes, (long long)e.marginBytes,
+    // The twelfth field says this version's way of telling the copies this tool made worked it out, as one that took older ones for its
+    // makers' didn't, and they're looked at once more. The thirteenth says it was worked out as games are now: one under 1 GB measured
+    // exactly, one its developer compressed worked out like any other, and a first look never taken for compressed.
+    _cache[cacheKey(row)] = format("%lld %lld %lld %lld %lld %d %d %lld %d %d %lld 1 1", (long long)input, (long long)e.outputBytes, (long long)e.marginBytes,
                                    (long long)e.romFsBytes, (long long)e.romFsStoredBytes, e.alreadyCompressed ? 1 : 0, e.measured ? 1 : 0, (long long)e.freedBytes,
                                    e.byMakers ? 1 : 0, e.olderCopy ? 1 : 0, (long long)e.installedBytes);
     _previousAnswers.erase(cacheKey(row));
@@ -443,14 +459,18 @@ bool App::recallEstimateLocked(Row& row) {
         return false;
     }
     long long input, output, margin, romfs, stored, freed = 0, installed = 0;
-    int compressed, measured = 0, byMakers = 0, olderCopy = 0, told = 0;
-    int fields = sscanf(remembered->second.c_str(), "%lld %lld %lld %lld %lld %d %d %lld %d %d %lld %d", &input, &output, &margin, &romfs, &stored, &compressed, &measured,
-                        &freed, &byMakers, &olderCopy, &installed, &told);
+    int compressed, measured = 0, byMakers = 0, olderCopy = 0, told = 0, asNow = 0;
+    int fields = sscanf(remembered->second.c_str(), "%lld %lld %lld %lld %lld %d %d %lld %d %d %lld %d %d", &input, &output, &margin, &romfs, &stored, &compressed,
+                        &measured, &freed, &byMakers, &olderCopy, &installed, &told, &asNow);
     if (fields < 6)
         return false;
     // A compressed game remembered from before copies were told apart as they are now is looked at once more: it may be a copy an older
     // version made, which can come out smaller made again, it says what it freed, and copies made before 1.4 were taken for their makers'.
     if (compressed && fields < 12)
+        return false;
+    // So is an installed one its developer compressed, which is now worked out like any other game, and one only taken for compressed as a
+    // first look put a part of it under half a percent, which held game data it hadn't compressed.
+    if (compressed && fields < 13 && row.tab == TabInstalled && (byMakers || romfs > 0))
         return false;
     row.hasEstimate = true;
     row.estimate = SizeEstimate{input, output, margin, romfs, stored, compressed != 0};
@@ -462,6 +482,8 @@ bool App::recallEstimateLocked(Row& row) {
         row.estimate.packedBytes = input;
         row.estimate.installedBytes = installed;
     }
+    // Measured before games under 1 GB were measured exactly: its figures stand until it's read once more, in turn.
+    row.measureAgain = measured && !compressed && fields < 13 && row.now < MeasureExactlyBelow;
     return true;
 }
 
@@ -609,6 +631,7 @@ void App::loadFileIndex() {
                 title.icon = reader.icon();
                 title.madeHere = reader.number() != 0;
                 title.originalBytes = reader.big();
+                title.solidBytes = reader.big();
                 entry.titles.push_back(std::move(title));
             }
             _fileIndex.emplace(std::move(file), std::move(entry));
@@ -654,6 +677,7 @@ void App::saveFileIndex() {
                 writer.icon(title.icon);
                 writer.number(title.madeHere ? 1 : 0);
                 writer.big(title.originalBytes);
+                writer.big(title.solidBytes);
             }
         }
     }

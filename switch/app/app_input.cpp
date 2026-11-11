@@ -81,8 +81,8 @@ void App::update(const InputState& input, double dt) {
                 updateMain(pressed, input, dt);
                 break;
             case Screen::Job:
-                // Half a game removed is of no use to anyone, and it doesn't take long.
-                if ((pressed & ButtonB) && !stopAsked() && _jobKind != JobKind::Removing)
+                // Half a game removed is of no use to anyone, and it doesn't take long. Fixing takes a moment a game.
+                if ((pressed & ButtonB) && !stopAsked() && _jobKind != JobKind::Removing && _jobKind != JobKind::Fixing)
                     askToStop();
                 break;
             case Screen::Results:
@@ -186,7 +186,7 @@ void App::showWhatsWaiting() {
 void App::catchUpWithDrives() {
     _drivesChanged = _platform.drivesChanged() || _drivesChanged;
     JobKind running = _jobKind;
-    bool jobRunning = running == JobKind::Compressing || running == JobKind::Extracting || running == JobKind::Checking || running == JobKind::Removing;
+    bool jobRunning = running == JobKind::Compressing || running == JobKind::Extracting || running == JobKind::Checking || running == JobKind::Removing || running == JobKind::Fixing;
     if (!_drivesChanged || jobRunning)
         return;
     _drivesChanged = false;
@@ -218,7 +218,7 @@ void App::catchUpWithPcs() {
         _pcsChanged = remote::peersChanged() || _pcsChanged;
     }
     JobKind running = _jobKind;
-    bool jobRunning = running == JobKind::Compressing || running == JobKind::Extracting || running == JobKind::Checking || running == JobKind::Removing;
+    bool jobRunning = running == JobKind::Compressing || running == JobKind::Extracting || running == JobKind::Checking || running == JobKind::Removing || running == JobKind::Fixing;
     if (!_pcsChanged || jobRunning)
         return;
     _pcsChanged = false;
@@ -672,6 +672,10 @@ App::Snapshot App::snapshot() {
         s.menuFocus = _menu->focus;
     }
     sys::Lock lock(_mutex);
+    if (_analystRunning) {
+        AnalysisShown a = analysisShownLocked();
+        s.analysisLine = format("%s%s, %d of %d", a.measuring ? "Measuring " : "Analyzing ", a.title.c_str(), a.index, a.count);
+    }
     s.updateState = _updateState;
     s.sortedBy = sortDescription();
     s.tickHint = tickActionLabel(nextTickActionLocked());
@@ -744,7 +748,7 @@ App::Snapshot App::snapshot() {
     for (int tab = 0; tab < TabCount; tab++)
         s.views[tab] = viewName(_view[tab]);
     s.overview = _overview;
-    static const char* const kinds[] = {"Looking", "ToDo", "ToInstall", "Done", "Nothing", "NotSure"};
+    static const char* const kinds[] = {"Looking", "ToDo", "ToInstall", "Done", "Nothing", "NotSure", "WontStart", "Developer"};
     const Overview& overview = overviewLocked();
     s.headline = overview.headline;
     for (auto& card : overview.cards) {

@@ -17,8 +17,9 @@ const HelpTopic HelpTopics[] = {
     {"A game won't start",
      "Compressed games need firmware 12.0.0 or newer, and sigpatches. Without them, the console says the game is damaged or asks "
      "for a system update.\n\nAn official update installed over a compressed game stops it starting, as an update only fits the "
-     "original game it was made for. That game is on Installed games, to do: compressing it makes the update part of it.\n\nIf it's "
-     "neither, report the problem, with the game and the error code.",
+     "original game it was made for. That game is on Installed games, to do: compressing it makes the update part of it.\n\nA game "
+     "version 1.4.3 or older made from one that's only whole with its update can ask for an update and not start, though it's whole. "
+     "The overview says so, and Fix there puts it right.\n\nIf it's none of these, report the problem, with the game and the error code.",
      "a-game-wont-start"},
     {"Updating a compressed game",
      "An update installed over a compressed game stops it starting until it's made part of it, which compressing that game on "
@@ -37,21 +38,113 @@ const HelpTopic HelpTopics[] = {
      "missing-tickets"},
     {"Why some games barely shrink",
      "Many newer games are already packed tightly, or keep most of their data where compression doesn't reach. Each game's saving "
-     "is worked out before anything's done, and games under the minimum saving, in Settings, are left unticked. One a first look "
-     "isn't sure of may save more: Thorough analysis reads every game in full by itself while the app is open, those first, and ticks "
-     "the ones worth it.",
+     "is worked out before anything's done. One a first look isn't sure of may save more: Thorough analysis reads every game in "
+     "full by itself while the app is open, those first, and ticks the ones worth it. One that saves less than the minimum saving, "
+     "in Settings, goes under Done, saying why.",
      "games-that-barely-shrink"},
     {"Installing from a PC or phone",
      "Run Send to Switch on the PC, or in the Android app, on the same Wi-Fi as the Switch. Its games come up on Game files: tick "
-     "them and press X. From Windows, a USB cable works too, with the WinUSB driver from Zadig.",
+     "them and press X. A USB cable works too: from Windows with the WinUSB driver from Zadig, and from Linux or a Mac with libusb, "
+     "as the PC app's Help says.",
      "sending-games-to-the-switch"},
     {"Where things are",
      "NSPs this saves go to sdmc:/hacBrewPackLZ, unless Settings says somewhere else. The log is "
-     "sdmc:/switch/hacBrewPackLZ/log.txt, and a report goes beside it. Game files leaves out the system's folders and apps' "
-     "own things deep in switch: Where to look, in the + menu, says which, and can look through one folder all the way down.",
+     "sdmc:/switch/hacBrewPackLZ/log.txt, or log-other.txt beside it while the console won't let that name be made, and a report goes "
+     "beside it. Game files leaves out the system's folders and apps' own things deep in switch: Where to look, in the + menu, says which, "
+     "and can look through one folder all the way down.",
      "where-things-are"},
 };
 const size_t HelpTopicCount = sizeof(HelpTopics) / sizeof(HelpTopics[0]);
+
+/// What the file system's own error code (2002-NNNN) in a failure means, where nothing in its words says: each number, or range of them, as
+/// the system's list of them has it. The first code with a meaning goes; null if there's none. As Help.FileSystemCodeReason on the PC.
+static const char* plainForFileSystemCode(const std::string& failure) {
+    for (size_t at = failure.find("(2002-"); at != std::string::npos; at = failure.find("(2002-", at + 6)) {
+        if (at + 11 > failure.size() || failure[at + 10] != ')')
+            continue;
+        int code = 0;
+        bool digits = true;
+        for (size_t i = at + 6; i < at + 10; i++) {
+            digits = digits && failure[i] >= '0' && failure[i] <= '9';
+            code = code * 10 + (failure[i] - '0');
+        }
+        if (!digits)
+            continue;
+        if (code == 1)
+            return "A file it needed isn't there any more.";
+        if (code == 7)
+            return "A file it needed was in use. Try again.";
+        if (code >= 30 && code <= 45)
+            return "There isn't enough free space.";
+        if (code == 1004)
+            return "This game's ticket is missing.";
+        if (code >= 2000 && code <= 2499)
+            return "The SD card couldn't be reached. Check it's in properly.";
+        if (code >= 2500 && code <= 2999)
+            return "The game card couldn't be read. Check it's in properly.";
+        if (code >= 3200 && code <= 3499)
+            return "There isn't enough memory.";
+        if (code >= 3500 && code <= 3999)
+            return "The console's own storage couldn't be reached. Restart it.";
+        // The SD card's FAT itself, before the rest of what says data is corrupted.
+        if (code >= 4681 && code <= 4699)
+            return "The SD card's file system is damaged. Check it on a PC.";
+        if (code >= 4000 && code <= 4999)
+            return "The game's file is damaged.";
+    }
+    return nullptr;
+}
+
+std::string plainReason(const std::string& failure) {
+    auto has = [&](const char* text) { return failure.find(text) != std::string::npos; };
+    // The card's own trouble first, as some of it says "damaged" too.
+    if (has("file system it was writing to is damaged"))
+        return "The SD card's file system is damaged. Check it on a PC.";
+    if (has("(2001-0123)"))
+        return "The SD card stopped answering. Open the app again.";
+    if (has("(2001-0106)") || has("(2001-0105)"))
+        return "The SD card was busy. Try again.";
+    // Before anything the firmware's own error, which follows, could be taken for (Replacer::checkConsole, checkNewCopy).
+    if (has("firmware won't read compressed games"))
+        return "This console's firmware can't read compressed games.";
+    if (has("doesn't read back the same"))
+        return "The SD card may be failing. Check it on a PC.";
+    if (has("differently from"))
+        return "The new copy didn't come out right, so the original stays.";
+    if (has("isn't a readable NCA3") || has("header_key"))
+        return "Your keys can't open this game.";
+    if (has("not in your keys") || has("not in the keyset"))
+        return "Your keys are too old for this game.";
+    if (has("needs a title key") || has("personalized ticket"))
+        return "This game's ticket is missing.";
+    // A hash check that fails where an update is laid over its game can be either, as the failure says, so this says so too.
+    if (has("doesn't belong to this base game"))
+        return "The game's file is damaged, or its update is for another version.";
+    // An update over a game compressed or repacked with an earlier update in it and no map, which that update's file or the original game makes
+    // up for (checkUpdateFits). A saved error from before can still say it "doesn't fit it by itself".
+    if (has("in it already, so it doesn't have all of the original game") || has("doesn't fit it by itself"))
+        return "This update needs the earlier update, or the original game.";
+    // A game compressed or repacked that doesn't have all of the original game an update needs. Saved errors from before can still say "the
+    // compressed copy doesn't have", or that the update "doesn't fit the compressed copy".
+    if (has("compressed game doesn't have") || has("repacked game doesn't have") || has("game that's installed doesn't have") ||
+        has("compressed copy doesn't have") || has("doesn't fit the compressed copy"))
+        return "This update needs the original game.";
+    if (has("can't be added to the game that's installed") || has("doesn't fit the game that's installed"))
+        return "The game is damaged, or this update is for another version.";
+    if (has("enough room") || has("not enough space"))
+        return "There isn't enough free space.";
+    if (has("enough memory") || has("enough free memory"))
+        return "There isn't enough memory.";
+    if (has("can't be found any more"))
+        return "The PC it was on stopped sharing it.";
+    // The system's own code, where the words don't say.
+    if (const char* coded = plainForFileSystemCode(failure))
+        return coded;
+    if (has("damaged") || has("hash check failed") || has("doesn't match") || has("lies outside") || has("cut short") || has("BKTR") ||
+        has("ended earlier than expected"))
+        return "The game's file is damaged.";
+    return "Something went wrong. About this game says what.";
+}
 
 std::string withNextStep(const std::string& failure) {
     auto has = [&](const char* text) { return failure.find(text) != std::string::npos; };
@@ -62,8 +155,10 @@ std::string withNextStep(const std::string& failure) {
         next = "Update the console's firmware, then dump your keys again with Lockpick_RCM.";
     else if (has("needs a title key") || has("personalized ticket"))
         next = "Use a copy of the game that has its ticket, or open this app on the system the game was bought on.";
-    else if (has("doesn't belong to this base game") || has("the compressed copy doesn't have"))
-        next = "If the game was compressed with an earlier update in it before version 1.5, or its developer compressed it, the original game is needed for this update.";
+    // "a part", as a game compressed or repacked says when it doesn't have one an update reads, in this wording or the one before 1.5. An update
+    // that can't be made part of an installed game says "parts", with what to do already.
+    else if (has("doesn't belong to this base game") || has("a part of the original game that the"))
+        next = "If the game was compressed or repacked with an earlier update in it before version 1.5, or its developer compressed it, the original game is needed for this update.";
     else if (has("BKTR") || has("damaged") || has("doesn't match") || has("lies outside the file") || has("cut short"))
         next = "Dump or download it again, and check that an update is for this game's version.";
     else if (has("Something unexpected went wrong"))
@@ -517,17 +612,9 @@ void App::saveReport(const std::string& said) {
 }
 
 /// Rebuilt by this tool means generation 0 keys, the only ones it writes, along with either compressed data, which no game that old
-/// has, or a version of its own, which only comes from an update made part of it. Read once a game, and remembered.
-bool App::updatedOverRebuilt(const InstalledGame& game) {
-    const InstalledMeta* base = nullptr;
-    bool patched = false;
-    for (auto& meta : game.metas) {
-        if (meta.key.type == Cnmt::MetaApplication)
-            base = &meta;
-        else if (meta.key.type == Cnmt::MetaPatch)
-            patched = true;
-    }
-    if (!base || !patched || base->storage == Storage::GameCard || !_console || _keyset.empty())
+/// has, or a version of its own, which only comes from an update made part of it.
+bool App::rebuiltHere(const InstalledGame& game, const InstalledMeta& base) {
+    if (base.storage == Storage::GameCard || !_console || _keyset.empty())
         return false;
     std::string key = rebuiltKey(fingerprintOf(game));
     {
@@ -537,16 +624,16 @@ bool App::updatedOverRebuilt(const InstalledGame& game) {
             return found->second == "1";
     }
     bool rebuilt = false;
-    for (auto& content : base->contents) {
+    for (auto& content : base.contents) {
         if (content.type != Cnmt::ContentTypeProgram)
             continue;
         try {
             TicketStore none(_keyset);
-            NcaFile nca(_console->openContent(base->storage, content.id, content.size), content.id.hex() + ".nca", _keyset, none);
+            NcaFile nca(_console->openContent(base.storage, content.id, content.size), content.id.hex() + ".nca", _keyset, none);
             bool compressed = false;
             for (int i = 0; i < NcaFile::SectionCount; i++)
                 compressed = compressed || (nca.section(i) && nca.section(i)->hasCompression());
-            rebuilt = nca.generationIndex() == 0 && (compressed || base->key.version > 0);
+            rebuilt = nca.generationIndex() == 0 && (compressed || base.key.version > 0);
         } catch (const ToolError& e) {
             // Not remembered, as it may read next time.
             logLine(format("%016llx's program couldn't be read to see if it's been rebuilt: %s", (unsigned long long)game.applicationId, e.what()));
@@ -558,6 +645,54 @@ bool App::updatedOverRebuilt(const InstalledGame& game) {
     _cache[key] = rebuilt ? "1" : "0";
     saveCacheSoonLocked();
     return rebuilt;
+}
+
+bool App::updatedOverRebuilt(const InstalledGame& game) {
+    const InstalledMeta* base = nullptr;
+    bool patched = false;
+    for (auto& meta : game.metas) {
+        if (meta.key.type == Cnmt::MetaApplication)
+            base = &meta;
+        else if (meta.key.type == Cnmt::MetaPatch)
+            patched = true;
+    }
+    return base && patched && rebuiltHere(game, *base);
+}
+
+/// Before version 1.5, a copy rebuilt from a game that's only whole with its update kept saying so, as that game does, so the console asks
+/// for an update and won't start it. With an update installed, it has what it asks for: an update over a copy is for judgeUpdateOver.
+void App::judgeMark(InstalledGame& game) {
+    if (!game.blocked.empty())
+        return;
+    const InstalledMeta* base = nullptr;
+    for (auto& meta : game.metas) {
+        if (meta.key.type == Cnmt::MetaPatch)
+            return;
+        if (meta.key.type == Cnmt::MetaApplication)
+            base = &meta;
+    }
+    if (!base || !(base->attributes & Cnmt::AttributeCompacted) || !rebuiltHere(game, *base))
+        return;
+    // This tool never writes part of a game, but it's the console's own record that changes, so the copy is looked at to be sure it's whole.
+    // Only games that say they need their update get this far, which is a few at most.
+    for (auto& content : base->contents) {
+        if (content.type == Cnmt::ContentTypeMeta)
+            continue;
+        try {
+            TicketStore none(_keyset);
+            NcaFile nca(_console->openContent(base->storage, content.id, content.size), content.id.hex() + ".nca", _keyset, none);
+            for (int i = 0; i < NcaFile::SectionCount; i++) {
+                if (nca.section(i) && nca.section(i)->hasSparse()) {
+                    logLine(format("%016llx says it needs its update, and part of it is left out, so it does", (unsigned long long)game.applicationId));
+                    return;
+                }
+            }
+        } catch (const ToolError& e) {
+            logLine(format("%016llx says it needs its update, and couldn't be read to see if it's whole: %s", (unsigned long long)game.applicationId, e.what()));
+            return;
+        }
+    }
+    game.markedIncomplete = true;
 }
 
 /// An update newer than what's in the copy is made part of it by compressing the game, the same as an update's file would be. One that's no
@@ -584,7 +719,7 @@ void App::judgeUpdateOver(InstalledGame& game) {
 void App::checkUpdateFits(const TitleJob& job, bool installedOverIt) {
     if (!job.update || updateFits(job))
         return;
-    bool copy = false, mapped = false;
+    bool copy = false, mapped = false, compressedCopy = false;
     for (auto& content : job.contents) {
         if (!content.base)
             continue;
@@ -595,18 +730,21 @@ void App::checkUpdateFits(const TitleJob& job, bool installedOverIt) {
         for (int i = 0; i < NcaFile::SectionCount; i++)
             compressed = compressed || (content.base->section(i) && content.base->section(i)->hasCompression());
         copy = content.base->generationIndex() == 0 && (compressed || job.main->meta.version > 0);
+        compressedCopy = compressed;
     }
+    // A game made with compression off, with an update in it, is said as what it is: repacked.
+    const char* kind = compressedCopy ? "compressed" : "repacked";
     u32 inIt = job.main->meta.version;
     if (copy && inIt > 0 && !mapped) {
         throw ToolError(installedOverIt
-            ? format("This copy has update v%u in it already, and the new update doesn't fit it by itself, so the game won't start. Remove the new update, and put its file on Game files with update v%u's file or the original game", inIt, inIt)
-            : format("The installed copy has update v%u in it already, and this update doesn't fit it by itself. Put update v%u's file on Game files too, or the original game", inIt, inIt));
+            ? format("This %s game has update v%u in it already, so it doesn't have all of the original game the new update needs, and the game won't start. Remove the new update, and put its file on Game files with update v%u's file or the original game", kind, inIt, inIt)
+            : format("The installed %s game has update v%u in it already, so it doesn't have all of the original game this update needs. Put update v%u's file on Game files too, or the original game", kind, inIt, inIt));
     }
     if (copy) {
-        throw ToolError(installedOverIt ? "This update doesn't fit the compressed copy, so the game won't start. Remove the update, and put its file on Game files with the original game"
-                                        : "This update doesn't fit the compressed copy that's installed. Put the original game on Game files with it");
+        throw ToolError(installedOverIt ? format("This update needs parts of the original game that the %s game doesn't have, so the game won't start. Remove the update, and put its file on Game files with the original game", kind)
+                                        : format("The %s game that's installed doesn't have all of the original game this update needs. Put the original game on Game files with it", kind));
     }
-    throw ToolError("This update doesn't fit the game that's installed, so it can't be made part of it");
+    throw ToolError("This update can't be added to the game that's installed: the game is damaged, or the update is for another version of it");
 }
 
 }  // namespace hbp
