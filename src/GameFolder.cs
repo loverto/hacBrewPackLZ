@@ -12,7 +12,17 @@ internal sealed class GameFolder
     public byte[]? Icon { get; init; }
 
     public static bool IsOne(string folder) =>
-        File.Exists(System.IO.Path.Combine(folder, "exefs", "main.npdm")) && File.Exists(System.IO.Path.Combine(folder, "control", "control.nacp"));
+        File.Exists(System.IO.Path.Combine(folder, "exefs", "main.npdm")) && File.Exists(System.IO.Path.Combine(folder, "control", "control.nacp")) &&
+        !File.Exists(System.IO.Path.Combine(folder, NotFinished));
+
+    /// <summary>
+    /// What extracting puts in a game's folder first and takes away once all of it is out, the same on every version. While it's there, the
+    /// folder's only part of a game, even with the exefs and control folders out already, which make it look like one: it's never listed, and
+    /// extracting the game again clears it away first. A power cut or a crash part of the way through leaves it there.
+    /// </summary>
+    public const string NotFinished = "Not finished extracting.txt";
+
+    public const string NotFinishedText = "hacBrewPackLZ was extracting a game into this folder and didn't finish. It isn't listed as a game. Extracting the game again starts afresh, or delete this folder.";
 
     public static GameFolder Open(string folder)
     {
@@ -35,8 +45,8 @@ internal sealed class GameFolder
                 version = found;
         }
 
-        var everywhere = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, AttributesToSkip = 0 };
-        long bytes = Parts(folder).Sum(part => new DirectoryInfo(part).EnumerateFiles("*", everywhere).Sum(f => f.Length));
+        // Counted as building it goes through it, links to folders and all, a link back to a folder it's in said as building it says it.
+        long bytes = Parts(folder).Sum(RomFsBuilder.FolderBytes);
         return new GameFolder { Path = folder, Name = name, TitleId = titleId, Version = version, Bytes = bytes, Icon = IconIn(control) };
     }
 
@@ -78,7 +88,8 @@ internal sealed class GameFolder
         chosen.NoPatchNacpLogo = false;
         chosen.TitleVersion = Version;
         string directory = chosen.NspDirSet ? chosen.NspDir : System.IO.Path.GetDirectoryName(Path)!;
-        chosen.OutputPath = System.IO.Path.Combine(directory, $"{LocalNames.ForOutputName(Name)} [{TitleId:X16}][v{Version}]{(chosen.Compress ? "[LZ4]" : "")}.nsp");
+        // Beside the folder, where the game it was extracted from may well be, under this very name.
+        chosen.OutputPath = LocalNames.FreePath(System.IO.Path.Combine(directory, $"{LocalNames.ForOutputName(Name)} [{TitleId:X16}][v{Version}]{(chosen.Compress ? "[LZ4]" : "")}.nsp"));
         return chosen;
     }
 

@@ -23,9 +23,6 @@ public sealed class OptionsActivity : Activity
     /// <summary>The keys are chosen from the main screen's menu and kept inside the app, so there's no path to set here.</summary>
     private static readonly HashSet<string> Left = ["--keyset"];
 
-    /// <summary>Only mean anything while compressing, so they go while compression is off, as on the Switch.</summary>
-    private static readonly HashSet<string> CompressionOnly = ["--level", "--minsaving"];
-
     private const string WelcomeExtra = "welcome";
 
     private bool _welcome;
@@ -164,8 +161,7 @@ public sealed class OptionsActivity : Activity
         var p = Look.P;
         _rows.RemoveAllViews();
         _updateOutcome = null;
-        bool compressing = _session.Settings.Get("--nocompress") != "1";
-        bool Shown(OptionSpec o) => !Left.Contains(o.Flag) && (compressing || !CompressionOnly.Contains(o.Flag));
+        bool Shown(OptionSpec o) => !Left.Contains(o.Flag) && OptionCatalog.Shown(o, _session.Settings.Get);
 
         if (_welcome)
         {
@@ -478,7 +474,7 @@ public sealed class OptionsActivity : Activity
         }
         settings.Save();
         _session.OptionChanged(option.Flag);
-        if (option.Flag == "--nocompress")
+        if (OptionCatalog.DecidesShown(option))
             _rows.Post(Build);
         return null;
     }

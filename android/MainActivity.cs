@@ -30,6 +30,9 @@ public sealed class MainActivity : Activity
 
     private Session _session = null!;
     private SessionSnapshot _state = null!;
+
+    /// <summary>Compressing rather than repacking, as Settings has it.</summary>
+    internal bool Compressing => _session.Settings.Get("--nocompress") != "1";
     private int _pending;
     private bool _wasBusy;
     private bool _sendNext;
@@ -670,7 +673,7 @@ public sealed class MainActivity : Activity
 
         // How it stands, when there's something to say beyond its sizes.
         string? standing = row.State == RowState.Failed && row.Failure is not null ? row.Failure
-            : row.BelowMinimum is not null ? $"Left out: {row.BelowMinimum}. Tick it to compress it anyway."
+            : row.BelowMinimum is not null ? $"{Capitalized(row.BelowMinimum)}." + (row.Estimate?.AlreadyCompressed == true ? "" : " Tick it to compress it anyway.")
             : row.IsCompressed && !row.IsDone(BatchMode.Convert) ? "Already compressed, so there's nothing for compressing to do."
             : row.NotSure && row.State == RowState.Ready ? TitleRow.NotSureLong
             : null;
@@ -692,6 +695,13 @@ public sealed class MainActivity : Activity
         else if (row.NotSure)
         {
             body.AddView(Sheet.Figures(this, ("Now", now, p.Text), ("Saves", "Not sure yet", p.SubText)), Look.Fill(0, Look.Dp(16)));
+        }
+        else if (row.IsCompressed || row.Estimate is { } sure && !sure.HasFigure(Compressing))
+        {
+            // Sure to save nothing: the size it stays at, and that in words, rather than 0% or a hair over its size. What's above says why.
+            // Beside what compressing it freed, "Nothing" alone would read as if it had saved nothing.
+            body.AddView(Sheet.Figures(this, ("Now", now, p.Text), ("After", now, p.Text), ("Saves", row.IsCompressed ? "Nothing more" : "Nothing", p.SubText)),
+                Look.Fill(0, Look.Dp(16)));
         }
         else if (row.Estimate is { } estimate)
         {
@@ -927,7 +937,7 @@ public sealed class MainActivity : Activity
 
     private void ShowAbout() => new AlertDialog.Builder(this)
         .SetTitle($"{AppInfo.Name} {AppInfo.Version}")!
-        .SetMessage($"{OptionCatalog.WelcomeIntro}\n\nFree software under the GNU General Public License, version 2.")!
+        .SetMessage($"{OptionCatalog.WelcomeIntro}\n\n{OptionCatalog.License}")!
         .SetPositiveButton("Close", (_, _) => { })!
         .Show();
 

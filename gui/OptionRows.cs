@@ -5,7 +5,9 @@ namespace HacBrewPackLz;
 /// them: the options window has pages of them, and the main window the welcome's few.
 /// </summary>
 /// <param name="brief">Each option's few words rather than all it says, so every row takes the same room, as on the welcome.</param>
-internal sealed class OptionRows(AppWindow window, IFormStore store, Action<OptionSpec>? run = null, Func<OptionSpec, string?>? outcome = null, bool brief = false)
+/// <param name="changed">Told of each value taken, as some change which options are shown.</param>
+internal sealed class OptionRows(AppWindow window, IFormStore store, Action<OptionSpec>? run = null, Func<OptionSpec, string?>? outcome = null, bool brief = false,
+    Action<OptionSpec>? changed = null)
 {
     public const int MinimumRowHeight = 58;
 
@@ -169,6 +171,8 @@ internal sealed class OptionRows(AppWindow window, IFormStore store, Action<Opti
     private void Commit(OptionSpec option, string value, TextField? field)
     {
         string? problem = store.Set(option, value);
+        if (problem is null)
+            changed?.Invoke(option);
         if (field is not null)
             field.HasError = problem is not null;
         if (problem is not null)

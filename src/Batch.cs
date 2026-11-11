@@ -21,17 +21,20 @@ internal static class Batch
         if (options.Inputs.Count == 0)
             throw new ToolException("No game files or folders given");
 
-        using var set = TitleSet.Load(options.Inputs, keyset);
+        // Game folders in the folders given are built as the screens build them, rather than passed over.
+        var folderPaths = new List<string>();
+        using var set = TitleSet.Load(options.Inputs, keyset, gameFolders: folderPaths);
         set.Filter(options);
-        PrintPlan(set);
-        if (set.Jobs.Count == 0)
+        var folders = GameFolders(folderPaths, options, set);
+        PrintPlan(set, folders);
+        if (set.Jobs.Count == 0 && folders.Count == 0)
         {
             Ui.Info("Nothing to do.");
             return 1;
         }
         if (mode == BatchMode.Analyze)
-            return Analyzer.Report(set, options);
-        if (options.OutputPath is not null && set.Jobs.Count > 1)
+            return Analyzer.Report(set, options, folders);
+        if (options.OutputPath is not null && set.Jobs.Count + folders.Count > 1)
             throw new ToolException("-o can only name one output, but these inputs hold several titles. Use --nspdir instead");
 
         while (mode == BatchMode.Ask)
@@ -40,9 +43,15 @@ internal static class Batch
             if (chosen is null)
                 return 0;
             if (chosen == BatchMode.Analyze)
-                Analyzer.Report(set, options);
+                Analyzer.Report(set, options, folders);
             else
                 mode = chosen.Value;
+        }
+        // A game folder is what extracting makes already.
+        if (mode == BatchMode.Extract && folders.Count > 0)
+        {
+            Ui.Info($"{folders.Count} game folder(s) left out: they're extracted already");
+            folders.Clear();
         }
 
         var converter = mode == BatchMode.Convert ? new TitleConverter(options, keyset) : null;
@@ -65,7 +74,8 @@ internal static class Batch
                 }
                 if (converter is not null)
                 {
-                    if (SavingRule.Applies(options) && Analyzer.Estimate(job, options) is var estimate && !SavingRule.WorthCompressing(estimate, options))
+                    // What it saves on the console, which for an NSZ isn't what the file comes to.
+                    if (SavingRule.Applies(options) && Analyzer.Estimate(job, options).AsInstalled() is var estimate && !SavingRule.WorthCompressing(estimate, options))
                     {
                         // A first look can say a game is worth it, but not that it isn't. One it can't vouch for is left out, as everywhere
                         // else, unless --measure asks for it to be read in full first, writing nothing.
@@ -78,7 +88,7 @@ internal static class Batch
                         if (SavingRule.NotSure(estimate, options))
                         {
                             Ui.Info("A first look can't tell what this saves, so all of it is read first, writing nothing");
-                            estimate = Analyzer.Measure(job, options);
+                            estimate = Analyzer.Measure(job, options.MeasuringGameOf(job.InputBytes)).AsInstalled();
                             Ui.Info(Analyzer.MeasuredLine(estimate));
                             Ui.Detail($"Measured in bytes: {estimate.OutputBytes} +/- {estimate.MarginBytes}");
                         }
@@ -107,6 +117,49 @@ internal static class Batch
             }
         }
 
+        // Game folders, built as the screens build them: beside the folder, or in the NSP folder, under a free name, and left out by the same
+        // rules as a game file.
+        int titles = set.Jobs.Count + folders.Count;
+        for (int i = 0; i < folders.Count; i++)
+        {
+            var folder = folders[i];
+            Ui.Info("");
+            Ui.Heading($"[{set.Jobs.Count + i + 1}/{titles}] {FolderLine(folder)}");
+            try
+            {
+                if (SavingRule.Applies(options) && Analyzer.EstimateBuild(BuildOptionsFor(folder, options)) is var estimate && !SavingRule.WorthCompressing(estimate, options))
+                {
+                    if (SavingRule.NotSure(estimate, options) && !options.Measure)
+                    {
+                        leftOut++;
+                        Ui.Warn($"Left out: {SavingRule.NotSureNote(options)}");
+                        continue;
+                    }
+                    if (SavingRule.NotSure(estimate, options))
+                    {
+                        Ui.Info("A first look can't tell what this saves, so all of it is read first, writing nothing");
+                        estimate = Analyzer.EstimateBuild(BuildOptionsFor(folder, options).MeasuringGameOf(folder.Bytes), measure: true);
+                        Ui.Info(Analyzer.MeasuredLine(estimate));
+                    }
+                    if (!SavingRule.WorthCompressing(estimate, options))
+                    {
+                        leftOut++;
+                        Ui.Warn($"Left out: {SavingRule.Reason(estimate, options)}");
+                        continue;
+                    }
+                }
+                new Builder(BuildOptionsFor(folder, options), keyset).Run();
+            }
+            catch (Exception e) when (!Failures.IsStop(e))
+            {
+                failures++;
+                string message = Failures.Describe(e);
+                Ui.Error($"FAILED: {message}");
+                if (ProblemReports.AgreedOnCommandLine)
+                    ProblemReports.JobFailed(message, sendNow: false);
+            }
+        }
+
         if (converter is not null && options.Compress && set.Jobs.Any(job => job.IsBaseGame && job.Update is null))
         {
             Ui.Info("");
@@ -118,7 +171,7 @@ internal static class Batch
             ProblemReports.SendWaiting(inBackground: false);
 
         Ui.Info("");
-        string summary = Summary(clock.Elapsed, set.Jobs.Count, failures, leftOut);
+        string summary = Summary(clock.Elapsed, titles, failures, leftOut);
         if (failures == 0)
             Ui.Success(summary);
         else
@@ -126,6 +179,42 @@ internal static class Batch
         foreach (var problem in set.Problems)
             Ui.Warn($"Not processed: {problem.Message}");
         return failures > 0 || set.Problems.Count > 0 ? 1 : 0;
+    }
+
+    /// <summary>The game folders found among the inputs, opened, with --only and --skip as for titles. One that can't be read is a problem,
+    /// as a file that can't be is.</summary>
+    private static List<GameFolder> GameFolders(List<string> paths, Options options, TitleSet set)
+    {
+        var folders = new List<GameFolder>();
+        foreach (string path in paths)
+        {
+            try
+            {
+                folders.Add(GameFolder.Open(path));
+            }
+            catch (Exception e) when (e is ToolException or IOException or UnauthorizedAccessException)
+            {
+                set.Problems.Add(new InputIssue(path, $"'{path}': {Help.WithNextStep(e.Message)}"));
+            }
+        }
+        static bool Matches(GameFolder folder, List<string> patterns) => patterns.Any(p =>
+            p.Equals($"{folder.TitleId:X16}", StringComparison.OrdinalIgnoreCase) || folder.Name.Contains(p, StringComparison.OrdinalIgnoreCase));
+        int left = folders.RemoveAll(f => (options.OnlyTitles.Count > 0 && !Matches(f, options.OnlyTitles)) || Matches(f, options.SkipTitles));
+        if (left > 0)
+            set.Notes.Add($"Left out {left} game folder(s) because of --only or --skip");
+        return folders;
+    }
+
+    public static string FolderLine(GameFolder folder) => $"{folder.Name} [{folder.TitleId:X16}]: game folder, v{folder.Version}";
+
+    /// <summary>How a game folder is built from the command line: as the screens build it, with what's given, and exactly where -o says if
+    /// it's given.</summary>
+    public static Options BuildOptionsFor(GameFolder folder, Options options)
+    {
+        var build = folder.BuildOptions(options.Clone());
+        if (options.OutputPath is { } exact)
+            build.OutputPath = exact;
+        return build;
     }
 
     /// <summary>What a batch came to, in the words every version of the program uses.</summary>
@@ -138,15 +227,17 @@ internal static class Batch
         return $"{took}{attempted - failures} of {attempted} succeeded{(leftOut > 0 ? $", {leftOut} left out as not worth it" : "")}.";
     }
 
-    private static void PrintPlan(TitleSet set)
+    private static void PrintPlan(TitleSet set, List<GameFolder> folders)
     {
-        Ui.Info($"Found {set.Jobs.Count} title(s):");
+        Ui.Info($"Found {set.Jobs.Count} title(s){(folders.Count > 0 ? $" and {folders.Count} game folder(s)" : "")}:");
         foreach (var job in set.Jobs)
         {
             Ui.Info($"  {job.Describe()}{(job.IsOwnOutput ? ", already compressed" : "")}");
             foreach (string note in job.Notes)
                 Ui.Detail($"    {note}");
         }
+        foreach (var folder in folders)
+            Ui.Info($"  {FolderLine(folder)}, in '{folder.Path}'");
         foreach (string note in set.Notes)
             Ui.Detail($"  Note: {note}");
         foreach (var problem in set.Problems)
@@ -257,6 +348,7 @@ internal sealed class TitleConverter
 
         bool compressed = false;
         var records = new List<ContentRecord>();
+        // The map goes in compressed or not: a newer update is made part of either with it, on the Switch over what's installed.
         _map = UpdateMap.For(job);
         _mark = _options.Compress ? CopyMark.For(job, _options) : null;
         try
@@ -282,7 +374,20 @@ internal sealed class TitleConverter
 
         long output = new FileInfo(path).Length;
         Ui.Info($"Created: {path}");
-        Ui.Success($"Size: {ProgressReporter.Format(job.InputBytes)} in, {ProgressReporter.Format(output)} out ({output * 100.0 / job.InputBytes:0.0}%)");
+        // An NSZ is compared with what it takes installed as it is, which installing unpacks it to, while this goes on the console as it is.
+        // As a file it can be smaller than this, which is said, so a bigger file doesn't look like a loss.
+        if (Analyzer.IsPacked(job))
+        {
+            long installed = CopyMark.InstalledBytes(job);
+            Ui.Success($"Size: {ProgressReporter.Format(installed)} installed as it is, {ProgressReporter.Format(output)} out ({output * 100.0 / installed:0.0}%)");
+            if (output > job.InputBytes)
+                Ui.Info($"The file it came from is smaller, {ProgressReporter.Format(job.InputBytes)}, as it's packed tighter, but installing unpacks it. This one installs as it is"
+                    + (installed > output ? $", {ProgressReporter.Format(installed - output)} less on the console." : "."));
+        }
+        else
+        {
+            Ui.Success($"Size: {ProgressReporter.Format(job.InputBytes)} in, {ProgressReporter.Format(output)} out ({output * 100.0 / job.InputBytes:0.0}%)");
+        }
 
         if (_options.VerifyAfterBuild && Verifier.Check(path, _keyset, null, null) != 0)
             throw new ToolException($"'{path}' failed verification");
@@ -301,8 +406,8 @@ internal sealed class TitleConverter
         string directory = _options.NspDirSet ? _options.NspDir : Path.GetDirectoryName(Path.GetFullPath(job.Main.Archive.FilePath))!;
         string stem = job.Stem(version, set.SharesFile(job));
         string suffix = !_options.Compress ? "" : stem.EndsWith(']') ? "[LZ4]" : " [LZ4]";
-        string path = Path.Combine(directory, stem + suffix + ".nsp");
-        return set.IsInputPath(path) ? Path.Combine(directory, stem + suffix + " (converted).nsp") : path;
+        // An input of this run is there already, so it's never written over.
+        return LocalNames.FreePath(Path.Combine(directory, stem + suffix + ".nsp"));
     }
 
     private uint? RequiredSystemVersion(TitleJob job, bool compressed)
@@ -470,7 +575,17 @@ internal sealed class TitleExtractor(Options options)
         string parent = options.OutDir ?? Path.GetDirectoryName(Path.GetFullPath(job.Main.Archive.FilePath))!;
         uint version = job.Update?.Meta.Version ?? job.Main.Meta.Version;
         string root = Path.GetFullPath(Path.Combine(parent, job.Stem(version, set.SharesFile(job))));
+        // Never over a whole one, nor into a folder of somebody else's: only what's left of an extraction that didn't finish is cleared away.
+        string notFinished = Path.Combine(root, GameFolder.NotFinished);
+        if (GameFolder.IsOne(root))
+            throw new ToolException($"It's extracted already, in '{root}'. Delete that folder to extract it again");
+        if (File.Exists(notFinished))
+            Clear(root, notFinished, removeFolder: true);
+        else if (Directory.Exists(root) && Directory.EnumerateFileSystemEntries(root).Any())
+            throw new ToolException($"'{root}' is there already, with other things in it. Move it or delete it to extract this game there");
+        bool made = !Directory.Exists(root);
         Directory.CreateDirectory(root);
+        File.WriteAllText(notFinished, GameFolder.NotFinishedText);
         RoomCheck.ForExtract(job, root);
         NczSource.SpoolFolder = parent;
 
@@ -491,6 +606,21 @@ internal sealed class TitleExtractor(Options options)
                     bytes += size;
                 }
             }
+            File.Delete(notFinished);
+        }
+        catch
+        {
+            // Stopped or failed: what came out goes, as with the exefs and control folders out it would look like a whole game. A folder that
+            // was there before, empty, is left as it was.
+            try
+            {
+                Clear(root, notFinished, removeFolder: made);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                Ui.Warn($"What was extracted so far couldn't all be deleted from '{root}': {e.Message}. It isn't listed as a game, as the note in it says");
+            }
+            throw;
         }
         finally
         {
@@ -498,6 +628,22 @@ internal sealed class TitleExtractor(Options options)
         }
         Ui.Success($"Extracted {files} files ({ProgressReporter.Format(bytes)}) to: {root}");
         return (root, bytes);
+    }
+
+    /// <summary>What's in a folder an extraction didn't finish in, with the note saying so going last: a folder that can't all be deleted still
+    /// says it's only part of a game.</summary>
+    private static void Clear(string root, string notFinished, bool removeFolder)
+    {
+        foreach (string entry in Directory.EnumerateFileSystemEntries(root).Where(e => !string.Equals(e, notFinished, StringComparison.OrdinalIgnoreCase)).ToList())
+        {
+            if (Directory.Exists(entry))
+                Directory.Delete(entry, true);
+            else
+                File.Delete(entry);
+        }
+        File.Delete(notFinished);
+        if (removeFolder)
+            Directory.Delete(root);
     }
 
     private static string FolderFor(ContentPair content, int section)

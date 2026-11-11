@@ -23,7 +23,8 @@ internal static class Help
         new("A game won't start",
             "Compressed games need firmware 12.0.0 or newer on the Switch, and sigpatches. Without them, the console says the game is damaged or asks for a system update.\n\n" +
             "An official update installed over a compressed game stops it starting, as an update only fits the original game it was made for. The Switch app makes it part of the game, which is on Installed games there, to do. Or remove the update, and give it to this app along with the compressed game.\n\n" +
-            "If it's neither, report the problem, with the game and the error code.",
+            "A game version 1.4.3 or older made from one that's only whole with its update can ask for an update and not start, though it's whole. The Switch app's overview says so, and Fix there puts it right. Or compress the original game and its update again, and install that.\n\n" +
+            "If it's none of these, report the problem, with the game and the error code.",
             "a-game-wont-start"),
         new("Updating a compressed game",
             "An update has to be made part of a compressed game, which this app does. Add the compressed game and the new update here together and compress them, and they come out as one compressed game. On the Switch, the Switch app makes an update part of the installed game, whether it was installed the usual way or sent to it. The original game isn't needed, except for some games compressed before version 1.5, and for games their developer compressed, such as many newer ones. It says so when it is.\n\n" +
@@ -36,15 +37,77 @@ internal static class Help
             "\"Needs a title key\" or \"personalized ticket\" means the game's ticket isn't in the file. Use a copy of the game that has its ticket, which most dumping tools can include.",
             "missing-tickets"),
         new("Why some games barely shrink",
-            "Many newer games are already packed tightly, or keep most of their data where compression doesn't reach. Analyze works out each game's saving before anything's done, and games under the minimum saving, in the options, are left unticked.",
+            "Many newer games are already packed tightly, or keep most of their data where compression doesn't reach. Analyze works out each game's saving before anything's done. One measured to save less than the minimum saving, in the options, goes under Done, saying why.",
             "games-that-barely-shrink"),
         new("Sending games to the Switch",
-            "Use Send to Switch, and open hacBrewPackLZ on the Switch, on the same Wi-Fi. The games come up on its Game files: tick them and press X. From Windows, a USB cable works too, with the WinUSB driver from Zadig.",
+            "Use Send to Switch, and open hacBrewPackLZ on the Switch, on the same Wi-Fi. The games come up on its Game files: tick them and press X. A USB cable works too. From Windows, it needs the WinUSB driver from Zadig. From a Mac, it needs libusb: brew install libusb. From Linux, it needs libusb, which nearly every Linux has, and this rule, once, so your user can use the Switch: echo 'SUBSYSTEM==\"usb\", ATTRS{idVendor}==\"057e\", ATTRS{idProduct}==\"3000\", MODE=\"0666\"' | sudo tee /etc/udev/rules.d/70-hacbrewpacklz.rules, then sudo udevadm control --reload-rules && sudo udevadm trigger",
             "sending-games-to-the-switch"),
         new("Where things are",
             "Compressed games go beside the originals, ending in [LZ4].nsp, unless the options say somewhere else. A report goes on the desktop, or is shared on Android.",
             "where-things-are"),
     ];
+
+    /// <summary>What went wrong in a few plain words, for a list, where a failure as it's said, with its files, offsets and codes, doesn't tell
+    /// people much. The failure itself is kept for where people go for the details, which <paramref name="whereItSays"/> points to when nothing
+    /// plainer can be said. The same sentences as the Switch's (plainReason in switch/app/app_help.cpp).</summary>
+    public static string PlainReason(string failure, string? whereItSays)
+    {
+        bool Has(string text) => failure.Contains(text, StringComparison.Ordinal);
+        // The card's own trouble first, as some of it says "damaged" too.
+        return Has("file system it was writing to is damaged") ? "The SD card's file system is damaged. Check it on a PC."
+            : Has("(2001-0123)") ? "The SD card stopped answering. Open the app again."
+            : Has("(2001-0106)") || Has("(2001-0105)") ? "The SD card was busy. Try again."
+            // Before anything the firmware's own error, which follows, could be taken for.
+            : Has("firmware won't read compressed games") ? "This console's firmware can't read compressed games."
+            : Has("doesn't read back the same") ? "The SD card may be failing. Check it on a PC."
+            : Has("differently from") ? "The new copy didn't come out right, so the original stays."
+            : Has("isn't a readable NCA3") || Has("header_key") ? "Your keys can't open this game."
+            : Has("not in your keys") || Has("not in the keyset") ? "Your keys are too old for this game."
+            : Has("needs a title key") || Has("personalized ticket") ? "This game's ticket is missing."
+            // A hash check that fails where an update is laid over its game can be either, as the failure says, so this says so too.
+            : Has("doesn't belong to this base game") ? "The game's file is damaged, or its update is for another version."
+            // A game compressed or repacked that doesn't have a part of the original an update reads. Before 1.5 the error said "the compressed
+            // copy", which a saved error can still say.
+            : Has("compressed game doesn't have") || Has("repacked game doesn't have") || Has("the compressed copy doesn't have") ? "This update needs the original game."
+            : Has("enough room") || Has("not enough space") ? "There isn't enough free space."
+            : Has("enough memory") || Has("enough free memory") ? "There isn't enough memory."
+            : Has("can't be found any more") ? "The PC it was on stopped sharing it."
+            // The system's own code, where the words don't say.
+            : FileSystemCodeReason(failure) is { } coded ? coded
+            : Has("damaged") || Has("hash check failed") || Has("doesn't match") || Has("lies outside") || Has("cut short") || Has("BKTR")
+                || Has("ended earlier than expected") ? "The game's file is damaged."
+            : whereItSays is null ? "Something went wrong." : $"Something went wrong. {whereItSays}";
+    }
+
+    /// <summary>What the file system's own error code (2002-NNNN) in a failure means, where nothing in its words says: each number, or range of
+    /// them, as the system's list of them has it. The first code with a meaning goes; null if there's none. As plainForFileSystemCode on the
+    /// Switch.</summary>
+    private static string? FileSystemCodeReason(string failure)
+    {
+        for (int at = failure.IndexOf("(2002-", StringComparison.Ordinal); at >= 0; at = failure.IndexOf("(2002-", at + 6, StringComparison.Ordinal))
+        {
+            if (at + 11 > failure.Length || failure[at + 10] != ')' || !int.TryParse(failure.AsSpan(at + 6, 4), System.Globalization.NumberStyles.None, null, out int code))
+                continue;
+            string? said = code switch
+            {
+                1 => "A file it needed isn't there any more.",
+                7 => "A file it needed was in use. Try again.",
+                >= 30 and <= 45 => "There isn't enough free space.",
+                1004 => "This game's ticket is missing.",
+                >= 2000 and <= 2499 => "The SD card couldn't be reached. Check it's in properly.",
+                >= 2500 and <= 2999 => "The game card couldn't be read. Check it's in properly.",
+                >= 3200 and <= 3499 => "There isn't enough memory.",
+                >= 3500 and <= 3999 => "The console's own storage couldn't be reached. Restart it.",
+                // The SD card's FAT itself, before the rest of what says data is corrupted.
+                >= 4681 and <= 4699 => "The SD card's file system is damaged. Check it on a PC.",
+                >= 4000 and <= 4999 => "The game's file is damaged.",
+                _ => null,
+            };
+            if (said is not null)
+                return said;
+        }
+        return null;
+    }
 
     /// <summary>What's worth trying next, after a failure people can do something about. Just the failure, otherwise.</summary>
     public static string WithNextStep(string failure)
@@ -54,7 +117,7 @@ internal static class Help
             Has("isn't a readable NCA3") || Has("header_key") ? "Your keys may not be your console's, or may be damaged: dump them again with Lockpick_RCM."
             : Has("not in the keyset") || Has("not in your keys") ? "Update the Switch's firmware, then dump your keys again with Lockpick_RCM."
             : Has("needs a title key") || Has("personalized ticket") ? "Use a copy of the game that has its ticket."
-            : Has("doesn't belong to this base game") ? "If the game was compressed with an earlier update in it, give that update's file too, or the original game."
+            : Has("doesn't belong to this base game") ? "If the game was compressed or repacked with an earlier update in it, give that update's file too, or the original game."
             : Has("BKTR") || Has("damaged") || Has("doesn't match") || Has("lies outside the file") || Has("cut short")
                 ? "Dump or download it again, and check that an update is for this game's version."
             : Has("enough free memory") ? "Close other programs and try again."

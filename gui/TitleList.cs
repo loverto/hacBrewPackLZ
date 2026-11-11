@@ -409,14 +409,26 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
         {
             var (what, more) = job.Headline("to");
             yield return ("heading", Bounds, $"{what}; {more}");
-            yield break;
         }
-        if (IsEmpty)
-            yield break;
-        yield return ("heading", Bounds, string.Join(" | ", _views.Select((v, i) => (v == _view ? "*" : "") + ViewLabel(i))));
-        for (int i = 0; i < _views.Length; i++)
-            yield return ($"view_{_views[i].ToString().ToLowerInvariant()}", ViewArea(i), ViewLabel(i));
-        yield return ("rows", Bounds, $"{_rows.Length}");
+        else
+        {
+            if (IsEmpty)
+                yield break;
+            yield return ("heading", Bounds, string.Join(" | ", _views.Select((v, i) => (v == _view ? "*" : "") + ViewLabel(i))));
+            for (int i = 0; i < _views.Length; i++)
+                yield return ($"view_{_views[i].ToString().ToLowerInvariant()}", ViewArea(i), ViewLabel(i));
+            yield return ("rows", Bounds, $"{_rows.Length}");
+        }
+        // What the first games say under their names, and which have an info button, on the list or a job's own view.
+        var (columnNow, columnAfter, _) = Columns();
+        var area = ListArea;
+        for (int i = 0; i < Math.Min(_rows.Length, 8); i++)
+        {
+            var row = new Rect(Bounds.X, area.Y + ItemTop(i) - _scroll.Offset, Bounds.W, ItemHeight(i));
+            yield return ($"said_{i}", NameArea(row, columnNow, columnAfter) with { Y = row.Y + S(29), H = S(18) }, Said(_rows[i]).text);
+            if (MoreAbout(_rows[i], DetailWidth()).Length > 0)
+                yield return ($"info_{i}", InfoButton(row), "");
+        }
     }
 
     private Rect NameArea(Rect r, int columnNow, int columnAfter)
@@ -471,8 +483,9 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
     private (string text, Rgb color) Said(TitleRow row)
     {
         var p = Theme.P;
+        // In a few plain words, as the failure itself, behind the info button, doesn't always manage.
         if (row.State == RowState.Failed && row.Failure is not null)
-            return (row.Failure, p.Bad);
+            return (Help.PlainReason(row.Failure, "The info button says what."), p.Bad);
         if (_job is { } job)
         {
             switch (row.State)
@@ -506,6 +519,9 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
     private string[] MoreAbout(TitleRow row, int detailWidth)
     {
         var more = new List<string>();
+        // What went wrong as it was said, which the line under the name only puts in a few plain words.
+        if (row.State == RowState.Failed && row.Failure is not null)
+            more.Add(row.Failure);
         string said = Said(row).text;
         if (Window.TextWidth(said, Fonts.Small) > detailWidth)
             more.Add(said);
@@ -589,11 +605,16 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
             case RowState.Done:
                 return (ProgressReporter.Format(row.OutputBytes), p.Good, Percent(row.InputBytes, row.OutputBytes), p.Good);
         }
+        // Sure to save nothing: the size it stays at, and that in words, rather than 0% or a hair over its size. Beside what compressing it
+        // freed, "Nothing" alone would read as if it had saved nothing.
+        var nothing = (ProgressReporter.Format(row.InputBytes), p.SubText, row.IsCompressed ? "Nothing more" : "Nothing", p.SubText);
         if (row.Estimate is not { } estimate)
-            return ("", p.Text, "", p.Text);
+            return row.IsCompressed ? nothing : ("", p.Text, "", p.Text);
         // A first look can't vouch for it, so there's no figure to give until compressing has measured it.
         if (row.NotSure)
             return ("", p.Text, "Not sure", p.SubText);
+        if (!estimate.HasFigure(!Repacking))
+            return nothing;
         // What it's sure to save, and what it comes to with that, so the two add up.
         string approximately = estimate.MarginBytes > 0 ? "~" : "";
         return (approximately + ProgressReporter.Format(estimate.MostBytes), p.Text, Percent(estimate.InputBytes, estimate.MostBytes), estimate.SavedBytes >= 0 ? p.Good : p.Warn);

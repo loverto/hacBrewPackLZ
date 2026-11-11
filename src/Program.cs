@@ -82,9 +82,17 @@ internal static class Program
         report.AppendLine();
         report.AppendLine("== Options");
         foreach (string arg in args.Where(a => a.StartsWith('-')))
-            report.AppendLine(arg.StartsWith("-k", StringComparison.Ordinal) || arg.Contains("dir=", StringComparison.Ordinal) ? arg.Split('=')[0] : arg);
+        {
+            string name = arg.Split('=')[0];
+            report.AppendLine(ValuesKept.Contains(name) ? arg : name);
+        }
         return report.ToString();
     }
+
+    /// <summary>Options whose values only say how it was set up, as numbers. Every other one goes in a report by its name alone, however it's
+    /// written, as its value can be a path, a name or a key.</summary>
+    private static readonly HashSet<string> ValuesKept =
+        ["--level", "--blocksize", "--threads", "--minsaving", "--keygeneration", "--sdkversion", "--titleversion", "--requiredsystemversion"];
 
     private static int Run(string[] args, bool ownsWindow)
     {

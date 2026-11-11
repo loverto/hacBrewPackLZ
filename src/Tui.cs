@@ -55,7 +55,7 @@ internal sealed class Tui
     private static readonly OptionSpec StartSpec = new("start", "Start", OptionKind.Action, 0, OptionCatalog.WelcomeLater) { Verb = "Start" };
 
     /// <summary>What the options screen goes through: all of them, or the welcome's few.</summary>
-    private List<OptionSpec> _options => _view == View.Welcome ? _welcomeOptions : _allOptions;
+    private List<OptionSpec> _options => (_view == View.Welcome ? _welcomeOptions : _allOptions).Where(o => OptionCatalog.Shown(o, _session.Settings.Get)).ToList();
     private View _view;
     private Prompt _prompt;
     private string _input = "";
@@ -438,8 +438,8 @@ internal sealed class Tui
             int barCells = width >= 100 ? 13 : width >= 80 ? 8 : 0;
             bool showSaved = width >= 45;
             int savedEnd = barCells > 0 ? right - barCells - 2 : right;
-            // Room for "At least" over what's saved, a few spaces clear of "After".
-            int afterEnd = showSaved ? savedEnd - 11 : right;
+            // Room for "Nothing more" under "At least", two spaces clear of what's after.
+            int afterEnd = showSaved ? savedEnd - 14 : right;
             return new Columns(afterEnd - 13, afterEnd, savedEnd, right - barCells, barCells, width >= 60, showSaved);
         }
     }
@@ -713,12 +713,13 @@ internal sealed class Tui
         rows.Add("");
         rows.Add(HeadingRow(c, width, s.Rows.Any(r => r.State != RowState.Done && r.Estimate is { AtLeast: true })));
 
-        // Below the list, wrapped rather than cut short: all there is to say about the game the pointer's on, when it's more than its row has
-        // room for, and anything about the list as a whole. Room is kept for the most any game has, so the list doesn't jump about while
-        // moving through it, as long as a few games still show.
+        // Below the list, what the row of the game the pointer's on has no room for: why it couldn't be done, or its notes, such as other
+        // copies of it left aside. Every game gets the same two lines for it, so the list doesn't jump about while moving through it, and one
+        // with a lot to say can't take the window from the rest: what doesn't fit is for I, which says it all. With nothing to say about any
+        // game here, the list has all of it. Anything about the list as a whole goes under that.
         var general = s.Notes.SelectMany(n => Terminal.Wrap(n, width - Margin * 2)).ToList();
-        int most = Blocked(s) ? 0 : Enumerable.Range(0, count).Select(i => BelowRow(s, i, width).Count).DefaultIfEmpty(0).Max();
-        int reserve = (most > 0 ? most + 1 : 0) + (general.Count > 0 ? general.Count + 1 : 0);
+        bool anySaid = !Blocked(s) && Enumerable.Range(0, count).Any(i => HasMoreToSay(s, i));
+        int reserve = (anySaid ? NotesRoom + 1 : 0) + (general.Count > 0 ? general.Count + 1 : 0);
         int visible = Math.Max(bottom - rows.Count - reserve, Math.Min(count, 3));
         int first = _titlesFirst = KeepInView(_titlesFirst, _selected, visible, count);
         for (int i = first; i < Math.Min(first + visible, count) && rows.Count < bottom; i++)
@@ -738,21 +739,45 @@ internal sealed class Tui
             foreach (string text in lines.TakeWhile(_ => rows.Count < bottom))
                 rows.Add(new Line(width).To(Margin).Add(text, style).ToString());
         }
-        if (!Blocked(s))
+        if (anySaid && rows.Count < bottom - 1)
         {
+            rows.Add("");
             var below = BelowRow(s, _selected, width);
-            if (below.Count > 0 && rows.Count < bottom - 1)
+            for (int i = 0; i < Math.Min(below.Count, NotesRoom) && rows.Count < bottom; i++)
             {
-                rows.Add("");
-                foreach (var (text, style) in below.TakeWhile(_ => rows.Count < bottom))
-                    rows.Add(new Line(width).To(Margin).Add(text, style).ToString());
+                var (text, style) = below[i];
+                var line = new Line(width).To(Margin);
+                if (i == NotesRoom - 1 && below.Count > NotesRoom)
+                {
+                    // The start of what's left, as far as it goes, and where the rest is.
+                    const string Rest = " shows all of it";
+                    int room = Math.Max(width - Margin * 2 - Terminal.DisplayWidth(Rest) - 3, 1);
+                    string start = Terminal.Fit(text, room - 1);
+                    if (!start.EndsWith(Terminal.Ellipsis))
+                        start += Terminal.Ellipsis;
+                    line.Add(start, style).Add("  ").Add("I", Sgr.Accent).Add(Rest, Sgr.Dim);
+                }
+                else
+                {
+                    line.Add(text, style);
+                }
+                rows.Add(line.ToString());
             }
         }
         Block(general, Sgr.Dim);
     }
 
+    /// <summary>How many lines below the list are for the game the pointer's on.</summary>
+    private const int NotesRoom = 2;
+
+    /// <summary>Whether a game has anything to say below the list, which <see cref="BelowRow"/> says, without wrapping it to find out.</summary>
+    private static bool HasMoreToSay(SessionSnapshot s, int index) =>
+        index < s.Rows.Length
+            ? (s.Rows[index].State == RowState.Failed && s.Rows[index].Failure is not null) || s.Rows[index].Notes.Length > 0
+            : index - s.Rows.Length < s.Issues.Length;
+
     /// <summary>What the row of the game the pointer's on has no room for: why it couldn't be done, or the file that can't be used, in full,
-    /// and its notes, such as other copies of it that were left aside.</summary>
+    /// and its notes, such as other copies of it that were left aside. Below the list, as much as <see cref="NotesRoom"/> has room for.</summary>
     private static List<(string text, string style)> BelowRow(SessionSnapshot s, int index, int width)
     {
         var lines = new List<(string text, string style)>();
@@ -764,8 +789,12 @@ internal sealed class Tui
         if (index < s.Rows.Length)
         {
             var row = s.Rows[index];
+            // In a few plain words first, then the failure as it was said.
             if (row.State == RowState.Failed && row.Failure is { } failure)
-                Say("Couldn't be done: " + failure, Sgr.Bad);
+            {
+                Say(Help.PlainReason(failure, null), Sgr.Bad);
+                Say(failure, Sgr.Dim);
+            }
             foreach (string note in row.Notes)
                 Say(note, Sgr.Dim);
         }
@@ -799,11 +828,17 @@ internal sealed class Tui
         }
         // Why it's unticked, when the minimum saving left it out, comes before what it is.
         string reason = row.BelowMinimum ?? "";
+        // Sure to save nothing: the size it stays at, and that in words, rather than 0% or a hair over its size. Beside what compressing it
+        // freed, "Nothing" alone would read as if it had saved nothing. The reason says why.
+        Cells Nothing() => new(mark, Sgr.Accent, row.Name, nameStyle, reason, Sgr.Warn, row.Detail, now, now, on ? "" : Sgr.Dim,
+            row.IsCompressed ? "Nothing more" : "Nothing", Sgr.Dim, null, "");
         if (row.Estimate is not { } estimate)
-            return new Cells(mark, Sgr.Accent, row.Name, nameStyle, reason, Sgr.Warn, row.Detail, now, "", "", "", "", null, "");
+            return row.IsCompressed ? Nothing() : new Cells(mark, Sgr.Accent, row.Name, nameStyle, reason, Sgr.Warn, row.Detail, now, "", "", "", "", null, "");
         // A first look can't vouch for it, so there's no figure to give until compressing has measured it.
         if (row.NotSure)
             return new Cells(mark, Sgr.Accent, row.Name, nameStyle, TitleRow.NotSureShort, Sgr.Dim, row.Detail, now, "", "", "", "", null, "");
+        if (!estimate.HasFigure(Compressing))
+            return Nothing();
         string after = (estimate.MarginBytes > 0 ? "~" : "") + ProgressReporter.Format(estimate.MostBytes);
         bool grows = estimate.SavedBytes < 0;
         string shareStyle = !on ? Sgr.Faint : grows ? Sgr.WarnStrong : Sgr.GoodStrong;
@@ -811,7 +846,7 @@ internal sealed class Tui
             Percent(estimate.InputBytes, estimate.MostBytes), shareStyle, Saving(estimate.InputBytes, estimate.MostBytes), on ? Sgr.Good : Sgr.Faint);
     }
 
-    /// <summary>A file that can't be used, which can be read in full below the list or with I, and taken off the list.</summary>
+    /// <summary>A file that can't be used, which can be read below the list and in full with I, and taken off the list.</summary>
     private static Cells IssueCells(InputIssue issue, bool chosen) =>
         new(chosen ? Terminal.Pointer.ToString() : "!", chosen ? Sgr.Accent : Sgr.Warn, issue.Message, chosen ? Sgr.Strong : Sgr.Warn, "", "", "", "", "", "", "", "", null, "");
 
@@ -941,7 +976,7 @@ internal sealed class Tui
         string sharing = $"Sharing {Games(s.Rows.Length)}";
         if (send.Connected.Length == 0)
         {
-            string cable = OperatingSystem.IsWindows() ? " or a USB cable" : "";
+            string cable = SwitchUsb.Possible ? " or a USB cable" : "";
             return ($"{sharing}. Waiting for the Switch", Sgr.Accent,
                 $"On the Switch, open hacBrewPackLZ: these games come up on Game files, as being on {send.Machine}. Same network{cable}.");
         }
@@ -1081,7 +1116,10 @@ internal sealed class Tui
         {
             var row = s.Rows[_jobSelected];
             if (row.State == RowState.Failed && row.Failure is { } failure)
-                Say($"{row.Name} couldn't be done: {failure}", Sgr.Bad);
+            {
+                Say($"{row.Name}: {Help.PlainReason(failure, null)}", Sgr.Bad);
+                Say(failure, Sgr.Dim);
+            }
             else if (row.State == RowState.Ready && (row.BelowMinimum ?? (row.IsCompressed ? "it's already compressed" : null)) is { } reason)
                 Say($"{row.Name} was left out: {reason}", Sgr.Warn);
         }
@@ -1218,6 +1256,10 @@ internal sealed class Tui
 
         Say(row.Name, Sgr.Strong);
         Say(row.Detail, Sgr.Dim);
+        // Its sizes are what it takes installed, which for an NSZ isn't what the file is.
+        if (row.PackedBytes > 0)
+            Say($"As files it's {ProgressReporter.Format(row.PackedBytes)}, packed tighter than compressing packs, but installing unpacks it to " +
+                $"{ProgressReporter.Format(row.InputBytes)}, which is what's counted here. What's made of it installs as it is.", Sgr.Dim);
         Gap();
         string compress = Compressing ? "compressed" : "repacked";
         switch (row.State)
@@ -1256,6 +1298,13 @@ internal sealed class Tui
                     Say($"{ProgressReporter.Format(row.InputBytes)} now. Not sure yet what it saves.");
                     Say(TitleRow.NotSureLong, Sgr.Dim);
                 }
+                else if (row.Estimate is { } nothing && !nothing.HasFigure(Compressing))
+                {
+                    // Sure to save nothing, or almost nothing, so there's no figure to give: its reason, below, says why.
+                    Say(nothing.SureSavedBytes > 0 ? $"{ProgressReporter.Format(row.InputBytes)} now. Once {compress}, it saves almost nothing."
+                        : $"{ProgressReporter.Format(row.InputBytes)} now. Once {compress}, it isn't sure to save anything.");
+                    Say(nothing.Measured ? "Measured from all of its game data. Nothing has been written yet." : "Nothing has been written yet.", Sgr.Dim);
+                }
                 else if (row.Estimate is { } estimate)
                 {
                     string after = $"{(estimate.MarginBytes > 0 ? "About " : "")}{ProgressReporter.Format(estimate.MostBytes)} once {compress}";
@@ -1272,7 +1321,7 @@ internal sealed class Tui
                 if (row.BelowMinimum is { } reason)
                 {
                     Gap();
-                    Say($"Left out: {reason}.", Sgr.Warn);
+                    Say($"{char.ToUpperInvariant(reason[0])}{reason[1..]}.", Sgr.Warn);
                 }
                 Gap();
                 Say(row.Selected ? "Ticked, so C does it along with the rest." : "Not ticked: Space, on the list, ticks it.", Sgr.Dim);
@@ -1396,6 +1445,8 @@ internal sealed class Tui
             rows.Add("");
         }
 
+        // Turning compression off takes away the options that only go with it.
+        _optionSelected = Math.Clamp(_optionSelected, 0, _options.Count - 1);
         var body = new List<(string row, int option)>();
         const int ValueColumn = 30;
         int valueStart = Math.Min(Margin + ValueColumn, width / 2);
@@ -1405,7 +1456,7 @@ internal sealed class Tui
             if (body.Count > 0)
                 body.Add(("", -1));
             body.Add((new Line(width).To(Margin).Add(group.Title, Sgr.Dim).ToString(), -1));
-            foreach (var option in group.Options)
+            foreach (var option in group.Options.Where(o => OptionCatalog.Shown(o, _session.Settings.Get)))
             {
                 int index = _options.IndexOf(option);
                 bool chosen = index == _optionSelected;
@@ -1604,7 +1655,7 @@ internal sealed class Tui
             var burst = new List<ConsoleKeyInfo> { Console.ReadKey(intercept: true) };
             while (Console.KeyAvailable)
                 burst.Add(Console.ReadKey(intercept: true));
-            if (burst.Count > 1 && LooksTyped(burst))
+            if (Runs(burst).Any(run => run.Count > 1 && LooksTyped(run)))
             {
                 // Dropped files arrive as a burst of typing. Give a slow console a moment to deliver the rest of it.
                 Thread.Sleep(20);
@@ -1612,13 +1663,33 @@ internal sealed class Tui
                     burst.Add(Console.ReadKey(intercept: true));
             }
 
+            // A key pressed while a path comes in, or piled up with it while the screen fell behind, such as an arrow or Enter, arrives in the
+            // same burst. What's typed is taken as the path it is, and the rest as the keys they are, in the order they came: taken all as keys,
+            // the letters of a path would be C, R, O and Q.
             _dirty = true;
-            if (burst.Count >= PasteLength && LooksTyped(burst))
-                HandlePaste(new string(burst.Where(k => k.KeyChar >= ' ').Select(k => k.KeyChar).ToArray()));
-            else
-                foreach (var key in burst)
-                    HandleKey(key);
+            foreach (var run in Runs(burst))
+            {
+                if (run.Count >= PasteLength && LooksTyped(run))
+                    HandlePaste(new string(run.Select(k => k.KeyChar).ToArray()));
+                else
+                    foreach (var key in run)
+                        HandleKey(key);
+            }
         }
+    }
+
+    /// <summary>A burst of keys in the order they came, split where what types something meets what doesn't, such as an arrow or Enter.</summary>
+    private static List<List<ConsoleKeyInfo>> Runs(List<ConsoleKeyInfo> burst)
+    {
+        var runs = new List<List<ConsoleKeyInfo>>();
+        foreach (var key in burst)
+        {
+            bool typed = key.KeyChar >= ' ';
+            if (runs.Count == 0 || typed != (runs[^1][0].KeyChar >= ' '))
+                runs.Add([]);
+            runs[^1].Add(key);
+        }
+        return runs;
     }
 
     /// <summary>

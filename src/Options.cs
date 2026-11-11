@@ -55,6 +55,18 @@ internal sealed class Options
     /// <summary>Titles a first look can't vouch for are read in full, writing nothing, so it's known what they save.</summary>
     public bool Measure;
 
+    /// <summary>Measuring, every this many of the blocks stored where they are is compressed, and what those come to goes for the rest. Every one
+    /// of them, 1, makes the figure exact, which is for games under <see cref="Analyzer.MeasureExactlyBelow"/>.</summary>
+    public int MeasureEvery = RomFsCompressor.MeasureEvery;
+
+    /// <summary>A copy of these options measuring a game of this size: exactly, under <see cref="Analyzer.MeasureExactlyBelow"/>.</summary>
+    public Options MeasuringGameOf(long bytes)
+    {
+        var copy = Clone();
+        copy.MeasureEvery = bytes < Analyzer.MeasureExactlyBelow ? 1 : RomFsCompressor.MeasureEvery;
+        return copy;
+    }
+
     public List<string> OnlyTitles = [];
     public List<string> SkipTitles = [];
 

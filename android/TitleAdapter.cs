@@ -117,12 +117,14 @@ internal sealed class TitleAdapter(MainActivity screen) : BaseAdapter
         var line = new SpannableStringBuilder(ProgressReporter.Format(row.InputBytes));
         bool failed = row.State == RowState.Failed && row.Failure is not null;
         string? leftOut = job is { Running: false } && row.State == RowState.Ready ? row.BelowMinimum ?? (row.IsCompressed ? "already compressed" : null) : null;
-        string rest = failed ? row.Failure!
+        string rest = failed ? Help.PlainReason(row.Failure!, "Tap the game to see what.")
             : after.Length > 0 ? after
             : job is { Running: true } && row.State == RowState.Ready ? "Waiting"
             : leftOut is not null ? $"Left out: {leftOut}"
             : job is not null && row.State == RowState.Ready ? "Not done"
-            : row.BelowMinimum is { } why ? why.StartsWith("nothing to gain") || why.StartsWith("would grow") ? "Nothing to gain" : "Left out, saves too little"
+            : row.BelowMinimum is { } why ? why.StartsWith("not worth it") ? "Not worth it, saves too little"
+                : why.StartsWith("compressed by its developer") ? "Compressed by its developer"
+                : why.StartsWith("already compressed") ? "Already compressed" : "Nothing to gain"
             : row.NotSure ? "Not sure yet, may save more"
             : Capitalized(row.Detail);
         int start = line.Length() + 4;
@@ -179,8 +181,9 @@ internal sealed class TitleAdapter(MainActivity screen) : BaseAdapter
         }
         if (row.Estimate is not { } estimate)
             return ("", p.Text, "", p.Text, false);
-        // A first look can't vouch for it, so there's no figure to give until compressing has measured it.
-        if (row.NotSure)
+        // A first look can't vouch for it, so there's no figure to give until compressing has measured it. Nor is there for one sure to save
+        // nothing, such as what's compressed already: the line says why instead.
+        if (row.NotSure || !estimate.HasFigure(screen.Compressing))
             return ("", p.Text, "", p.Text, false);
         // What it's sure to save, and what it comes to with that, so the two add up.
         string approximately = estimate.MarginBytes > 0 ? "~" : "";

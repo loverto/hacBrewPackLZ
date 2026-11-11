@@ -63,7 +63,10 @@ internal sealed class SendAnswers(Func<string, string?> resolve, Func<Keyset> ke
         long installed = 0;
         if (paths.Count == 1 && Directory.Exists(paths[0]))
         {
-            estimate = Analyzer.EstimateBuild(GameFolder.Open(paths[0]).BuildOptions(options));
+            // A game folder too, measured exactly under 1 GB by its size as the Switch lists it, which is what this says it is.
+            var folder = GameFolder.Open(paths[0]);
+            var build = folder.BuildOptions(options);
+            estimate = Analyzer.EstimateBuild(measure ? build.MeasuringGameOf(folder.Bytes) : build, measure);
         }
         else
         {
@@ -71,8 +74,10 @@ internal sealed class SendAnswers(Func<string, string?> resolve, Func<Keyset> ke
             var jobs = set.Jobs.Where(j => j.ApplicationId == application).ToList();
             if (jobs.Count == 0)
                 return Failed;
-            // The same as on the Switch: DLC with no game data to it, or nothing to gain, says nothing either way, and margins add up as a sum of squares.
-            estimate = SizeEstimate.Together(jobs.Select(job => measure ? Analyzer.Measure(job, options) : Analyzer.Estimate(job, options)).ToList());
+            // The same as on the Switch: DLC with no game data to it says nothing either way, and margins add up as a sum of squares. Measured,
+            // a game under 1 GB, as the Switch lists it, is measured exactly.
+            var measuring = options.MeasuringGameOf(jobs.Sum(job => job.InputBytes));
+            estimate = SizeEstimate.Together(jobs.Select(job => measure ? Analyzer.Measure(job, measuring) : Analyzer.Estimate(job, options)).ToList());
             if (jobs.Any(job => job.Contents.Any(c => c.Base?.Packed == true || c.Patch?.Packed == true)))
                 installed = jobs.Sum(CopyMark.InstalledBytes);
         }

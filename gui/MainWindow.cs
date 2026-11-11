@@ -652,7 +652,8 @@ internal sealed class MainWindow : AppWindow
             ? (s.Rows.Count(r => r.Selected) is var ticked && ticked < s.Rows.Length
                 ? $"{ticked} of {s.Rows.Length} games ticked, {ProgressReporter.Format(s.Rows.Where(r => r.Selected).Sum(r => r.InputBytes))}"
                 : $"{s.Rows.Length} game{(s.Rows.Length == 1 ? "" : "s")}, {ProgressReporter.Format(s.Rows.Sum(r => r.InputBytes))}", p.Text, Fonts.Strong,
-                "Send them to the Switch as they are, or compress them here.")
+                // In the word the big button goes by, which is Repack with compression off.
+                $"Send them to the Switch as they are, or {(_session.Settings.Get("--nocompress") == "1" ? "repack" : "compress")} them here.")
             : ("", p.Text, Fonts.Body, output + ".");
     }
 

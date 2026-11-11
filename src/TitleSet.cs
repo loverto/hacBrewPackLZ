@@ -199,12 +199,13 @@ internal sealed class TitleSet : IDisposable
     }
 
     /// <summary>Opens every file. <paramref name="opened"/> hears how many of how many have been, as they are, from any thread.</summary>
-    public static TitleSet Load(IEnumerable<string> inputs, Keyset keyset, Action<int, int>? opened = null, CancellationToken token = default)
+    /// <param name="gameFolders">Where game folders found in the inputs go, as the command line builds them too; without it, they're searched.</param>
+    public static TitleSet Load(IEnumerable<string> inputs, Keyset keyset, Action<int, int>? opened = null, CancellationToken token = default, List<string>? gameFolders = null)
     {
         var set = new TitleSet(keyset);
         try
         {
-            set.AddFiles(Expand(inputs, set.Problems, null, token), opened);
+            set.AddFiles(Expand(inputs, set.Problems, gameFolders, token), opened);
             set.Group();
         }
         catch
@@ -503,11 +504,18 @@ internal sealed class TitleSet : IDisposable
             {
                 // A compressed copy this made holds the original game's data, so a newer update can be made part of it, as of the original.
                 var copy = group.OrderByDescending(i => i.Meta.Version).First();
-                var newest = NewestAndNoteOthers(candidates, "update", notes);
+                // What's said of the other updates only goes with the newest being made part of it. Otherwise each is noted once below.
+                var others = new List<string>();
+                var newest = NewestAndNoteOthers(candidates, "update", others);
                 if (newest.Meta.Version > copy.Meta.Version)
                 {
+                    notes.AddRange(others);
                     foreach (var other in group.Where(i => i != copy))
-                        notes.Add($"An older compressed copy, v{other.Meta.Version}, is in '{Path.GetFileName(other.Archive.FilePath)}'");
+                    {
+                        notes.Add(other.Meta.Version == copy.Meta.Version
+                            ? $"Another compressed copy, v{other.Meta.Version}, is in '{Path.GetFileName(other.Archive.FilePath)}'"
+                            : $"An older compressed copy, v{other.Meta.Version}, is in '{Path.GetFileName(other.Archive.FilePath)}'");
+                    }
                     tryFit[wanted.Count] = candidates.FirstOrDefault(u => u.Meta.Version == copy.Meta.Version);
                     wanted.Add((copy, newest, notes));
                     continue;
@@ -527,25 +535,9 @@ internal sealed class TitleSet : IDisposable
 
         // Several at a time here too, and in the same order however quickly each one comes.
         var made = new (TitleJob? Job, InputIssue? Problem)[wanted.Count];
-        Together(wanted.Count, i =>
-        {
-            made[i] = MakeJob(wanted[i].Main, wanted[i].Update);
-            if (!tryFit.TryGetValue(i, out var earlier))
-                return;
-            var (main, update, notes) = wanted[i];
-            if (made[i].Job is { } job && KeepOriginal(job, earlier) && UpdateFits(job))
-            {
-                notes.Insert(0, $"The compressed copy in '{Path.GetFileName(main.Archive.FilePath)}' is used in place of the original game, and its update v{update!.Meta.Version} made part of it");
-                return;
-            }
-            // Most likely an update was made part of it already, and the new one is for parts of the original that it took the place of.
-            made[i] = MakeJob(main, null);
-            string give = main.Meta.Version > 0 && earlier is null
-                ? $"It has update v{main.Meta.Version} in it already. Give that update's file along with them, or the original game"
-                : "Give the original game along with it, and they're compressed together";
-            made[i] = (made[i].Job, new InputIssue(update!.Archive.FilePath,
-                $"'{Path.GetFileName(update.Archive.FilePath)}' (v{update.Meta.Version}) doesn't fit the compressed copy in '{Path.GetFileName(main.Archive.FilePath)}'. {give}"));
-        });
+        Together(wanted.Count, i => made[i] = tryFit.TryGetValue(i, out var earlier)
+            ? FitUpdate(wanted[i].Main, wanted[i].Update!, earlier, wanted[i].Notes)
+            : MakeJob(wanted[i].Main, wanted[i].Update));
         for (int i = 0; i < made.Length; i++)
         {
             var (job, problem) = made[i];
@@ -569,28 +561,82 @@ internal sealed class TitleSet : IDisposable
     }
 
     /// <summary>
+    /// A compressed copy given with a newer update: the two made one title if the update fits the copy, which its own hashes say, read over
+    /// it. Otherwise the copy is listed by itself, and the update says why it can't be made part of it: that it doesn't fit, or whatever else
+    /// stopped it, such as a file that can't be read or a key that's missing, as it's said anywhere else.
+    /// </summary>
+    private (TitleJob? Job, InputIssue? Problem) FitUpdate(TitleItem main, TitleItem update, TitleItem? earlier, List<string> notes)
+    {
+        string copyName = Path.GetFileName(main.Archive.FilePath), updateName = Path.GetFileName(update.Archive.FilePath);
+        string why;
+        bool mapped = false;
+        try
+        {
+            var job = BuildJob(main, update);
+            mapped = KeepOriginal(job, earlier);
+            CheckUpdateFits(job);
+            notes.Insert(0, $"The compressed game in '{copyName}' is used in place of the original game, and its update v{update.Meta.Version} made part of it");
+            return (job, null);
+        }
+        catch (MismatchException)
+        {
+            // Most likely an update was made part of it already, and the new one is for parts of the original that it took the place of. With no
+            // map of what that update kept, its file says; with one, only the original game can make up for it.
+            string give = main.Meta.Version > 0 && !mapped
+                ? $"It has update v{main.Meta.Version} in it already. Give that update's file along with them, or the original game"
+                : "Give the original game along with it, and they're compressed together";
+            why = $"'{updateName}' (v{update.Meta.Version}) needs parts of the original game that the compressed game in '{copyName}' doesn't have. {give}";
+        }
+        catch (Exception e) when (e is ToolException or IOException or UnauthorizedAccessException or CryptographicException)
+        {
+            why = $"'{updateName}' (v{update.Meta.Version}) can't be made part of the compressed game in '{copyName}': {Help.WithNextStep(e.Message)}";
+        }
+        // A copy that can't be read itself says so, as any other file does: the update can't go anywhere without it.
+        var (alone, problem) = MakeJob(main, null);
+        return alone is null ? (null, problem) : (alone, new InputIssue(update.Archive.FilePath, why));
+    }
+
+    /// <summary>
     /// For a copy with an update in it already, where that update kept each part of the original, which is what a newer one reads: from
-    /// the map the copy was made with, or from the update itself if it's here. False if it can't be read.
+    /// the update itself if it's here, or from the map the copy was made with. False if neither says.
     /// </summary>
     private bool KeepOriginal(TitleJob job, TitleItem? earlier)
     {
+        var map = (earlier is not null ? MapOf(earlier) : null) ?? MapIn(job);
+        if (map is null)
+            return false;
+        foreach (var section in map.Sections)
+        {
+            foreach (var content in job.Contents.Where(c => c.Type == section.ContentType && c.IdOffset == section.IdOffset && c.Base is not null))
+                content.Base!.KeptOriginal.Add(section);
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// The same for any game given with an update, as the Switch does it. An update is always made against the game as it first came out,
+    /// and has a higher version, so a game given with an update of its own version has that update in it already, as a copy made with
+    /// compression off has, unless it was cut down to go with it. A newer update then reads the parts of the original that one kept where
+    /// it put them, known from its file or from the map the copy was made with. The original game has neither, and nothing changes. What
+    /// can't be read is passed over, and the update's own hashes say whether it fits when it's read.
+    /// </summary>
+    private void KeepOriginalIfKnown(TitleJob job, TitleItem main, TitleItem update)
+    {
         try
         {
-            var map = earlier is not null ? MapOf(earlier) : MapIn(job);
-            if (map is null)
-                return true;
-            foreach (var section in map.Sections)
-            {
-                foreach (var content in job.Contents.Where(c => c.Type == section.ContentType && c.IdOffset == section.IdOffset && c.Base is not null))
-                    content.Base!.KeptOriginal.Add(section);
-            }
-            return true;
+            if (HoldsOnlyPart(main))
+                return;
+            var earlier = _items.FirstOrDefault(i => i != update && i.Meta.Type == Cnmt.MetaPatch && i.Meta.LinkedId == main.Meta.TitleId && i.Meta.Version == main.Meta.Version);
+            KeepOriginal(job, earlier);
         }
-        catch (Exception e) when (e is ToolException or IOException or CryptographicException)
+        catch (Exception e) when (e is ToolException or IOException or UnauthorizedAccessException or CryptographicException)
         {
-            return false;
         }
     }
+
+    /// <summary>A base game cut down to what its update reads from it, which has the same version as that update.</summary>
+    private bool HoldsOnlyPart(TitleItem main) =>
+        main.Meta.Records.Where(r => r.Type == Cnmt.ContentTypeProgram).Any(r => OpenContent(main, r).HoldsOnlyPart);
 
     /// <summary>What an update kept of the original, from its own tables.</summary>
     private UpdateMap? MapOf(TitleItem update)
@@ -633,34 +679,33 @@ internal sealed class TitleSet : IDisposable
     /// <summary>
     /// Whether an update reads true over what it's given as its base game, by reading some of the game data it makes, spread across
     /// it, with the hash checks on. A compressed copy with an earlier update in it doesn't hold all of the original that a newer one
-    /// reads, and that shows up here. Anything that slips through is still caught by the same checks when it's compressed.
+    /// reads, and that shows up here as a <see cref="MismatchException"/>. Anything else that goes wrong, such as a file that can't be read,
+    /// is thrown as it is. Anything that slips through is still caught by the same checks when it's compressed.
     /// </summary>
-    private static bool UpdateFits(TitleJob job)
+    private static void CheckUpdateFits(TitleJob job)
     {
         const int Samples = 32;
-        try
+        foreach (var content in job.Contents.Where(c => c.Base is not null && c.Patch is not null))
         {
-            foreach (var content in job.Contents.Where(c => c.Base is not null && c.Patch is not null))
+            foreach (var section in content.Patch!.Sections)
             {
-                foreach (var section in content.Patch!.Sections)
+                if (section is null || !section.HasIndirect || section.FsType != NcaFsSection.FsRomFs || content.Base!.Sections[section.Index] is null)
+                    continue;
+                var image = content.Patch.OpenRomFsImage(section, content.Base, verify: true);
+                try
                 {
-                    if (section is null || !section.HasIndirect || section.FsType != NcaFsSection.FsRomFs || content.Base!.Sections[section.Index] is null)
-                        continue;
-                    var image = content.Patch.OpenRomFsImage(section, content.Base, verify: true);
                     var buffer = new byte[IvfcBuilder.BlockSize];
                     for (int i = 0; i < Samples; i++)
                     {
                         long at = image.Length * i / Samples / IvfcBuilder.BlockSize * IvfcBuilder.BlockSize;
                         image.Read(at, buffer, 0, (int)Math.Min(buffer.Length, image.Length - at));
                     }
+                }
+                finally
+                {
                     image.Release();
                 }
             }
-            return true;
-        }
-        catch (Exception e) when (e is ToolException or IOException or CryptographicException)
-        {
-            return false;
         }
     }
 
@@ -692,7 +737,7 @@ internal sealed class TitleSet : IDisposable
             return update.Meta.Version > main.Meta.Version;
         try
         {
-            return main.Meta.Records.Where(r => r.Type == Cnmt.ContentTypeProgram).Any(r => OpenContent(main, r).HoldsOnlyPart);
+            return HoldsOnlyPart(main);
         }
         catch (ToolException)
         {
@@ -719,40 +764,49 @@ internal sealed class TitleSet : IDisposable
     {
         try
         {
-            var contents = new List<ContentPair>();
-            foreach (var record in main.Meta.Records.Where(IsCopied))
-                contents.Add(new ContentPair(record.Type, record.IdOffset, OpenContent(main, record), null));
-
+            var job = BuildJob(main, update);
             if (update is not null)
-            {
-                foreach (var record in update.Meta.Records.Where(IsCopied))
-                {
-                    var patch = OpenContent(update, record);
-                    int index = contents.FindIndex(c => c.Type == record.Type && c.IdOffset == record.IdOffset);
-                    if (index >= 0)
-                        contents[index] = contents[index] with { Patch = patch };
-                    else
-                        contents.Add(new ContentPair(record.Type, record.IdOffset, null, patch));
-                }
-            }
-
-            // Whatever an update doesn't take over has to be all there.
-            foreach (var content in contents)
-            {
-                for (int i = 0; i < 4; i++)
-                {
-                    if (content.SectionAt(i) is { } source && source.Section.HasSparse)
-                        throw new ToolException("This only holds part of the game, and the rest of it is in its update. It takes both to do anything with it");
-                }
-            }
-
-            var (name, icon, _) = ReadControl(contents);
-            return (new TitleJob { Main = main, Update = update, Contents = contents, InputBytes = InputBytesOf(main, update), TitleName = name, Icon = icon, MadeHere = IsMadeHere(main) }, null);
+                KeepOriginalIfKnown(job, main, update);
+            return (job, null);
         }
         catch (Exception e) when (e is ToolException or IOException or UnauthorizedAccessException or CryptographicException)
         {
             return (null, new InputIssue(main.Archive.FilePath, $"'{Path.GetFileName(main.Archive.FilePath)}': {Help.WithNextStep(e.Message)}"));
         }
+    }
+
+    /// <summary>The job, or what's wrong with it, thrown.</summary>
+    private TitleJob BuildJob(TitleItem main, TitleItem? update)
+    {
+        var contents = new List<ContentPair>();
+        foreach (var record in main.Meta.Records.Where(IsCopied))
+            contents.Add(new ContentPair(record.Type, record.IdOffset, OpenContent(main, record), null));
+
+        if (update is not null)
+        {
+            foreach (var record in update.Meta.Records.Where(IsCopied))
+            {
+                var patch = OpenContent(update, record);
+                int index = contents.FindIndex(c => c.Type == record.Type && c.IdOffset == record.IdOffset);
+                if (index >= 0)
+                    contents[index] = contents[index] with { Patch = patch };
+                else
+                    contents.Add(new ContentPair(record.Type, record.IdOffset, null, patch));
+            }
+        }
+
+        // Whatever an update doesn't take over has to be all there.
+        foreach (var content in contents)
+        {
+            for (int i = 0; i < 4; i++)
+            {
+                if (content.SectionAt(i) is { } source && source.Section.HasSparse)
+                    throw new ToolException("This only holds part of the game, and the rest of it is in its update. It takes both to do anything with it");
+            }
+        }
+
+        var (name, icon, _) = ReadControl(contents);
+        return new TitleJob { Main = main, Update = update, Contents = contents, InputBytes = InputBytesOf(main, update), TitleName = name, Icon = icon, MadeHere = IsMadeHere(main) };
     }
 
     /// <summary>The size of the files a title came from, or if a file holds other titles too, just this title's share of it.</summary>

@@ -101,7 +101,7 @@ internal static class OptionCatalog
     public static readonly OptionGroup Worthwhile = new("Which titles are worth it",
     [
         new("--minsaving", "Minimum saving", OptionKind.Choice, OptionUse.Convert,
-            "Titles that would save less than this are left out, so the time goes where it gains the most. You can still tick them yourself.")
+            "Titles measured to save less than this go under Done, so the time goes where it gains the most. You can still tick them yourself.")
         {
             Brief = "Leaves out games that save less",
             Choices = ["Off", "5%", "10%", "15%", "20%", "25%", "30%", "40%", "50%"], Default = "5%", DefaultApplies = true,
@@ -339,6 +339,16 @@ internal static class OptionCatalog
         "--titleversion", "--requiredsystemversion", "--blocksize", "--tempdir",
     ];
 
+    /// <summary>What only means anything while compressing: with compression off nothing is compressed or measured, nor saves anything to go
+    /// by. These go while it's off, on every version, as on the Switch.</summary>
+    public static readonly HashSet<string> CompressionOnly = ["--level", "--minsaving", "--measure"];
+
+    /// <summary>Whether an option is shown, by what's set: one that only means anything while compressing isn't while compression is off.</summary>
+    public static bool Shown(OptionSpec option, Func<string, string> get) => !(CompressionOnly.Contains(option.Flag) && get("--nocompress") == "1");
+
+    /// <summary>Whether changing this option can change which others are shown.</summary>
+    public static bool DecidesShown(OptionSpec option) => option.Flag == "--nocompress";
+
     private static OptionGroup WithoutCommandLineOnly(OptionGroup group) =>
         group with { Options = group.Options.Where(o => !CommandLineOnly.Contains(o.Flag)).ToArray() };
 
@@ -371,6 +381,9 @@ internal static class OptionCatalog
         "Compressed games need firmware 12.0.0 or newer and sigpatches, and official updates won't install over them.";
 
     public const string WelcomeLater = "All of this can be changed later, under Options.";
+
+    /// <summary>What About says it is, on every version: the GUI's and Android's About, and the home screen's Help and --help.</summary>
+    public const string License = "Free software under the GNU General Public License, version 2.";
 
     /// <summary>Asked the once, of whoever had the welcome before sending problems was on it.</summary>
     public const string ProblemsQuestion = "Send problem reports?";
@@ -430,12 +443,14 @@ internal static class HelpText
         Command("hacbrewpacklz report [what you were doing]", "Send a report to the developer: the version, the system and the settings, with what you say and no keys. If it can't be sent, it's saved on your desktop instead.");
 
         Heading("About");
+        Paragraph($"{AppInfo.Name} {AppInfo.Version}. {OptionCatalog.WelcomeIntro} {OptionCatalog.License}");
+        lines.Add(("", UiLevel.Info));
         Paragraph("Builds an installable NSP like hacBrewPack, with the RomFS section of the Program NCA stored LZ4 compressed through the NCA compression layer. Input files and folders are never modified.");
         lines.Add(("", UiLevel.Info));
         Paragraph("Dropping game files or folders onto the program opens them on the home screen. Put prod.keys beside the program, or use -k.");
 
         Heading("Converting, analyzing and extracting");
-        Paragraph("Folders are searched for .nsp, .nsz, .xci and .xcz files, including subfolders. An update given with its base game is applied to it, so the result is one title: the newest update wins and a repacked title holds no ticket. DLC stays separate. An update without its base game can't be processed. Output goes beside the input unless you choose otherwise.");
+        Paragraph("Folders are searched for .nsp, .nsz, .xci and .xcz files, including subfolders, and for games extracted to folders, which convert builds into NSPs as the home screen does. An update given with its base game is applied to it, so the result is one title: the newest update wins and a repacked title holds no ticket. DLC stays separate. An update without its base game can't be processed. Output goes beside the input unless you choose otherwise.");
         lines.Add(("", UiLevel.Info));
         Flag("--only <list>", "Only these titles, by title ID or part of the name, separated by commas");
         Flag("--skip <list>", "Leave these titles out, by title ID or part of the name, separated by commas");
@@ -501,7 +516,18 @@ internal sealed class Settings
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
-            File.WriteAllLines(FilePath, _values.Select(v => $"{v.Key}={v.Value}"));
+            // Written beside the old one and then put in its place, as on the Switch: written over in place, the power going or the program
+            // being stopped in that moment left it empty, or cut off part of the way through a folder's name.
+            string fresh = FilePath + ".new";
+            using (var file = new FileStream(fresh, FileMode.Create, FileAccess.Write, FileShare.None))
+            using (var writer = new StreamWriter(file))
+            {
+                foreach (var (flag, value) in _values)
+                    writer.WriteLine($"{flag}={value}");
+                writer.Flush();
+                file.Flush(true);
+            }
+            File.Move(fresh, FilePath, overwrite: true);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {

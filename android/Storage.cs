@@ -139,11 +139,12 @@ internal static class Storage
                     return id[4..];
                 if (id.StartsWith("msf:", StringComparison.Ordinal) && FromMediaStore(context, id[4..]) is { } media)
                     return media;
-                // What's in the Downloads list is almost always in the Download folder, under the name it's listed as.
-                if (DisplayName(context, uri) is { } name)
+                // What's in the Downloads list is almost always in the Download folder, under the name it's listed as. Only taken for it when
+                // the size is the same too: another file of that name there, with the picked one in a folder inside, would be read in its place.
+                if (DisplayName(context, uri) is { } name && SizeOf(context, uri) is { } size)
                 {
                     string guess = System.IO.Path.Combine(Primary, Android.OS.Environment.DirectoryDownloads!, name);
-                    if (File.Exists(guess))
+                    if (File.Exists(guess) && new FileInfo(guess).Length == size)
                         return guess;
                 }
                 return null;
@@ -179,6 +180,21 @@ internal static class Storage
             using ICursor? cursor = context.ContentResolver!.Query(MediaStore.Files.GetContentUri("external")!, ["_data"], "_id=?", [id], null);
             if (cursor is not null && cursor.MoveToFirst() && cursor.GetString(0) is { Length: > 0 } path && File.Exists(path))
                 return path;
+        }
+        catch (Java.Lang.Exception)
+        {
+        }
+        return null;
+    }
+
+    /// <summary>How large the picked file is, as the picker says, or null if it doesn't.</summary>
+    private static long? SizeOf(Context context, Uri uri)
+    {
+        try
+        {
+            using ICursor? cursor = context.ContentResolver!.Query(uri, [IOpenableColumns.Size], null, null, null);
+            if (cursor is not null && cursor.MoveToFirst() && !cursor.IsNull(0))
+                return cursor.GetLong(0);
         }
         catch (Java.Lang.Exception)
         {

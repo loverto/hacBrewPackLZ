@@ -28,6 +28,14 @@ internal enum RowState
 internal sealed record TitleRow(string Key, string Name, string Detail, long InputBytes, string[] Files)
 {
     public SizeEstimate? Estimate { get; init; }
+
+    /// <summary>For a game packed tighter than compressing packs, as an NSZ or XCZ is: its files themselves. <see cref="InputBytes"/> is then
+    /// what it takes installed as it is, which any installer unpacks it to, as what's made of it goes on the console compressed as it is.</summary>
+    public long PackedBytes { get; init; }
+
+    /// <summary>What its files come to as they are.</summary>
+    public long FileBytes => PackedBytes > 0 ? PackedBytes : InputBytes;
+
     public RowState State { get; init; }
     public BatchMode DoneAs { get; init; }
     public long OutputBytes { get; init; }
@@ -386,13 +394,17 @@ internal sealed class Session : IUiSink, IDisposable
     private GamesShown[] ViewsOfferedLocked() => [GamesShown.ToDo, GamesShown.Done, GamesShown.Everything];
 
     /// <summary>
-    /// Nothing left to do with it: what a job here did, and, compressing, what was compressed when it was found. With compression off, a
-    /// repack only gains anything by making an update part of its game, so one in one piece already, given with no update, is done too: it was
-    /// never updated, was merged by another tool, or was repacked here. One that was chosen on its own is what was asked for, ready to send, so
-    /// it's to do.
+    /// Nothing left to do with it: what a job here did, and, compressing, what was compressed when it was found, and what's settled as not
+    /// worth it, saying why: measured to save less than the minimum, or with nothing to gain. To do keeps what's worth doing and what isn't
+    /// known yet, as on the Switch. With compression off, a repack only gains anything by making an update part of its game, so one in one
+    /// piece already, given with no update, is done too: it was never updated, was merged by another tool, or was repacked here. One that was
+    /// chosen on its own is what was asked for, ready to send, so it's to do.
     /// </summary>
     private bool AlreadyDoneLocked(TitleRow row) =>
-        row.IsDone(BatchMode.Convert) || (!PickedOnItsOwnLocked(row) && (CompressingLocked() ? row.IsCompressed : NothingToGainRepacked(row)));
+        row.IsDone(BatchMode.Convert) || (!PickedOnItsOwnLocked(row) && (CompressingLocked() ? row.IsCompressed || SettledLocked(row) : NothingToGainRepacked(row)));
+
+    /// <summary>Not worth compressing, and that's known: its figure says so, rather than a first look that can't vouch for it.</summary>
+    private static bool SettledLocked(TitleRow row) => row.State == RowState.Ready && row.Estimate is not null && row.BelowMinimum is not null && !row.NotSure;
 
     private bool PickedOnItsOwnLocked(TitleRow row) => row.Files.Any(f => _picked.Contains(Path.GetFullPath(f)));
 
@@ -710,7 +722,7 @@ internal sealed class Session : IUiSink, IDisposable
         string? reason = !options.Compress && row.Estimate is { } grown && Grows(grown) ? $"would grow by {-grown.SavedFraction * 100:0}%, as compression is off"
             : !options.Compress && NothingToGainRepacked(row) && !PickedOnItsOwnLocked(row) ? "nothing to gain: no update to make part of it"
             : row.Estimate is not { } estimate || notSure ? null
-            : !SavingRule.WorthCompressing(estimate, options) ? SavingRule.Reason(estimate, options) : null;
+            : !SavingRule.WorthCompressing(estimate, options) ? (SavingRule.UnderMinimum(estimate, options) ? "not worth it: " : "") + SavingRule.Reason(estimate, options) : null;
         return row with { BelowMinimum = reason, NotSure = notSure, Selected = row.ChosenByHand ? row.Selected : reason is null && !notSure };
     }
 
@@ -836,10 +848,10 @@ internal sealed class Session : IUiSink, IDisposable
     }
 
     /// <summary>What a thorough analysis reads in full, in the order it does: the games a first look can't vouch for first, the likeliest to be
-    /// worth it first, then the rest, the most they're sure to save first. Not what's compressed already, or packed with something stronger,
-    /// which is a fact about the file.</summary>
+    /// worth it first, then the rest, the most they're sure to save first. Not what's compressed already, which is a fact about the file. Growing
+    /// on a first look's say is no fact (SizeEstimate.SureToGrow), so those are read too.</summary>
     private List<TitleRow> ToMeasure() => CurrentRows()
-        .Where(r => r.Estimate is { Measured: false, AlreadyCompressed: false } e && e.SavedFraction >= -SavingRule.GrowsForSure && r.State == RowState.Ready
+        .Where(r => r.Estimate is { Measured: false, AlreadyCompressed: false } && r.State == RowState.Ready
             && !r.IsDone(BatchMode.Convert) && !r.IsFolder)
         .OrderBy(r => r.NotSure ? 0 : 1)
         .ThenByDescending(r => r.NotSure ? r.Estimate!.SavedFraction : 0)
@@ -885,20 +897,21 @@ internal sealed class Session : IUiSink, IDisposable
         });
     }
 
-    /// <summary>A game with its DLC comes to what they come to together.</summary>
+    /// <summary>A game with its DLC comes to what they come to together, on the console: an NSZ against what it takes installed, as the row is.</summary>
     private SizeEstimate EstimateRow(List<TitleJob> jobs, TitleRow row, Options options)
     {
         if (row.IsFolder)
             return Analyzer.EstimateBuild(FolderOptions(row));
-        return SizeEstimate.Together(jobs.Select(job => Analyzer.Estimate(job, options)).ToList());
+        return SizeEstimate.Together(jobs.Select(job => Analyzer.Estimate(job, options)).ToList()).AsInstalled();
     }
 
-    /// <summary>The same from reading all of it.</summary>
+    /// <summary>The same from reading all of it: exactly, for a game under 1 GB, as its files come, the same as on the Switch.</summary>
     private SizeEstimate MeasureRow(List<TitleJob> jobs, TitleRow row, Options options)
     {
         if (row.IsFolder)
-            return Analyzer.EstimateBuild(FolderOptions(row), measure: true);
-        return SizeEstimate.Together(jobs.Select(job => Analyzer.Measure(job, options)).ToList());
+            return Analyzer.EstimateBuild(FolderOptions(row).MeasuringGameOf(row.InputBytes), measure: true);
+        var measuring = options.MeasuringGameOf(row.FileBytes);
+        return SizeEstimate.Together(jobs.Select(job => Analyzer.Measure(job, measuring)).ToList()).AsInstalled();
     }
 
     /// <summary>How a game folder is built: with what's chosen for compression and where NSPs go.</summary>
@@ -1389,6 +1402,45 @@ internal sealed class Session : IUiSink, IDisposable
         return result.Select(i => i with { FoundInFolder = i.Paths.All(p => File.Exists(p) && !_picked.Contains(Path.GetFullPath(p))) }).ToList();
     }
 
+    /// <summary>Copies this made of the games in a set, where it puts NSPs: the NSP folder, or beside each game's own files. They're found by the
+    /// names it gives them, without opening anything else: a game's has its title ID and [LZ4] in it, whatever version it was made at, and DLC's
+    /// is its own file's name with [LZ4] after it.</summary>
+    private List<string> CopiesOf(TitleSet set, List<string> files)
+    {
+        string nspDir = Settings.Get("--nspdir");
+        // Each file's folder from its full path, as a bare file name has none of its own.
+        List<string> folders = nspDir.Length > 0 ? [nspDir]
+            : files.Select(f => Path.GetDirectoryName(Path.GetFullPath(f))).OfType<string>().Distinct(LocalNames.PathComparer).ToList();
+        var ids = set.Jobs.Where(j => j.IsBaseGame && j.TitleName is not null).Select(j => $"[{j.Main.Meta.TitleId:X16}]").Distinct().ToList();
+        var names = new HashSet<string>(set.Jobs.Where(j => !j.IsBaseGame || j.TitleName is null).SelectMany(j =>
+        {
+            string stem = j.Stem(j.Main.Meta.Version, set.SharesFile(j));
+            string suffix = stem.EndsWith(']') ? "[LZ4]" : " [LZ4]";
+            return new[] { stem + suffix + ".nsp" };
+        }), StringComparer.OrdinalIgnoreCase);
+        var have = new HashSet<string>(files.Select(Path.GetFullPath), LocalNames.PathComparer);
+        var copies = new List<string>();
+        foreach (string folder in folders)
+        {
+            try
+            {
+                foreach (string file in Directory.EnumerateFiles(folder))
+                {
+                    string name = Path.GetFileName(file);
+                    // Saved beside something of the same name, it has a number after it ("… [LZ4] (2).nsp").
+                    bool ours = names.Contains(LocalNames.WithoutCopyNumber(name)) || (name.Contains("[LZ4]", StringComparison.OrdinalIgnoreCase) && ids.Any(id => name.Contains(id, StringComparison.OrdinalIgnoreCase)));
+                    if (GameArchive.IsGameFile(file) && ours && have.Add(Path.GetFullPath(file)))
+                        copies.Add(file);
+                }
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+            {
+                // A folder that's gone, can't be looked in, or isn't one at all, such as an NSP folder setting that isn't a path, has no copies to find.
+            }
+        }
+        return copies;
+    }
+
     /// <summary>Opens every file and game folder, and puts what's in them on the list in place of what was there.</summary>
     private void ReadInto(List<string> files, List<string> folders, Action<string, int, int> reading, CancellationToken token)
     {
@@ -1415,6 +1467,17 @@ internal sealed class Session : IUiSink, IDisposable
             token.ThrowIfCancellationRequested();
             reading("Opening game files", done, count);
         }, token);
+        // A copy this made where NSPs go belongs with the game it was made from, as one found in the same folder does: otherwise a game compressed
+        // into the NSP folder is to do again the next time this opens. Only copies of games on the list come in.
+        if (CopiesOf(set, files) is { Count: > 0 } madeHere)
+        {
+            set.Dispose();
+            set = TitleSet.Load([.. files, .. madeHere], keyset, (done, count) =>
+            {
+                token.ThrowIfCancellationRequested();
+                reading("Opening game files", done, count);
+            }, token);
+        }
         // Games under 1 MB, like forwarders, are left off as on the Switch, with the option to list them.
         if (TryReadOptions() is { } current)
             set.LeaveOutSmall(current);
@@ -1467,10 +1530,17 @@ internal sealed class Session : IUiSink, IDisposable
                 long smaller = compressed ? jobs.Sum(j => CopyMark.In(j) is { } mark ? Math.Max(0, mark.OriginalBytes - j.InputBytes) : 0) : 0;
                 string what = !main.IsBaseGame ? "" : compressed || main.IsOwnOutput
                     ? $"compressed, v{main.Main.Meta.Version}" + (smaller > 0 ? $", {ProgressReporter.Format(smaller)} smaller" : "") : main.Detail;
-                string detail = string.Join(", ", new[] { what, dlc == 0 ? "" : $"{dlc} DLC" }.Where(s => s.Length > 0));
+                // An NSZ or XCZ counts at what it takes installed as it is, which any installer unpacks it to, as what's made of it goes on the
+                // console compressed as it is. Its files are smaller than that, which the row says.
+                long fileBytes = jobs.Sum(j => j.InputBytes);
+                bool packed = jobs.Any(Analyzer.IsPacked);
+                long counted = packed ? jobs.Sum(j => Analyzer.IsPacked(j) ? CopyMark.InstalledBytes(j) : j.InputBytes) : fileBytes;
+                string packedAs = !packed ? "" : $"{ProgressReporter.Format(fileBytes)} packed as {(paths.Any(p => p.EndsWith(".xcz", StringComparison.OrdinalIgnoreCase)) ? "XCZ" : "NSZ")}";
+                string detail = string.Join(", ", new[] { what, dlc == 0 ? "" : $"{dlc} DLC", packedAs }.Where(s => s.Length > 0));
                 var rowNotes = jobs.SelectMany(j => j.IsBaseGame || j.Notes.Count == 0 ? j.Notes : j.Notes.Select(n => $"DLC {j.Main.Meta.TitleId:X16}: {n}")).ToArray();
-                var row = new TitleRow(key, main.IsBaseGame ? main.DisplayName : DlcName(main), detail, jobs.Sum(j => j.InputBytes), paths)
+                var row = new TitleRow(key, main.IsBaseGame ? main.DisplayName : DlcName(main), detail, counted, paths)
                 {
+                    PackedBytes = packed ? fileBytes : 0,
                     HasUpdate = main.Update is not null,
                     Icon = jobs.Select(j => j.Icon).FirstOrDefault(i => i is not null),
                     Notes = rowNotes,
@@ -1484,7 +1554,7 @@ internal sealed class Session : IUiSink, IDisposable
                 if (!CompressingLocked() && NothingToGainRepacked(row) && !PickedOnItsOwnLocked(row))
                     row = row with { Selected = false, BelowMinimum = "nothing to gain: no update to make part of it" };
                 if (previous.TryGetValue(key, out var known))
-                    row = known with { Name = row.Name, Detail = row.Detail, InputBytes = row.InputBytes, Files = paths, Icon = row.Icon, Notes = rowNotes, AlreadyCompressed = compressed };
+                    row = known with { Name = row.Name, Detail = row.Detail, InputBytes = row.InputBytes, PackedBytes = row.PackedBytes, Files = paths, Icon = row.Icon, Notes = rowNotes, AlreadyCompressed = compressed };
                 _rows.Add(row);
                 _jobs[key] = jobs;
             }

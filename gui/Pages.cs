@@ -108,7 +108,11 @@ internal sealed class FormPage : Page
         _title = title;
         _groups = groups;
         _store = store;
-        _rows = new OptionRows(window, store, run, outcome);
+        _rows = new OptionRows(window, store, run, outcome, changed: option =>
+        {
+            if (OptionCatalog.DecidesShown(option))
+                ShowPage(_page, keepScroll: true);
+        });
         if (groups.Length > 1)
         {
             for (int i = 0; i < groups.Length; i++)
@@ -142,13 +146,16 @@ internal sealed class FormPage : Page
         [.. _actions.Select(a => (a.Text.ToLowerInvariant(), (Widget)a)), .. _reset is null ? [] : new[] { ("reset", (Widget)_reset) },
          .. _pages.Select((p, i) => ($"section_{i}", (Widget)p)), .. _rows.Named];
 
-    private void ShowPage(int page)
+    private void ShowPage(int page, bool keepScroll = false)
     {
         _page = page;
         _actionError = null;
-        _rows.Show(_groups[page].Options);
-        _scroll.Measure(0, 0);
-        _scroll.ScrollBy(int.MinValue / 2);
+        _rows.Show(_groups[page].Options.Where(o => OptionCatalog.Shown(o, _store.Get)));
+        if (!keepScroll)
+        {
+            _scroll.Measure(0, 0);
+            _scroll.ScrollBy(int.MinValue / 2);
+        }
         Window.Relayout();
         Window.Invalidate();
     }
@@ -249,7 +256,7 @@ internal sealed class WelcomePage : Page
     {
         _session = session;
         _rows = new OptionRows(window, new SettingsStore(session), brief: true);
-        _rows.Show(OptionCatalog.Welcome.Options);
+        _rows.Show(OptionCatalog.Welcome.Options.Where(o => OptionCatalog.Shown(o, flag => session.Settings.Get(flag))));
         _start = Add(new Button("Start", ButtonStyle.Primary, window.ClosePage));
     }
 
@@ -800,7 +807,7 @@ internal sealed class AboutPage : Page
 {
     private const string Description = OptionCatalog.WelcomeIntro;
 
-    private const string License = "Free software under the GNU General Public License, version 2.";
+    private const string License = OptionCatalog.License;
 
     private readonly Button _done;
 
