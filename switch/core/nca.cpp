@@ -430,7 +430,7 @@ void checkBlocks(u8* buffer, size_t capacity, size_t length, i64 position, const
     size_t blocks = (length + (size_t)blockSize - 1) / (size_t)blockSize;
     i64 firstBlock = position / blockSize;
     if ((firstBlock + (i64)blocks) * HashSize > (i64)hashes.size())
-        throw ToolError(what + ": the hash table is too short for its data, the file is damaged" + hint);
+        throw MismatchError(what + ": the hash table is too short for its data, the file is damaged" + hint);
 
     if (length % (size_t)blockSize != 0) {
         size_t padding = (size_t)blockSize - length % (size_t)blockSize;
@@ -443,7 +443,7 @@ void checkBlocks(u8* buffer, size_t capacity, size_t length, i64 position, const
         u8 hash[HashSize];
         sha256(buffer + i * (size_t)blockSize, (size_t)blockSize, hash);
         if (memcmp(hash, hashes.data() + (firstBlock + (i64)i) * HashSize, HashSize) != 0)
-            throw ToolError(format("%s: hash check failed at offset 0x%llx. The file is damaged%s", what.c_str(), (long long)((firstBlock + (i64)i) * blockSize), hint.c_str()));
+            throw MismatchError(format("%s: hash check failed at offset 0x%llx. The file is damaged%s", what.c_str(), (long long)((firstBlock + (i64)i) * blockSize), hint.c_str()));
     }
 }
 
@@ -514,9 +514,11 @@ public:
     void read(i64 offset, void* buffer, size_t count) override {
         u8* out = (u8*)buffer;
         while (count > 0) {
-            _cursor = findEntry(_virtual, _end, offset, _cursor);
-            if (_cursor < 0)
+            // Kept only when it's found, as the other readers do.
+            int found = findEntry(_virtual, _end, offset, _cursor);
+            if (found < 0)
                 throw ToolError(format("%s: offset 0x%llx isn't covered by the compression table", _name.c_str(), (long long)offset));
+            _cursor = found;
 
             size_t entry = (size_t)_cursor;
             i64 entryEnd = entry + 1 < _virtual.size() ? _virtual[entry + 1] : _end;
@@ -559,7 +561,7 @@ private:
         _blockEntry = -1;
         _data->read(_physical[(size_t)entry], _compressed.data(), (size_t)physicalSize);
         if (lz4Decode(_compressed.data(), physicalSize, _block.data(), virtualSize) != virtualSize)
-            throw ToolError(format("%s: compressed block at 0x%llx failed to decode", _name.c_str(), (long long)_virtual[(size_t)entry]));
+            throw MismatchError(format("%s: compressed block at 0x%llx failed to decode", _name.c_str(), (long long)_virtual[(size_t)entry]));
         _blockEntry = entry;
     }
 
@@ -660,9 +662,11 @@ SourcePtr NcaFile::openSparse(const NcaFsSection& section) {
     if (rdi32(section.sparseTableHeader() + 8) == 0)
         return std::make_shared<ZeroSource>(section.size);
 
-    i64 start = section.sparseDataOffset() + section.sparseTableOffset(), size = section.sparseTableSize();
-    if (section.sparseDataOffset() < 0 || section.sparseTableOffset() < 0 || size <= 0 || start + size > _raw->length() || size > INT32_MAX)
+    i64 size = section.sparseTableSize();
+    if (!fitsWithin(section.sparseDataOffset(), section.sparseTableOffset(), _raw->length()) || size <= 0 || size > INT32_MAX ||
+        !fitsWithin(section.sparseDataOffset() + section.sparseTableOffset(), size, _raw->length()))
         throw ToolError(format("%s section %d has a sparse table outside the file", _name.c_str(), section.index));
+    i64 start = section.sparseDataOffset() + section.sparseTableOffset();
 
     // Its table is encrypted where it now is, with a counter that says which time this section was cut down.
     SourcePtr raw = std::make_shared<SubSource>(_raw, start, size);
@@ -837,7 +841,9 @@ private:
 /// is where it put it, in the copy's game data. A part it didn't keep isn't there, and says so.
 class KeptOriginalSource : public DataSource {
 public:
-    KeptOriginalSource(SourcePtr image, const KeptSection& kept, std::string name) : _image(std::move(image)), _kept(kept), _name(std::move(name)) {
+    /// kind is how the game it reads was made, "compressed" or "repacked", which a part it doesn't have is said with.
+    KeptOriginalSource(SourcePtr image, const KeptSection& kept, std::string name, const char* kind)
+        : _image(std::move(image)), _kept(kept), _name(std::move(name)), _kind(kind) {
         std::stable_sort(_kept.ranges.begin(), _kept.ranges.end(), [](const KeptRange& a, const KeptRange& b) { return a.original < b.original; });
         for (auto& range : _kept.ranges)
             _length = std::max(_length, range.original + range.length);
@@ -859,7 +865,7 @@ public:
                     found = &*it;
             }
             if (!found)
-                throw ToolError(_name + ": the update needs a part of the original game that the compressed copy doesn't have");
+                throw MismatchError(_name + ": the update needs a part of the original game that the " + _kind + " game doesn't have");
             size_t n = (size_t)std::min<i64>((i64)count, found->original + found->length - offset);
             _image->read(found->image + (offset - found->original), out, n);
             offset += (i64)n;
@@ -874,6 +880,7 @@ private:
     SourcePtr _image;
     KeptSection _kept;
     std::string _name;
+    std::string _kind;
     i64 _length = 0;
 };
 
@@ -882,7 +889,7 @@ private:
 SourcePtr NcaFile::openAsOriginal(const NcaFsSection& section) {
     for (auto& kept : keptOriginal) {
         if (kept.index == section.index)
-            return std::make_shared<KeptOriginalSource>(openRomFsImage(section, nullptr), kept, _name);
+            return std::make_shared<KeptOriginalSource>(openRomFsImage(section, nullptr), kept, _name, isRebuiltCompressed(section) ? "compressed" : "repacked");
     }
     if (isRebuiltCompressed(section))
         return std::make_shared<UncompressedRomFsSource>(openRomFsImage(section, nullptr));
@@ -929,7 +936,7 @@ std::vector<KeptRange> NcaFile::keptInImage(const NcaFsSection& section, NcaFile
     // The compression table is new data of the update's own, at the end of its data level.
     SourcePtr stream = std::make_shared<SubSource>(openLogical(section, baseNca), section.dataLevelOffset(), section.dataLevelSize());
     i64 offset = section.compressionOffset(), size = section.compressionSize();
-    if (offset < 0 || size <= 0 || offset + size > stream->length() || size > INT32_MAX)
+    if (size <= 0 || size > INT32_MAX || !fitsWithin(offset, size, stream->length()))
         throw ToolError(format("%s section %d has a compression table outside its data", _name.c_str(), section.index));
     Bytes table((size_t)size);
     stream->read(offset, table.data(), table.size());
@@ -965,7 +972,7 @@ std::vector<KeptRange> NcaFile::keptInImage(const NcaFsSection& section, NcaFile
 
 /// The update tables always use plain AES-CTR with the section's own counter value.
 Bytes NcaFile::readMetaTable(const NcaFsSection& section, i64 offset, i64 size) {
-    if (offset < 0 || size <= 0 || offset + size > section.size || size > INT32_MAX)
+    if (size <= 0 || size > INT32_MAX || !fitsWithin(offset, size, section.size))
         throw ToolError(format("%s section %d has an update table outside the section", _name.c_str(), section.index));
 
     SourcePtr raw = std::make_shared<SubSource>(_raw, section.offset, section.size);
@@ -997,7 +1004,9 @@ SourcePtr NcaFile::openIntegrityData(const NcaFsSection& section, SourcePtr logi
         offsets[(size_t)level] = rdi64(info);
         sizes[(size_t)level] = rdi64(info + 8);
         orders[(size_t)level] = rdi32(info + 0x10);
-        if (offsets[(size_t)level] < 0 || sizes[(size_t)level] < 0 || offsets[(size_t)level] + sizes[(size_t)level] > logical->length() ||
+        // A hash level is read whole, and a real one is at most a few hundred MB, even for the largest game.
+        constexpr i64 MostHashLevel = 1LL << 30;
+        if (!fitsWithin(offsets[(size_t)level], sizes[(size_t)level], logical->length()) || (level < levels - 1 && sizes[(size_t)level] > MostHashLevel) ||
             orders[(size_t)level] < 9 || orders[(size_t)level] > 24)
             throw ToolError(format("%s has an invalid IVFC level %d", what.c_str(), level));
     }
@@ -1032,7 +1041,7 @@ SourcePtr NcaFile::openIntegrityData(const NcaFsSection& section, SourcePtr logi
 
 SourcePtr NcaFile::openCompressed(const NcaFsSection& section, SourcePtr data) {
     i64 offset = section.compressionOffset(), size = section.compressionSize();
-    if (offset < 0 || size <= 0 || offset + size > data->length() || size > INT32_MAX)
+    if (size <= 0 || size > INT32_MAX || !fitsWithin(offset, size, data->length()))
         throw ToolError(format("%s section %d has a compression table outside its data", _name.c_str(), section.index));
 
     Bytes table((size_t)size);
@@ -1061,7 +1070,10 @@ std::unique_ptr<Pfs0Archive> Pfs0Archive::open(SourcePtr logical, const NcaFsSec
     i64 tableSize = rdi64(h + 0x38);
     i64 dataOffset = rdi64(h + 0x40);
     i64 dataSize = rdi64(h + 0x48);
-    if (blockSize <= 0 || tableOffset < 0 || tableSize < 0 || tableOffset + tableSize > logical->length() || dataOffset < 0 || dataSize < 0x10 || dataOffset + dataSize > logical->length())
+    // The largest hash block taken: real ones are 4 or 64 KB, and a damaged one is read whole.
+    constexpr int MostBlock = 16 << 20;
+    if (blockSize <= 0 || blockSize > MostBlock || tableSize > MostTable || !fitsWithin(tableOffset, tableSize, logical->length()) || dataSize < 0x10 ||
+        !fitsWithin(dataOffset, dataSize, logical->length()))
         throw ToolError(what + " has an invalid PFS0 layout");
 
     auto archive = std::make_unique<Pfs0Archive>();
@@ -1100,7 +1112,7 @@ void Pfs0Archive::readEntries(const std::string& what) {
     int count = rdi32(head + 4);
     int nameTable = rdi32(head + 8);
     i64 tableSize = count * 0x18LL + nameTable;
-    if (count < 0 || nameTable < 0 || 0x10 + tableSize > _data->length())
+    if (count < 0 || nameTable < 0 || nameTable > MostTable || !fitsWithin(0x10, tableSize, _data->length()))
         throw ToolError(what + " has a damaged PFS0 header");
 
     Bytes table((size_t)tableSize);
@@ -1112,7 +1124,7 @@ void Pfs0Archive::readEntries(const std::string& what) {
         i64 offset = rdi64(e);
         i64 size = rdi64(e + 8);
         int nameOffset = rdi32(e + 0x10);
-        if (offset < 0 || size < 0 || dataStart + offset + size > _data->length() || nameOffset < 0 || nameOffset >= nameTable)
+        if (!fitsWithin(offset, size, _data->length() - dataStart) || nameOffset < 0 || nameOffset >= nameTable)
             throw ToolError(what + " has a damaged PFS0 entry");
         const char* name = (const char*)names + nameOffset;
         std::string text(name, strnlen(name, (size_t)(nameTable - nameOffset)));
@@ -1127,7 +1139,7 @@ constexpr u32 RomFsEmpty = 0xFFFFFFFF;
 constexpr i64 MaxRomFsTable = 1LL << 30;
 
 const u8* tableSlice(const Bytes& table, i64 offset, i64 size, const std::string& what) {
-    if (offset < 0 || size < 0 || offset + size > (i64)table.size())
+    if (!fitsWithin(offset, size, (i64)table.size()))
         throw ToolError(what + " has a damaged RomFS table");
     return table.data() + offset;
 }
@@ -1142,7 +1154,7 @@ std::string tableName(const Bytes& table, u32 entry, int sizeField, int nameFiel
 }
 
 Bytes readRomFsTable(const SourcePtr& image, i64 offset, i64 size, const std::string& what) {
-    if (offset < 0 || size < 0 || size > MaxRomFsTable || offset + size > image->length())
+    if (size > MaxRomFsTable || !fitsWithin(offset, size, image->length()))
         throw ToolError(what + " has a damaged RomFS header");
     Bytes table((size_t)size);
     image->read(offset, table.data(), table.size());
@@ -1163,6 +1175,8 @@ RomFsArchive RomFsArchive::open(const SourcePtr& image, const std::string& what)
     Bytes dirs = readRomFsTable(image, field(3), field(4), what);
     Bytes files = readRomFsTable(image, field(7), field(8), what);
     i64 partition = field(9);
+    if (partition < 0 || partition > image->length())
+        throw ToolError(what + " has a damaged RomFS header");
 
     RomFsArchive archive;
     std::set<u32> seenDirs, seenFiles;
@@ -1180,7 +1194,7 @@ RomFsArchive RomFsArchive::open(const SourcePtr& image, const std::string& what)
             std::string name = tableName(files, file, 0x1C, 0x20, what);
             i64 offset = rdi64(tableSlice(files, (i64)file + 0x08, 8, what));
             i64 size = rdi64(tableSlice(files, (i64)file + 0x10, 8, what));
-            if (offset < 0 || size < 0 || partition + offset + size > image->length())
+            if (!fitsWithin(offset, size, image->length() - partition))
                 throw ToolError(format("%s: file %s%s lies outside the RomFS", what.c_str(), path.c_str(), name.c_str()));
             archive.files.push_back(Entry{path + name, partition + offset, size});
         }

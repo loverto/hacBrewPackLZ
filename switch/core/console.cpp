@@ -246,7 +246,7 @@ bool loadJournalFile(const std::string& path, Journal& journal) {
     sys::Presence there = sys::presence(path);
     // Not being able to tell isn't the same as there being none: taken that way, the only record of a game left half replaced was cleared away.
     if (there == sys::Presence::CantTell)
-        throw ToolError(format("Couldn't check for an unfinished replacement in '%s', as the system kept turning the question down", path.c_str()));
+        throw ToolError(format("Couldn't check for an unfinished replacement in '%s', as the system turned the question down or gave an error", path.c_str()));
     if (there == sys::Presence::Missing)
         return false;
     sys::File file(path, sys::File::Mode::Read);
@@ -360,8 +360,11 @@ public:
         if (free < size)
             throw ToolError(format("There isn't enough room on %s: this needs %s more, and %s is free", storageName(_journal.storage), formatSize(size).c_str(), formatSize(free).c_str()));
         _writer = _console.createContent(_journal.storage, size);
+        // Written down before it's made, so that a power cut in between leaves nothing on the card the journal doesn't know of. Clearing up
+        // passes over one that was never made.
         _journal.placeholders.push_back(_writer->token());
         saveJournal(_journalFolder, _journal);
+        _writer->create();
         _position = 0;
         _growing = size < 0;
         _held = nullptr;
@@ -527,6 +530,10 @@ bool romFsSectionOf(const ContentPair& content, SectionSource& source) {
 
 constexpr const char* FirmwareRefusal = "This console's firmware won't read compressed games, so nothing was changed. It needs firmware 12.0.0 or newer and sigpatches. ";
 
+/// Whether the firmware may be why a copy couldn't be mounted or read through it. The card turning a request down, or not answering, is no fault
+/// of the firmware's, goes through later on, and is said as it is: said as the firmware, the job stopped for good on what was only passing.
+static bool firmwareMayBeWhy(const std::string& message) { return !refusedBySystem(message) && message.find("(2001-0123)") == std::string::npos; }
+
 /// The ID the test copy goes by. It has nothing to do with any game, so that no game can get in the way of it.
 constexpr u64 TestCopyId = 0x01FFFFFFFFFFF000ull;
 
@@ -592,7 +599,11 @@ void checkNewCopy(ConsoleApi& console, const TitleJob& job, const Journal& journ
                 std::unique_ptr<FirmwareView> view;
                 try {
                     view = console.mountGameData(journal.storage, candidate.id, rebuilt.programId());
+                } catch (const DamagedFileSystem&) {
+                    throw;
                 } catch (const ToolError& e) {
+                    if (!firmwareMayBeWhy(e.what()))
+                        throw;
                     throw ToolError(FirmwareRefusal + std::string(e.what()));
                 }
                 compareGameData(*view, image, candidate.id.hex(), "Having the firmware read it back");
@@ -726,6 +737,8 @@ void Replacer::checkConsole(Storage storage, const ConvertOptions& options, cons
             } catch (const DamagedFileSystem&) {
                 throw;
             } catch (const ToolError& e) {
+                if (!firmwareMayBeWhy(e.what()))
+                    throw;
                 throw ToolError(FirmwareRefusal + std::string(e.what()));
             }
             undoWriting(_console, journal);

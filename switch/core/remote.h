@@ -76,10 +76,13 @@ private:
 };
 
 std::shared_ptr<RemoteFile> open(const std::string& path);
-std::vector<sys::DirEntry> list(const std::string& path);
+/// A folder the PC couldn't list (as against one that isn't there) says so through failed, when that's given, as sys::list does.
+std::vector<sys::DirEntry> list(const std::string& path, bool* failed = nullptr);
 /// Negative if it isn't there.
 i64 fileSize(const std::string& path);
 bool isDirectory(const std::string& path);
+/// Whether there's a folder there, with the PC failing to answer as can't tell, as sys::folderPresence does.
+sys::Presence folderPresence(const std::string& path);
 
 /// What the PC worked out itself about a game file or an extracted game's folder: its titles, names and icons, as lines and then the
 /// icons. False if it can't say, such as a version from before it could, and it's to be read here instead. Working it out can take a

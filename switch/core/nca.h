@@ -148,6 +148,8 @@ public:
 
     /// Data that can only be read efficiently from front to back, which is the case for a solid NCZ.
     bool readsInOrder() const { return _ncz && _ncz->isSolid(); }
+    /// What keeping its decoded stream aside takes, for a solid NCZ an update reads out of order. Zero for anything else.
+    i64 solidBytes() const { return readsInOrder() ? _ncz->streamSize() : 0; }
     /// Packed with Zstandard, as in an NSZ or XCZ, which the console can't read, so every installer unpacks it.
     bool packed() const { return _ncz != nullptr; }
     /// Lets go of what a compressed source holds on to. It's picked up again if the NCA is read again.

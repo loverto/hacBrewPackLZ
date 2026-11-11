@@ -47,7 +47,7 @@ internal static class RomFsBuilder
         var root = new DirNode { Name = [], SortKey = [], HostPath = directory };
         var dirs = new List<DirNode>();
         var files = new List<FileNode>();
-        Visit(root, dirs, files, replacements);
+        Visit(root, dirs, files, replacements, [RealPath(new DirectoryInfo(directory))]);
         return Layout(root, dirs, files);
     }
 
@@ -193,7 +193,50 @@ internal static class RomFsBuilder
         return image;
     }
 
-    private static void Visit(DirNode dir, List<DirNode> allDirs, List<FileNode> allFiles, IReadOnlyDictionary<string, byte[]>? replacements)
+    /// <summary>
+    /// How much a folder holds, with all the folders in it, going through links to folders as building it does, and stopping the same way at
+    /// one back to a folder it's in: .NET's own walk through every folder went round such a link until Windows gave up, with an error about
+    /// a file no one could make sense of.
+    /// </summary>
+    public static long FolderBytes(string directory)
+    {
+        long total = 0;
+        var within = new List<string> { RealPath(new DirectoryInfo(directory)) };
+        void Walk(DirectoryInfo dir)
+        {
+            foreach (var entry in dir.EnumerateFileSystemInfos())
+            {
+                if (entry is FileInfo file)
+                {
+                    total += file.Length;
+                    continue;
+                }
+                var folder = (DirectoryInfo)entry;
+                string real = folder.LinkTarget is not null ? RealPath(folder) : Path.Combine(within[^1], folder.Name);
+                if (within.Contains(real, LocalNames.PathComparer))
+                    throw LinkBack(folder.FullName);
+                within.Add(real);
+                Walk(folder);
+                within.RemoveAt(within.Count - 1);
+            }
+        }
+        Walk(new DirectoryInfo(directory));
+        return total;
+    }
+
+    private static ToolException LinkBack(string path) =>
+        new($"'{path}' is a link back to a folder it's in, so it would go round for ever. Copy what it should hold in its place, or delete it");
+
+    /// <summary>Where a folder really is, through a link to it.</summary>
+    private static string RealPath(DirectoryInfo folder)
+    {
+        string path = folder.LinkTarget is not null ? folder.ResolveLinkTarget(true)?.FullName ?? folder.FullName : folder.FullName;
+        return Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+    }
+
+    /// <param name="within">Where each folder on the way here really is. A link to a folder is followed, so nothing in it is left out, but one
+    /// back to a folder it's in would go round for ever, until the program ran out of stack and vanished.</param>
+    private static void Visit(DirNode dir, List<DirNode> allDirs, List<FileNode> allFiles, IReadOnlyDictionary<string, byte[]>? replacements, List<string> within)
     {
         var childDirs = new List<DirNode>();
         var childFiles = new List<FileNode>();
@@ -231,7 +274,16 @@ internal static class RomFsBuilder
         allDirs.AddRange(childDirs);
         allFiles.AddRange(childFiles);
         foreach (var child in childDirs)
-            Visit(child, allDirs, allFiles, replacements);
+        {
+            // Where it really is: through a link, where that goes, and otherwise where the folder it's in really is.
+            var folder = new DirectoryInfo(child.HostPath);
+            string real = folder.LinkTarget is not null ? RealPath(folder) : Path.Combine(within[^1], folder.Name);
+            if (within.Contains(real, LocalNames.PathComparer))
+                throw LinkBack(child.HostPath);
+            within.Add(real);
+            Visit(child, allDirs, allFiles, replacements, within);
+            within.RemoveAt(within.Count - 1);
+        }
     }
 
     public static uint PathHash(uint parent, ReadOnlySpan<byte> name)

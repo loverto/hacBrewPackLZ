@@ -13,8 +13,7 @@ void randomBytes(void* out, size_t size);
 class File {
 public:
     /// Sized is Create for a file that's most likely not there yet and whose size is known, given as the hint, which takes the card a good deal less work.
-    /// CreateOnce doesn't ask again if the system says it's out of handles, for when there's somewhere else to go instead.
-    enum class Mode { Read, Create, CreateOnce, Sized, Update };
+    enum class Mode { Read, Create, Sized, Update };
 
     File() = default;
     File(const std::string& path, Mode mode, i64 sizeHint = 0);
@@ -44,31 +43,34 @@ struct DirEntry {
     i64 size = 0;
 };
 
-/// Whether something's there. The system can turn the question down for a while (see Refusals), and then there's no telling.
+/// Whether something's there. Only "not found" means it isn't: the system can turn the question down for a while (see Refusals), or answer
+/// with another error, and then there's no telling.
 enum class Presence { There, Missing, CantTell };
 Presence presence(const std::string& path);
 /// Whether something's there, where not being able to tell counts as there. A refusal is never taken to mean something's missing: that had
 /// the welcome come back, remembered games forgotten, and could have had the record of a game left half replaced cleared away.
 bool exists(const std::string& path);
 bool isDirectory(const std::string& path);
-/// What's in a folder. Sizes only come with it if they cost nothing, or if they're asked for. A folder the system kept turning down lists as
-/// empty, and says so through refused, when that's given.
+/// Whether there's a folder there: a file of that name counts as none. Where it matters that a folder the system won't answer about isn't
+/// taken for one that isn't there, such as a game's romfs folder when it's built.
+Presence folderPresence(const std::string& path);
+/// What's in a folder. Sizes only come with it if they cost nothing, or if they're asked for. A folder that isn't there lists as empty. One
+/// the system turned down, or that couldn't all be read, lists as what it got, and says so through refused, when that's given.
 std::vector<DirEntry> list(const std::string& path, bool sizes = true, bool* refused = nullptr);
 /// Negative if it isn't there.
 i64 fileSize(const std::string& path);
-/// How many times the kernel has turned down opening or creating a file, and been asked again, for the log: as being out of handles
-/// (2001-0105), and for an invalid memory state (2001-0106). Then how many times one was given up on, and the last of those: what it was for,
-/// and how long it was asked about.
+/// How many requests to the card the kernel has turned down, for the log: as being out of handles (2001-0105), and for an invalid memory state
+/// (2001-0106), and what the last one was for. Each is asked once (see askCard in nx_sys.cpp).
 struct Refusals {
     i64 outOfHandles = 0;
     i64 memoryState = 0;
-    i64 longOnes = 0;
-    std::string lastLongFor;
-    double lastLongSeconds = 0;
-    bool lastLongGivenUp = false;
+    std::string lastFor;
     i64 total() const { return outOfHandles + memoryState; }
 };
 Refusals refusals();
+/// Each request the system turned down since this was last asked, the first few each time the app opens, in detail for the log: what was
+/// asked, how many other requests were going, and the state of the memory it was asked from. For working out why it happens.
+std::vector<std::string> takeRefusalDetails();
 
 /// How many threads wait on files at once. With custom firmware, everything goes through its fs.mitm module, shared with the whole system, which has
 /// been seen to abort, and take the console with it, under more than this. It isn't worth finding out how much more it would take.

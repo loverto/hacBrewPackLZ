@@ -14,6 +14,16 @@ internal sealed record SizeEstimate(long InputBytes, long OutputBytes, long Marg
     /// <summary>Its makers compressed it, rather than this tool.</summary>
     public bool ByMakers { get; init; }
 
+    /// <summary>For a game file packed tighter than compressing packs, as an NSZ is with Zstandard: the file itself, and what it takes installed
+    /// as it is, which every installer unpacks it to. Zero for anything else. The engines say both and leave the input as the file, the same
+    /// on the Switch; what's shown and judged goes by <see cref="AsInstalled"/>.</summary>
+    public long PackedBytes { get; init; }
+    public long InstalledBytes { get; init; }
+
+    /// <summary>What it saves on the console. A packed file is compared with what it takes installed as it is, as the NSP made of it goes on the
+    /// console as it is, compressed, while the file itself would be unpacked: an NSP can be bigger than its NSZ and still take less space.</summary>
+    public SizeEstimate AsInstalled() => PackedBytes > 0 && InstalledBytes > 0 && InputBytes != InstalledBytes ? this with { InputBytes = InstalledBytes } : this;
+
     public long SavedBytes => InputBytes - OutputBytes;
     public double SavedFraction => InputBytes > 0 ? (double)SavedBytes / InputBytes : 0;
     public double RomFsFraction => RomFsBytes > 0 ? (double)RomFsStoredBytes / RomFsBytes : 1;
@@ -29,19 +39,38 @@ internal sealed record SizeEstimate(long InputBytes, long OutputBytes, long Marg
     /// <summary>Whether what it saves is only known to be at least that, rather than worked out to the byte.</summary>
     public bool AtLeast => MarginBytes > 0 && SavedBytes >= 0;
 
+    /// <summary>Whether there's a figure to show for it: what it's sure to save, or what it would grow by when that's a fact about it
+    /// (<see cref="SureToGrow"/>). Otherwise it says it saves nothing, at the size it is, as on the Switch: 0 B, or a little below it from a
+    /// margin that could go either way, only misled. Sure to gain under half a percent is nothing to gain, as its reason says: a figure of a
+    /// few kilobytes is only the margin of error.</summary>
+    public bool HasFigure(bool compressing) =>
+        (SureSavedBytes > 0 && !(compressing && SureSavedFraction < SavingRule.NothingToGain)) || SureToGrow(compressing);
+
+    /// <summary>Growing by more than a sliver as a fact about it, which is shown as growing, rather than a first look's say. Compressing stores
+    /// what it can't shrink as it is, and games a first look put over their size came to a few kilobytes less when compressed on a console.
+    /// It's a fact once all of it has been read, and when nothing is compressed, as a repack unpacks what's packed. A packed file is compared
+    /// here with what it takes installed, so being packed tighter is no fact about it, as it is on the Switch for an NSZ made into a file.</summary>
+    public bool SureToGrow(bool compressing) => SavedFraction < -SavingRule.GrowsForSure && (Measured || !compressing);
+
     /// <summary>Worked out from reading all of the game, rather than from a sample of it, so everything stored once is in it.</summary>
     public bool Measured { get; init; }
 
     /// <summary>A game with its DLC comes to what they come to together. The margins are independent, so they add up as a sum of squares. DLC with
-    /// no game data to it says nothing either way, and nor does a part with nothing to gain, such as DLC with a few hundred bytes of it.</summary>
+    /// no game data compressing would touch, such as a few hundred bytes of it, says nothing either way. Any other part that isn't compressed
+    /// makes a game that isn't, whatever a first look says it gains, as only reading all of it can say it gains nothing: a first look under half
+    /// a percent made a whole game with DLC count as compressed.</summary>
     public static SizeEstimate Together(IReadOnlyList<SizeEstimate> each)
     {
-        bool compressed = each.Any(e => e.AlreadyCompressed) && each.All(e => e.AlreadyCompressed || e.RomFsBytes == 0 || e.SavedFraction < SavingRule.NothingToGain);
+        bool compressed = each.Any(e => e.AlreadyCompressed) && each.All(e => e.AlreadyCompressed || e.RomFsBytes == 0);
+        // With a packed part, what's installed as it is: each packed part unpacked, and the rest as it is, as on the Switch.
+        bool packed = each.Any(e => e.PackedBytes > 0);
         return new SizeEstimate(each.Sum(e => e.InputBytes), each.Sum(e => e.OutputBytes), (long)Math.Sqrt(each.Sum(e => (double)e.MarginBytes * e.MarginBytes)),
             each.Sum(e => e.RomFsBytes), each.Sum(e => e.RomFsStoredBytes))
         {
             AlreadyCompressed = compressed, Measured = each.Count > 0 && each.All(e => e.Measured), FreedBytes = each.Sum(e => e.FreedBytes),
             ByMakers = each.Any(e => e.ByMakers) && each.All(e => e.ByMakers || e.RomFsBytes == 0),
+            PackedBytes = packed ? each.Sum(e => e.InputBytes) : 0,
+            InstalledBytes = packed ? each.Sum(e => e.PackedBytes > 0 ? e.InstalledBytes : e.InputBytes) : 0,
         };
     }
 }
@@ -52,7 +81,8 @@ internal static class SavingRule
     /// <summary>Whether the minimum has a say at all. If not, there's no need to analyze anything first.</summary>
     public static bool Applies(Options options) => options.Compress && options.MinSavingPercent > 0;
 
-    /// <summary>Saving less than this is nothing, whatever the minimum.</summary>
+    /// <summary>Sure to save less than this is nothing, whatever the minimum: it's within the margin of error. It goes by what it's sure to
+    /// save, as the list shows it, so no list shows a figure under it.</summary>
     public const double NothingToGain = 0.005;
 
     /// <summary>
@@ -62,10 +92,10 @@ internal static class SavingRule
     /// </summary>
     public const double GrowsForSure = 0.01;
 
-    /// <summary>Whether it's left alone as already as small as it gets goes by the estimate itself; the minimum goes by what it's sure to save.</summary>
+    /// <summary>Whether it's left alone as already as small as it gets, and the minimum, both go by what it's sure to save.</summary>
     public static bool WorthCompressing(SizeEstimate estimate, Options options)
     {
-        if (options.Compress && (estimate.AlreadyCompressed || estimate.SavedFraction < NothingToGain))
+        if (options.Compress && (estimate.AlreadyCompressed || estimate.SureSavedFraction < NothingToGain))
             return false;
         return !Applies(options) || estimate.SureSavedFraction * 100 >= options.MinSavingPercent;
     }
@@ -74,15 +104,21 @@ internal static class SavingRule
     /// A first look can say a game is worth compressing, but not that it isn't: what a sample can't see, such as data that level packs share,
     /// only makes a game save more. So one it can't vouch for isn't left out on its say. It's measured first, by reading all of it and writing
     /// nothing, and compressed only if what's measured is worth it. Only what's known about the file itself, that it's already compressed,
-    /// leaves a game out without that, and that it would grow by more than compressing ever makes anything grow.
+    /// leaves a game out without that, and growing when that's a fact (<see cref="SizeEstimate.SureToGrow"/>). Over its size on a first look
+    /// alone isn't: what compressing can't shrink is stored as it is, and such games, compressed, came to a few kilobytes less.
     /// </summary>
     public static bool NotSure(SizeEstimate estimate, Options options) =>
-        options.Compress && !estimate.Measured && !estimate.AlreadyCompressed && !WorthCompressing(estimate, options) && estimate.SavedFraction >= -GrowsForSure;
+        options.Compress && !estimate.Measured && !estimate.AlreadyCompressed && !WorthCompressing(estimate, options) && !estimate.SureToGrow(options.Compress);
 
     /// <summary>What the command line says about a game a first look can't vouch for, as a reason a sentence can go on with.</summary>
     public static string NotSureNote(Options options) => Applies(options)
         ? $"not sure yet, may save more: --measure reads it in full, writing nothing, to see if it saves at least {options.MinSavingPercent}%"
         : "not sure yet, may save more: --measure reads it in full, writing nothing, to see if it saves anything";
+
+    /// <summary>Whether it's left out by the minimum alone: compressing it saves something, less than that.</summary>
+    public static bool UnderMinimum(SizeEstimate estimate, Options options) =>
+        Applies(options) && !estimate.AlreadyCompressed && estimate.SavedBytes >= 0 && estimate.SureSavedFraction >= NothingToGain
+        && estimate.SureSavedFraction * 100 < options.MinSavingPercent;
 
     public static string Reason(SizeEstimate estimate, Options options)
     {
@@ -91,7 +127,9 @@ internal static class SavingRule
         if (estimate.AlreadyCompressed)
             return estimate.ByMakers ? "compressed by its developer"
                 : estimate.FreedBytes > 0 ? $"already compressed, {ProgressReporter.Format(estimate.FreedBytes)} smaller than it was" : "nothing to gain: it's already as small as it gets";
-        if (estimate.SavedFraction < NothingToGain && estimate.SavedBytes >= 0)
+        // Growing by less than compressing ever makes anything grow is only as small as it gets: "would grow by 0%" says nothing. So is growing
+        // more on a first look's say alone (SizeEstimate.SureToGrow), and being sure to save less than the margin of error.
+        if (estimate.SureSavedFraction < NothingToGain && !estimate.SureToGrow(options.Compress))
             return "nothing to gain: it's already as small as it gets";
         if (estimate.SavedBytes < 0)
             return Applies(options) ? $"would grow by {-estimate.SavedFraction * 100:0}%, below the {options.MinSavingPercent}% minimum" : $"would grow by {-estimate.SavedFraction * 100:0}%";
@@ -129,7 +167,7 @@ internal static class RoomCheck
     {
         long free = FreeSpace(folder, out bool fat32);
         var folders = new[] { options.ExefsDir, options.NoRomfs ? null : options.RomfsDir, options.NoLogo ? null : options.LogoDir, options.ControlDir, options.HtmlDocDir, options.LegalInfoDir };
-        long most = folders.Where(Directory.Exists).Sum(d => Directory.EnumerateFiles(d!, "*", SearchOption.AllDirectories).Sum(f => new FileInfo(f).Length));
+        long most = folders.Where(Directory.Exists).Sum(d => RomFsBuilder.FolderBytes(d!));
         most += most / 8 + (1L << 20);
         if (free >= most + RoomToSpare && (!fat32 || most < Fat32Limit))
             return;
@@ -177,6 +215,10 @@ internal static class RoomCheck
 /// </summary>
 internal static class Analyzer
 {
+    /// <summary>A game smaller than this, as the list shows it, is measured exactly: every block compressed, in about twice the time. Above it, the
+    /// margin of measuring every 16th block is a small part of what a game saves. The same on the Switch (MeasureExactlyBelow).</summary>
+    public const long MeasureExactlyBelow = 1L << 30;
+
     private const int RegionSize = 0x10000;
 
     /// <summary>Enough to time reading with, one thread at a time and then all of them at once.</summary>
@@ -230,11 +272,15 @@ internal static class Analyzer
         }
         var tally = new Tally();
         long output = NspWriter.HeaderSize(job.Contents.Count);
+        // A solid NSZ read out of order, as a base game under its update is, keeps a copy aside, up to the whole game's size: where converting
+        // keeps it, rather than in Windows' temporary folder on C:, which can be the smaller disk.
+        NczSource.SpoolFolder = options.TempDir ?? (options.NspDirSet ? options.NspDir : Path.GetDirectoryName(Path.GetFullPath(job.Main.Archive.FilePath)));
         try
         {
-            // A compressed copy has a mark in its control data, and one with an update made part of it the map of what it kept, which the
-            // control data is made again with.
-            var map = options.Compress ? UpdateMap.For(job) : null;
+            // A game made one with its update has the map of what the update kept in its control data, compressed or not, as the Switch
+            // makes a newer update part of either with it, and a compressed copy has its mark there too: the control data is made again
+            // with them, as converting makes it.
+            var map = UpdateMap.For(job);
             var mark = options.Compress ? CopyMark.For(job, options) : null;
             foreach (var content in job.Contents)
             {
@@ -255,8 +301,13 @@ internal static class Analyzer
 
         var meta = job.Main.Meta;
         output += MetaNcaSize(Cnmt.FileName(meta.TitleId, meta.Type), meta.RebuiltSize(job.Contents.Count));
-        return tally.ToEstimate(job.InputBytes, output) with { Measured = measure };
+        var estimate = tally.ToEstimate(job.InputBytes, output) with { Measured = measure };
+        // An NSZ is smaller than what it unpacks to, which is what installing it any other way takes.
+        return IsPacked(job) ? estimate with { PackedBytes = job.InputBytes, InstalledBytes = CopyMark.InstalledBytes(job) } : estimate;
     }
+
+    /// <summary>Whether any of it is packed as an NSZ or XCZ packs it, which installing unpacks.</summary>
+    public static bool IsPacked(TitleJob job) => job.Contents.Any(c => c.Base?.Packed == true || c.Patch?.Packed == true);
 
     /// <summary>Whether this tool compressed its game data, rather than its makers: this tool lays a compressed section out its own way.</summary>
     public static bool IsMadeByThisTool(TitleJob job) => job.Contents.Any(c =>
@@ -349,24 +400,58 @@ internal static class Analyzer
     }
 
     /// <summary>Prints an estimate of every title and returns the exit code.</summary>
-    public static int Report(TitleSet set, Options options)
+    public static int Report(TitleSet set, Options options, List<GameFolder>? folders = null)
     {
+        folders ??= [];
         long input = 0, output = 0;
         double variance = 0;
         int failures = 0;
-        var ranking = new List<(TitleJob job, SizeEstimate estimate)>();
+        var ranking = new List<(string name, ulong titleId, SizeEstimate estimate)>();
         foreach (var job in set.Jobs)
         {
             Ui.Info("");
             Ui.Heading(job.Describe());
             try
             {
-                var estimate = Estimate(job, options);
+                // What it saves on the console, which for an NSZ isn't what the file comes to.
+                var estimate = Estimate(job, options).AsInstalled();
                 // Asked to, what a first look can't vouch for is read in full, writing nothing.
                 if (options.Measure && SavingRule.NotSure(estimate, options))
                 {
                     Ui.Info("  A first look can't tell what this saves, so all of it is read, writing nothing");
-                    estimate = Measure(job, options);
+                    estimate = Measure(job, options.MeasuringGameOf(job.InputBytes)).AsInstalled();
+                    Ui.Info($"  {MeasuredLine(estimate)}");
+                }
+                Print(estimate, options);
+                if (estimate.PackedBytes > 0)
+                    Ui.Info($"  As a file:  {ProgressReporter.Format(estimate.PackedBytes)}, which installing unpacks to the {ProgressReporter.Format(estimate.InputBytes)} above");
+                if (SavingRule.NotSure(estimate, options))
+                    Ui.Info($"  Not sure:   {SavingRule.NotSureNote(options)["not sure yet, ".Length..]}");
+                else if (!SavingRule.WorthCompressing(estimate, options))
+                    Ui.Warn($"  Left out:   {SavingRule.Reason(estimate, options)}");
+                ranking.Add((job.DisplayName, job.Main.Meta.TitleId, estimate));
+                input += estimate.InputBytes;
+                output += estimate.OutputBytes;
+                variance += (double)estimate.MarginBytes * estimate.MarginBytes;
+            }
+            catch (Exception e) when (e is ToolException or IOException or UnauthorizedAccessException or CryptographicException)
+            {
+                failures++;
+                Ui.Error($"FAILED: {e.Message}");
+            }
+        }
+        // Game folders, as building them would make them.
+        foreach (var folder in folders)
+        {
+            Ui.Info("");
+            Ui.Heading(Batch.FolderLine(folder));
+            try
+            {
+                var estimate = EstimateBuild(Batch.BuildOptionsFor(folder, options));
+                if (options.Measure && SavingRule.NotSure(estimate, options))
+                {
+                    Ui.Info("  A first look can't tell what this saves, so all of it is read, writing nothing");
+                    estimate = EstimateBuild(Batch.BuildOptionsFor(folder, options).MeasuringGameOf(folder.Bytes), measure: true);
                     Ui.Info($"  {MeasuredLine(estimate)}");
                 }
                 Print(estimate, options);
@@ -374,7 +459,7 @@ internal static class Analyzer
                     Ui.Info($"  Not sure:   {SavingRule.NotSureNote(options)["not sure yet, ".Length..]}");
                 else if (!SavingRule.WorthCompressing(estimate, options))
                     Ui.Warn($"  Left out:   {SavingRule.Reason(estimate, options)}");
-                ranking.Add((job, estimate));
+                ranking.Add((folder.Name, folder.TitleId, estimate));
                 input += estimate.InputBytes;
                 output += estimate.OutputBytes;
                 variance += (double)estimate.MarginBytes * estimate.MarginBytes;
@@ -386,7 +471,8 @@ internal static class Analyzer
             }
         }
 
-        if (set.Jobs.Count > 1 && failures < set.Jobs.Count)
+        int titles = set.Jobs.Count + folders.Count;
+        if (titles > 1 && failures < titles)
         {
             Ui.Info("");
             Ui.Heading("All titles");
@@ -408,19 +494,23 @@ internal static class Analyzer
     }
 
     /// <summary>The most worthwhile first, with what to type to go ahead with only those.</summary>
-    private static void PrintRanking(List<(TitleJob job, SizeEstimate estimate)> ranking, Options options)
+    private static void PrintRanking(List<(string name, ulong titleId, SizeEstimate estimate)> ranking, Options options)
     {
         Ui.Info("");
         Ui.Heading("Most worthwhile first");
-        foreach (var (job, estimate) in ranking.OrderByDescending(r => r.estimate.SureSavedFraction).ThenByDescending(r => r.estimate.SureSavedBytes))
+        foreach (var (name, titleId, estimate) in ranking.OrderByDescending(r => r.estimate.SureSavedFraction).ThenByDescending(r => r.estimate.SureSavedBytes))
         {
-            string saved = estimate.SavedBytes >= 0 ? ProgressReporter.Format(estimate.SureSavedBytes) : "-" + ProgressReporter.Format(-estimate.SavedBytes);
-            string percent = estimate.SavedBytes >= 0 ? $"{estimate.SureSavedFraction * 100:0}%" : $"+{-estimate.SavedFraction * 100:0}%";
-            string line = $"  {percent,5}  {saved,10}  {job.DisplayName} [{job.Main.Meta.TitleId:X16}]";
+            // Sure to save nothing, it says so, rather than 0 B or a hair over its size. One a first look can't vouch for says that instead.
+            bool figure = estimate.HasFigure(options.Compress);
+            bool notSure = SavingRule.NotSure(estimate, options);
+            string saved = figure ? (estimate.SavedBytes >= 0 ? ProgressReporter.Format(estimate.SureSavedBytes) : "-" + ProgressReporter.Format(-estimate.SavedBytes))
+                : notSure ? "not sure" : estimate.AlreadyCompressed ? "nothing more" : "nothing";
+            string percent = !figure ? "" : estimate.SavedBytes >= 0 ? $"{estimate.SureSavedFraction * 100:0}%" : $"+{-estimate.SavedFraction * 100:0}%";
+            string line = $"  {percent,5}  {saved,10}  {name} [{titleId:X16}]";
             if (SavingRule.WorthCompressing(estimate, options))
                 Ui.Info(line);
-            else if (SavingRule.NotSure(estimate, options))
-                Ui.Info(line + ", not sure yet");
+            else if (notSure)
+                Ui.Info(figure ? line + ", not sure yet" : line);
             else
                 Ui.Detail(line + ", left out");
         }
@@ -429,7 +519,7 @@ internal static class Analyzer
         if (worth.Count > 0 && worth.Count < ranking.Count)
         {
             Ui.Info("");
-            Ui.Info($"To compress only what's sure to be worth it: convert --only {string.Join(',', worth.Select(r => $"{r.job.Main.Meta.TitleId:X16}"))}");
+            Ui.Info($"To compress only what's sure to be worth it: convert --only {string.Join(',', worth.Select(r => $"{r.titleId:X16}"))}");
         }
         // What isn't sure yet is only known by reading all of it, which takes a while, so it's asked for.
         if (ranking.Any(r => SavingRule.NotSure(r.estimate, options)))
@@ -443,7 +533,11 @@ internal static class Analyzer
     }
 
     /// <summary>What reading all of a game came to, as a line of its own.</summary>
-    public static string MeasuredLine(SizeEstimate e) => e.SavedBytes >= 0
+    public static string MeasuredLine(SizeEstimate e) => !e.HasFigure(compressing: true)
+        ? e.SureSavedBytes > 0
+            ? $"Measured: it saves almost nothing, {ProgressReporter.Format(e.SureSavedBytes)} of {ProgressReporter.Format(e.InputBytes)}"
+            : $"Measured: it isn't sure to save anything, {ProgressReporter.Format(e.InputBytes)} as it is"
+        : e.SavedBytes >= 0
         ? $"Measured: it saves {(e.AtLeast ? "at least " : "")}{ProgressReporter.Format(e.SureSavedBytes)} ({e.SureSavedFraction * 100:0}%), {ProgressReporter.Format(e.InputBytes)} to {ProgressReporter.Format(e.MostBytes)}"
         : $"Measured: it would grow by {ProgressReporter.Format(-e.SavedBytes)} ({-e.SavedFraction * 100:0}%)";
 
@@ -454,7 +548,8 @@ internal static class Analyzer
         Ui.Info($"  Now:        {ProgressReporter.Format(e.InputBytes)}");
         Ui.Info($"  After:      {prefix}{ProgressReporter.Format(e.OutputBytes)}{margin}");
         Ui.Detail($"  In bytes:   {e.OutputBytes} +/- {e.MarginBytes}");
-        Ui.Info(e.SavedBytes >= 0
+        Ui.Info(!e.HasFigure(options.Compress) ? (e.SureSavedBytes > 0 ? $"  Saves:      almost nothing, {ProgressReporter.Format(e.SureSavedBytes)}" : "  Saves:      nothing for sure")
+            : e.SavedBytes >= 0
             ? $"  Saves:      {(e.AtLeast ? "at least " : "")}{ProgressReporter.Format(e.SureSavedBytes)} ({e.SureSavedFraction * 100:0}%)"
             : $"  Larger by:  {ProgressReporter.Format(-e.SavedBytes)} ({-e.SavedFraction * 100:0}%)");
         if (e.RomFsBytes > 0 && options.Compress)
@@ -539,7 +634,7 @@ internal static class Analyzer
     {
         var clock = Stopwatch.StartNew();
         var progress = new ProgressReporter("Measuring the game data", image.Length);
-        var measured = RomFsCompressor.Measure(image, options.BlockSize, options.Level, options.Threads, progress, kept);
+        var measured = RomFsCompressor.Measure(image, options.BlockSize, options.Level, options.Threads, progress, kept, Math.Max(options.MeasureEvery, 1));
         progress.Done();
         tally.RomFs += image.Length;
         tally.Stored += measured.Stored;

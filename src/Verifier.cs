@@ -94,6 +94,8 @@ internal sealed class Verifier
             throw new ToolException("Not an NSP (bad PFS0 magic)");
         int count = BinaryPrimitives.ReadInt32LittleEndian(head.AsSpan(4));
         int nameTable = BinaryPrimitives.ReadInt32LittleEndian(head.AsSpan(8));
+        if (count < 0 || count > 0x10000 || nameTable < 0 || nameTable > Ranges.MostTable || !Ranges.Fits(0x10, count * 0x18L + nameTable, _nsp.Length))
+            throw new ToolException("Not an NSP (its PFS0 header is damaged)");
         var table = ReadExact(0x10, count * 0x18 + nameTable);
         long dataStart = 0x10 + count * 0x18L + nameTable;
         long expected = dataStart;
@@ -103,8 +105,11 @@ internal sealed class Verifier
             long offset = BinaryPrimitives.ReadInt64LittleEndian(e);
             long size = BinaryPrimitives.ReadInt64LittleEndian(e[8..]);
             int nameOffset = BinaryPrimitives.ReadInt32LittleEndian(e[0x10..]);
+            if (nameOffset < 0 || nameOffset >= nameTable)
+                throw new ToolException($"Not an NSP (entry {i} of its PFS0 header is damaged)");
             var names = table.AsSpan(count * 0x18 + nameOffset);
-            string name = Encoding.UTF8.GetString(names[..names.IndexOf((byte)0)]);
+            int end = names.IndexOf((byte)0);
+            string name = Encoding.UTF8.GetString(end >= 0 ? names[..end] : names);
             _files[name] = (dataStart + offset, size);
             expected += size;
         }

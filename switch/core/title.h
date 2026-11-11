@@ -177,6 +177,9 @@ struct TitleSummary {
     bool madeHere = false;
     /// What the game came to before, as a copy this tool made says. Zero if it doesn't say, as a copy from before 1.5 doesn't.
     i64 originalBytes = 0;
+    /// The largest of its game data packed as one solid stream, as an NSZ's solid compression packs it, which an update can only read out
+    /// of order by keeping it aside. Zero if none is.
+    i64 solidBytes = 0;
 };
 
 /// Where an update kept each part of the original game as it was. A game compressed together with its update holds those parts where
@@ -259,9 +262,18 @@ struct ConvertOptions {
     /// It's known not to be on a hard drive, so a slow read isn't one that's had to go looking.
     bool noSeekTime = false;
     /// A copy an older version made is looked at like any other game, as made again it can come out smaller: what's installed on the
-    /// console, where the space is what counts.
+    /// console, where the space is what counts. So is one its developer compressed, which made again here can come out smaller too, though
+    /// its updates then need its original.
     bool improveOlderCopies = false;
+    /// Measuring, every this many of the blocks stored where they are is compressed, and what those come to goes for the rest. Every one of
+    /// them, 1, makes the figure exact, which is for games under MeasureExactlyBelow, where it takes little longer and the margin would be
+    /// the most of what they save.
+    int measureEvery = RomFsCompressor::MeasureEvery;
 };
+
+/// A game smaller than this, as the list shows it, is measured exactly: every block compressed, in about twice the time. Above it, the
+/// margin of measuring every 16th block is a small part of what a game saves. The same on the PC (Analyzer.MeasureExactlyBelow).
+constexpr i64 MeasureExactlyBelow = 1LL << 30;
 
 /// Where a rebuilt title goes: an NSP, or the console's own storage.
 class TitleOutput {
@@ -278,8 +290,9 @@ public:
 /// a fixed length, so the header size is known before their hashes are. The file only gets its final name once it is complete.
 class NspOutput : public TitleOutput, private NcaStream {
 public:
-    /// The size it may come to says what kind of file it takes, on a card that can't hold 4 GB in one, and how much room to set aside.
-    NspOutput(std::string path, int contentCount, i64 sizeHint = 0);
+    /// The size it may come to says what kind of file it takes, on a card that can't hold 4 GB in one, and how much room to set aside. A file
+    /// already at the path is only replaced when that's asked for, as by a tool given a path to write to: the app saves under a free name.
+    NspOutput(std::string path, int contentCount, i64 sizeHint = 0, bool replace = false);
     ~NspOutput() override;
 
     static i64 headerSize(int contentCount);
@@ -316,6 +329,7 @@ private:
     bool _setsAside = false;
     i64 _setAside = 0;
     i64 _unflushed = 0;
+    bool _replace = false;
     bool _finished = false;
 };
 
@@ -334,6 +348,13 @@ struct ExtractedGame {
     /// All the files of its game data, gone through once, as there can be hundreds of thousands.
     SourcePtr romFsImage;
 
+    /// What extracting puts in a game's folder first and takes away once all of it is out, the same as on the PC. While it's there, the folder
+    /// is only part of a game, even with the exefs and control folders out already, which make it look like one: it isn't listed or built.
+    /// A power cut part of the way through leaves it there.
+    static constexpr const char* NotFinished = "Not finished extracting.txt";
+    static constexpr const char* NotFinishedText = "hacBrewPackLZ was extracting a game into this folder and didn't finish. It isn't listed as a game. "
+                                                   "Extracting the game again starts afresh, or delete this folder.";
+
     static bool isOne(const std::string& folder);
     /// Throws if something it needs isn't there, or isn't right.
     static ExtractedGame open(const std::string& folder);
@@ -351,8 +372,8 @@ SourcePtr buildRomFsImage(const std::string& folder, const std::map<std::string,
 SourcePtr buildRomFsImageOf(const std::map<std::string, Bytes>& files, const std::vector<std::string>& folders = {});
 SourcePtr buildPfs0FromFolder(const std::string& folder, const std::map<std::string, Bytes>& replacements = {});
 
-/// The version written into what's made, which the PC writes too.
-constexpr const char* EngineVersion = "1.5.0";
+/// The version written into what's made, which the PC writes too, as its own version. tools/set_version.py sets it with the rest.
+constexpr const char* EngineVersion = "1.5.0-test.1";
 
 /// What a copy this tool made says about itself, kept as a small file in its control data beside its name and icons, where nothing else
 /// looks: which version made it, so a later one knows which copies it can make smaller still, and what the game came to before, so what
@@ -480,6 +501,15 @@ struct SizeEstimate {
     i64 mostBytes() const { return inputBytes - sureSavedBytes(); }
     /// Whether what it saves is only known to be at least that, rather than worked out to the byte.
     bool atLeast() const { return marginBytes > 0 && savedBytes() >= 0; }
+
+    /// Growing by more than a sliver as a fact about it, which is shown as growing, rather than a first look's say. Compressing stores what it
+    /// can't shrink as it is, and games a first look put over their size came to a few kilobytes less when compressed on a console. It's a
+    /// fact once all of it has been read, when nothing is compressed (a repack unpacks what's packed), and for an NSZ made into a file and
+    /// compared with that file, which is packed tighter than LZ4 packs.
+    bool sureToGrow(bool compressing) const {
+        return savedFraction() < -GrowsShare && (measured || !compressing || (packedBytes > 0 && inputBytes == packedBytes));
+    }
+    static constexpr double GrowsShare = 0.01;
 
     /// Worked out from reading all of the game, rather than from a sample of it, so everything stored once is in it.
     bool measured = false;

@@ -31,6 +31,24 @@ struct ToolError : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
 
+/// What was read isn't what it should be: it doesn't match its hashes, a compressed block in it doesn't decode, or an update reading it needs
+/// a part of the original game that isn't there. Read through a compressed copy, that's an update that doesn't fit the copy, rather than a
+/// file that can't be read.
+struct MismatchError : ToolError {
+    using ToolError::ToolError;
+};
+
+/// Whether size bytes from offset lie within length, without the sum overflowing, as it can with what a damaged file says (Ranges.Fits on the PC).
+inline bool fitsWithin(i64 offset, i64 size, i64 length) { return offset >= 0 && size >= 0 && offset <= length && size <= length - offset; }
+
+/// The most a table of names or entries is read whole for. Real ones are a few KB; a damaged one could ask for gigabytes.
+constexpr i64 MostTable = 16LL << 20;
+
+/// Whether what went wrong was the system turning a request down (askCard in nx_sys.cpp), which can go through later on.
+inline bool refusedBySystem(const std::string& message) {
+    return message.find("(2001-0106)") != std::string::npos || message.find("(2001-0105)") != std::string::npos;
+}
+
 /// The system says the file system being written to is damaged. Writing more to it can only make that worse, so whatever's being done
 /// stops there, rather than going on to the next game.
 struct DamagedFileSystem : ToolError {

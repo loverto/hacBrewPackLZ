@@ -233,9 +233,11 @@ internal sealed class NcaFile
         if (BinaryPrimitives.ReadInt32LittleEndian(section.SparseTableHeader[8..]) == 0)
             return new ZeroSource(section.Size);
 
-        long start = section.SparseDataOffset + section.SparseTableOffset, size = section.SparseTableSize;
-        if (section.SparseDataOffset < 0 || section.SparseTableOffset < 0 || size <= 0 || start + size > _raw.Length || size > int.MaxValue)
+        long size = section.SparseTableSize;
+        if (!Ranges.Fits(section.SparseDataOffset, section.SparseTableOffset, _raw.Length) || size <= 0 || size > int.MaxValue ||
+            !Ranges.Fits(section.SparseDataOffset + section.SparseTableOffset, size, _raw.Length))
             throw new ToolException($"{Name} section {section.Index} has a sparse table outside the file");
+        long start = section.SparseDataOffset + section.SparseTableOffset;
 
         // Its table is encrypted where it now is, with a counter that says which time this section was cut down.
         DataSource raw = new SubSource(_raw, start, size);
@@ -285,7 +287,7 @@ internal sealed class NcaFile
     public DataSource OpenAsOriginal(NcaFsSection section)
     {
         if (KeptOriginal.FirstOrDefault(s => s.Index == section.Index) is { } kept)
-            return new KeptOriginalSource(OpenRomFsImage(section, null), kept, Name);
+            return new KeptOriginalSource(OpenRomFsImage(section, null), kept, Name, IsRebuiltCompressed(section) ? "compressed" : "repacked");
         return IsRebuiltCompressed(section) ? new UncompressedRomFsSource(OpenRomFsImage(section, null)) : OpenPhysical(section);
     }
 
@@ -313,7 +315,7 @@ internal sealed class NcaFile
         // The compression table is new data of the update's own, at the end of its data level.
         var stream = new SubSource(OpenLogical(section, baseNca), data, section.DataLevelSize);
         long offset = section.CompressionOffset, size = section.CompressionSize;
-        if (offset < 0 || size <= 0 || offset + size > stream.Length || size > int.MaxValue)
+        if (size <= 0 || size > int.MaxValue || !Ranges.Fits(offset, size, stream.Length))
             throw new ToolException($"{Name} section {section.Index} has a compression table outside its data");
         var table = new byte[size];
         stream.Read(offset, table, 0, table.Length);
@@ -445,7 +447,7 @@ internal sealed class NcaFile
     /// <summary>The update tables always use plain AES-CTR with the section's own counter value.</summary>
     private byte[] ReadMetaTable(NcaFsSection section, long offset, long size)
     {
-        if (offset < 0 || size <= 0 || offset + size > section.Size || size > int.MaxValue)
+        if (size <= 0 || size > int.MaxValue || !Ranges.Fits(offset, size, section.Size))
             throw new ToolException($"{Name} section {section.Index} has an update table outside the section");
 
         DataSource raw = new SubSource(_raw, section.Offset, section.Size);
@@ -480,7 +482,8 @@ internal sealed class NcaFile
             offsets[level] = BinaryPrimitives.ReadInt64LittleEndian(info);
             sizes[level] = BinaryPrimitives.ReadInt64LittleEndian(info[8..]);
             orders[level] = BinaryPrimitives.ReadInt32LittleEndian(info[0x10..]);
-            if (offsets[level] < 0 || sizes[level] < 0 || offsets[level] + sizes[level] > logical.Length || orders[level] < 9 || orders[level] > 24)
+            // A hash level is read whole, and a real one is at most a few hundred MB, even for the largest game.
+            if (!Ranges.Fits(offsets[level], sizes[level], logical.Length) || (level < levels - 1 && sizes[level] > MostHashLevel) || orders[level] < 9 || orders[level] > 24)
                 throw new ToolException($"{what} has an invalid IVFC level {level}");
         }
 
@@ -508,10 +511,12 @@ internal sealed class NcaFile
         return new VerifiedSource(data, hashes, 1 << orders[levels - 1], what, hint);
     }
 
+    private const long MostHashLevel = 1L << 30;
+
     private DataSource OpenCompressed(NcaFsSection section, DataSource data)
     {
         long offset = section.CompressionOffset, size = section.CompressionSize;
-        if (offset < 0 || size <= 0 || offset + size > data.Length || size > int.MaxValue)
+        if (size <= 0 || size > int.MaxValue || !Ranges.Fits(offset, size, data.Length))
             throw new ToolException($"{Name} section {section.Index} has a compression table outside its data");
 
         var table = new byte[size];

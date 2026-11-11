@@ -186,11 +186,15 @@ std::function<bool()> giveWay() { return t_giveWay; }
 
 bool shouldGiveWay() { return t_giveWay && t_giveWay(); }
 
-std::vector<sys::DirEntry> list(const std::string& path) {
+std::vector<sys::DirEntry> list(const std::string& path, bool* failed) {
     Bytes answer;
     std::vector<sys::DirEntry> entries;
-    if (ask(path, List, 0, 0, answer) != Done)
+    Status status = ask(path, List, 0, 0, answer);
+    if (status != Done) {
+        if (failed && status != NotThere)
+            *failed = true;
         return entries;
+    }
     std::string text = textOf(answer);
     size_t start = 0;
     while (start < text.size()) {
@@ -231,6 +235,14 @@ i64 fileSize(const std::string& path) {
 bool isDirectory(const std::string& path) {
     Bytes answer;
     return ask(path, Stat, 0, 0, answer) == Done && !answer.empty() && answer[0] == 'D';
+}
+
+sys::Presence folderPresence(const std::string& path) {
+    Bytes answer;
+    Status status = ask(path, Stat, 0, 0, answer);
+    if (status == Done)
+        return !answer.empty() && answer[0] == 'D' ? sys::Presence::There : sys::Presence::Missing;
+    return status == NotThere ? sys::Presence::Missing : sys::Presence::CantTell;
 }
 
 std::shared_ptr<RemoteFile> open(const std::string& path) {

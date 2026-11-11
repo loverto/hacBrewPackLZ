@@ -154,7 +154,7 @@ void FileArchive::readPartition() {
     int count = rdi32(head + 4);
     int nameTable = rdi32(head + 8);
     i64 tableSize = count * 0x18LL + nameTable;
-    if (count < 0 || count > MaxEntries || nameTable < 0 || 0x10 + tableSize > _length)
+    if (count < 0 || count > MaxEntries || nameTable < 0 || nameTable > MostTable || !fitsWithin(0x10, tableSize, _length))
         throw ToolError("'" + _path + "' has a damaged NSP header");
 
     Bytes table((size_t)tableSize);
@@ -166,7 +166,7 @@ void FileArchive::readPartition() {
         i64 offset = rdi64(e);
         i64 size = rdi64(e + 8);
         int nameOffset = rdi32(e + 0x10);
-        if (offset < 0 || size < 0 || dataStart + offset + size > _length || nameOffset < 0 || nameOffset >= nameTable)
+        if (!fitsWithin(offset, size, _length - dataStart) || nameOffset < 0 || nameOffset >= nameTable)
             throw ToolError("'" + _path + "' has a damaged NSP entry");
         _entries.push_back(Entry{std::string(names + nameOffset, strnlen(names + nameOffset, (size_t)(nameTable - nameOffset))), dataStart + offset, size});
     }
@@ -200,7 +200,7 @@ std::vector<Archive::Entry> FileArchive::readHfs0(i64 start, bool mustFit) {
     int count = rdi32(head + 4);
     int nameTable = rdi32(head + 8);
     i64 tableSize = count * (i64)Hfs0EntrySize + nameTable;
-    if (count < 0 || count > MaxEntries || nameTable < 0 || start + Hfs0HeaderSize + tableSize > _length)
+    if (count < 0 || count > MaxEntries || nameTable < 0 || nameTable > MostTable || !fitsWithin(start + Hfs0HeaderSize, tableSize, _length))
         throw ToolError("'" + _path + "' has a damaged partition");
 
     Bytes table((size_t)tableSize);
@@ -215,7 +215,7 @@ std::vector<Archive::Entry> FileArchive::readHfs0(i64 start, bool mustFit) {
         int nameOffset = rdi32(e + 0x10);
         if (offset < 0 || size < 0 || nameOffset < 0 || nameOffset >= nameTable)
             throw ToolError("'" + _path + "' has a damaged partition");
-        if (mustFit && dataStart + offset + size > _length)
+        if (mustFit && !fitsWithin(offset, size, _length - dataStart))
             throw ToolError("'" + _path + "' is cut short: a file in its partition lies outside the file");
         entries.push_back(Entry{std::string(names + nameOffset, strnlen(names + nameOffset, (size_t)(nameTable - nameOffset))), dataStart + offset, size});
     }
@@ -597,6 +597,7 @@ std::vector<TitleSummary> TitleSet::summarize() {
                     if (record.type == Cnmt::ContentTypeProgram && item->meta.type == Cnmt::MetaApplication)
                         summary.holdsOnlyPart = summary.holdsOnlyPart || nca->holdsOnlyPart();
                     summary.madeHere = summary.madeHere || compressedHere(*nca);
+                    summary.solidBytes = std::max(summary.solidBytes, nca->solidBytes());
                 } else if (record.type == Cnmt::ContentTypeControl) {
                     readNameAndIcon(*openContent(*item, record), summary);
                 }
@@ -892,8 +893,8 @@ i64 NspOutput::headerSize(int contentCount) {
     return 0x10 + (contentCount + 1) * PfsEntrySize + nameTable;
 }
 
-NspOutput::NspOutput(std::string path, int contentCount, i64 sizeHint)
-    : _path(std::move(path)), _partPath(_path + ".part"), _file(_partPath, sys::File::Mode::Create, sizeHint), _dataStart(headerSize(contentCount)), _expectedFiles(contentCount + 1), _position(_dataStart) {
+NspOutput::NspOutput(std::string path, int contentCount, i64 sizeHint, bool replace)
+    : _path(std::move(path)), _partPath(_path + ".part"), _file(_partPath, sys::File::Mode::Create, sizeHint), _dataStart(headerSize(contentCount)), _expectedFiles(contentCount + 1), _position(_dataStart), _replace(replace) {
     Bytes reserved((size_t)_dataStart);
     _file.write(0, reserved.data(), reserved.size());
     _setsAside = sizeHint > 0;
@@ -977,8 +978,22 @@ void NspOutput::finish(const ContentMeta&, const NcaInfo&) {
         _file.setSize(_position);
     _file.flush();
     _file.close();
-    sys::removeFile(_path);
-    sys::renameFile(_partPath, _path);
+    // Nothing that's there already is deleted to make way for it, unless that was asked for: if the name were then turned down, both would
+    // be gone, as an unfinished file is deleted.
+    if (_replace)
+        sys::removeFile(_path);
+    // The whole job's work is in it by now, so a request the card turns down is asked again a few times, a moment apart, before it's given up.
+    constexpr int RenameTries = 4;
+    for (int tries = 1;; tries++) {
+        try {
+            sys::renameFile(_partPath, _path);
+            break;
+        } catch (const ToolError& e) {
+            if (tries >= RenameTries || !refusedBySystem(e.what()))
+                throw;
+            sys::sleepMs(1000 * tries);
+        }
+    }
     sys::commit(_path);
     _finished = true;
 }
@@ -1078,6 +1093,7 @@ void TitleConverter::run(const TitleJob& job, TitleOutput& output) {
 
     bool compressed = false;
     std::vector<ContentRecord> records;
+    // The map goes in compressed or not: a newer update is made part of either with it, here over what's installed.
     _hasMap = UpdateMap::forJob(job, _map);
     _hasMark = _options.compress;
     if (_hasMark)
@@ -1708,6 +1724,13 @@ ExtractResult extractTitle(const TitleJob& job, const TitleSet& set, const std::
     u32 version = job.update ? job.update->meta.version : job.main->meta.version;
     std::string root = parent + "/" + job.stem(version, set.sharesFile(job));
     sys::makeDirectories(root);
+    // Said first, so that whatever happens part of the way through, the folder never looks like a whole game (ExtractedGame::NotFinished).
+    std::string notFinished = root + "/" + ExtractedGame::NotFinished;
+    {
+        sys::File note(notFinished, sys::File::Mode::Create);
+        note.write(0, ExtractedGame::NotFinishedText, strlen(ExtractedGame::NotFinishedText));
+        note.flush();
+    }
     NczSource::setSpoolFolder(parent);
 
     struct Release {
@@ -1728,11 +1751,19 @@ ExtractResult extractTitle(const TitleJob& job, const TitleSet& set, const std::
 
             if (source.section->fsType() == NcaFsSection::FsPartition) {
                 auto archive = source.owner->openPfs0(*source.section, source.original);
+                i64 total = 0;
+                for (auto& file : archive->files())
+                    total += file.size;
+                // Said as the game data is, as a game can keep most of itself in its program.
+                Progress progress(isExefs(content, *source.section) ? "Extracting its program" : "Extracting its other parts", total);
+                i64 done = 0;
                 for (auto& file : archive->files()) {
-                    copyOut(*archive->data(), file.offset, file.size, targetPath(folder, file.name, seen), buffer.get(), CopyBufferSize, nullptr, 0);
+                    copyOut(*archive->data(), file.offset, file.size, targetPath(folder, file.name, seen), buffer.get(), CopyBufferSize, &progress, done);
+                    done += file.size;
                     result.bytes += file.size;
                     result.files++;
                 }
+                progress.done();
                 continue;
             }
 
@@ -1785,6 +1816,13 @@ ExtractResult extractTitle(const TitleJob& job, const TitleSet& set, const std::
             result.files += (i64)ordered.size();
         }
     }
+    // All of it's out. A card that turns taking the note away down is asked again a moment later: with it there, the game isn't listed.
+    for (int tries = 1; !sys::removeFile(notFinished) && sys::presence(notFinished) != sys::Presence::Missing; tries++) {
+        if (tries >= 4)
+            throw ToolError("'" + notFinished + "' couldn't be deleted, and while it's there, the game isn't taken as all there. Extract it again in a moment");
+        sys::sleepMs(1000 * tries);
+    }
+    sys::commit(root);
     return result;
 }
 
@@ -2359,7 +2397,7 @@ i64 compressedRomFsSize(const SourcePtr& image, const ConvertOptions& options, T
 i64 measuredRomFsSize(const SourcePtr& image, const ConvertOptions& options, Tally& tally, const std::vector<KeptRange>* kept) {
     double started = sys::now();
     Progress progress("Measuring the game data", image->length());
-    RomFsCompressor::Measurement measured = RomFsCompressor::measure(image, options.blockSize, options.level, options.threads, progress, kept);
+    RomFsCompressor::Measurement measured = RomFsCompressor::measure(image, options.blockSize, options.level, options.threads, progress, kept, std::max(options.measureEvery, 1));
     progress.done();
     tally.romFs += image->length();
     tally.stored += measured.stored;
@@ -2434,10 +2472,11 @@ SizeEstimate workOut(const TitleJob& job, const ConvertOptions& given, bool meas
 
     Tally tally;
     i64 output = NspOutput::headerSize((int)job.contents.size());
-    // A compressed copy has a mark in its control data, and one with an update made part of it the map of what it kept, which the control
-    // data is made again with.
+    // A game made one with its update has the map of what the update kept in its control data, compressed or not, as a newer update is
+    // made part of either with it, and a compressed copy has its mark there too: the control data is made again with them, as converting
+    // makes it.
     UpdateMap map;
-    bool hasMap = options.compress && UpdateMap::forJob(job, map);
+    bool hasMap = UpdateMap::forJob(job, map);
     CopyMark mark;
     if (options.compress)
         mark = CopyMark::forJob(job, options);
@@ -2446,11 +2485,11 @@ SizeEstimate workOut(const TitleJob& job, const ConvertOptions& given, bool meas
         for (int i : content.sectionsInFileOrder()) {
             SectionSource source = {};
             content.sectionAt(i, source);
-            if (options.compress && content.type == Cnmt::ContentTypeControl && source.section->fsType() == NcaFsSection::FsRomFs) {
+            if ((hasMap || options.compress) && content.type == Cnmt::ContentTypeControl && source.section->fsType() == NcaFsSection::FsRomFs) {
                 SourcePtr image = source.owner->openRomFsImage(*source.section, source.original, false);
                 RomFsArchive archive = RomFsArchive::open(image, format("%s section %d", source.owner->name().c_str(), source.section->index));
-                nca += NcaWriter::alignToSector(Sections::romFsSectionSize(buildRomFsImageOf(controlFiles(archive, nullptr, hasMap ? &map : nullptr, &mark),
-                                                                                            archive.directories)->length()));
+                nca += NcaWriter::alignToSector(Sections::romFsSectionSize(buildRomFsImageOf(
+                    controlFiles(archive, nullptr, hasMap ? &map : nullptr, options.compress ? &mark : nullptr), archive.directories)->length()));
                 continue;
             }
             nca += NcaWriter::alignToSector(sectionSize(content, source, options, tally, measure));
@@ -2508,6 +2547,10 @@ bool isAlreadyCompressed(const TitleJob& job, const ConvertOptions& options) {
         if (!CopyMark::in(job, mark) || !mark.isCurrent())
             return false;
     }
+    // So can one its developer compressed, made again here, which is worked out like any other game. Its updates then need its original,
+    // which is for whoever ticks it to know.
+    if (options.improveOlderCopies && hasControl && !isMadeByThisTool(job) && hasCompressedGameData(job))
+        return false;
     // Nothing compressing would touch, such as a game that keeps all its data in its program, is as small as it gets too. Otherwise its
     // compressed copy would come back on the list each time it's analyzed.
     return !job.contents.empty();
@@ -2693,7 +2736,8 @@ bool updateFits(const TitleJob& job) {
             }
         }
         return true;
-    } catch (const ToolError&) {
+    } catch (const MismatchError&) {
+        // Anything else, such as a card that won't be read or a key that's missing, is said as it is, rather than as an update that doesn't fit.
         return false;
     }
 }
@@ -2784,17 +2828,14 @@ bool applies(const ConvertOptions& options) { return options.compress && options
 bool worthCompressing(const SizeEstimate& estimate, const ConvertOptions& options) { return !applies(options) || estimate.sureSavedFraction() * 100 >= options.minSavingPercent; }
 
 bool notSure(const SizeEstimate& estimate, const ConvertOptions& options) {
-    // Saving less than this is nothing, whatever the minimum, as the app and the PC have it.
+    // Sure to save less than this is nothing, whatever the minimum: it's within the margin of error. As the app and the PC have it.
     constexpr double NothingToGainShare = 0.005;
-    // What compressing can't shrink is stored as it is, so it never makes game data more than a fraction of a percent bigger. A game that
-    // would grow by more than this is packed with something stronger already, such as an NSZ's Zstandard, and reading all of it wouldn't
-    // change that: it's a fact about the file. As SavingRule.GrowsForSure on the PC.
-    constexpr double GrowsForSure = 0.01;
-    // A copy an older version made is game data compressed already, which a sample can put a little over its size whatever it really
-    // comes to, so that's no fact about it.
-    if (!options.compress || estimate.measured || estimate.alreadyCompressed || (estimate.savedFraction() < -GrowsForSure && !estimate.olderCopy))
+    // What compressing can't shrink is stored as it is, so a first look putting a game over its size is no fact about it: such games,
+    // compressed, came to a few kilobytes less, and may save more. Only growing that is a fact leaves a game out on its say (sureToGrow): an
+    // NSZ made into a file, compared with that file, which is packed tighter than LZ4 packs. As SavingRule.NotSure on the PC.
+    if (!options.compress || estimate.measured || estimate.alreadyCompressed || estimate.sureToGrow(options.compress))
         return false;
-    return estimate.savedBytes() < 0 || estimate.savedFraction() < NothingToGainShare || !worthCompressing(estimate, options);
+    return estimate.savedBytes() < 0 || estimate.sureSavedFraction() < NothingToGainShare || !worthCompressing(estimate, options);
 }
 
 std::string reason(const SizeEstimate& estimate, const ConvertOptions& options) {

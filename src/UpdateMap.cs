@@ -101,11 +101,14 @@ internal sealed class KeptOriginalSource : DataSource
     private readonly long[] _starts;
     private readonly UpdateMap.Range[] _ranges;
     private readonly string _name;
+    /// <summary>How the game it reads was made, "compressed" or "repacked", which a part it doesn't have is said with.</summary>
+    private readonly string _kind;
 
-    public KeptOriginalSource(DataSource image, UpdateMap.Section map, string name)
+    public KeptOriginalSource(DataSource image, UpdateMap.Section map, string name, string kind)
     {
         _image = image;
         _name = name;
+        _kind = kind;
         _ranges = map.Ranges.OrderBy(r => r.Original).ToArray();
         _starts = _ranges.Select(r => r.Original).ToArray();
         Length = _ranges.Length == 0 ? 0 : _ranges.Max(r => r.Original + r.Length);
@@ -129,7 +132,7 @@ internal sealed class KeptOriginalSource : DataSource
                     found = j;
             }
             if (found < 0)
-                throw new ToolException($"{_name}: the update needs a part of the original game that the compressed copy doesn't have");
+                throw new MismatchException($"{_name}: the update needs a part of the original game that the {_kind} game doesn't have");
             var range = _ranges[found];
             int n = (int)Math.Min(count, range.Original + range.Length - offset);
             _image.Read(range.Image + (offset - range.Original), buffer, bufferOffset, n);

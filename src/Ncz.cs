@@ -159,7 +159,8 @@ internal sealed class NczSource : DataSource
             long expected = _blockExponent is >= MinBlockExponent and <= MaxBlockExponent && decompressed >= streamSize
                 ? (decompressed + (1L << _blockExponent) - 1) >> _blockExponent
                 : -1;
-            if (blocks != expected || position + blocks * 4L > file.Length)
+            // A count of none or less, with a block size out of range as well, would match the -1 that stands for it, as the Switch knows.
+            if (blocks != expected || blocks <= 0 || position + blocks * 4L > file.Length)
                 throw Damaged();
             _streamSize = decompressed;
 
