@@ -86,6 +86,10 @@ internal static class Sender
         Ui.Info($"Over the network, both have to be on the same one, and Windows may ask to let this through its firewall. Port {port}.");
         if (OperatingSystem.IsWindows())
             Ui.Info("Over a USB cable, Windows needs the WinUSB or libusbK driver for the Switch, which Zadig installs, the same one DBI uses.");
+        else if (OperatingSystem.IsLinux())
+            Ui.Info("Over a USB cable, Linux needs libusb, and this user allowed to use the Switch, which Help says how to do once.");
+        else if (OperatingSystem.IsMacOS())
+            Ui.Info("Over a USB cable, a Mac needs libusb, which Homebrew installs: brew install libusb.");
 
         var sent = watch ?? new SendWatch();
         sent.Started(MachineName, port);
@@ -95,7 +99,7 @@ internal static class Sender
         var threads = new List<Thread> { new(() => Accept(listener, roots, answers, sent, token)) { IsBackground = true, Name = "Network" } };
         if (!quiet)
             threads.Add(new Thread(() => Announce(port, token)) { IsBackground = true, Name = "Announce" });
-        if (OperatingSystem.IsWindows() && !quiet)
+        if (SwitchUsb.Possible && !quiet)
             threads.Add(new Thread(() => UsbLoop(roots, answers, sent, token)) { IsBackground = true, Name = "USB" });
         foreach (var thread in threads)
             thread.Start();
@@ -358,7 +362,8 @@ internal static class Sender
         return (Status.NotThere, []);
     }
 
-    /// <summary>The console can only be reached over USB once Windows has a driver for it that lets programs talk to it, as with DBI.</summary>
+    /// <summary>The console can only be reached over USB once Windows has a driver for it that lets programs talk to it, as with DBI, or on Linux and
+    /// macOS, once libusb is there to talk to it.</summary>
     private static void UsbLoop(Dictionary<string, string> roots, SendAnswers answers, SendWatch sent, CancellationToken token)
     {
         bool saidWaiting = false;
