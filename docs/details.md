@@ -127,7 +127,7 @@ Run `hacbrewpacklz --help` for all options. The ones added to hacBrewPack's set:
 
 | Option | Meaning |
 |---|---|
-| `--level N` | LZ4 level, 1 (fastest) to 12 (smallest). Default 9 |
+| `--level N` | 1 and 2 are LZ4, the fastest; 3 to 12 are LZ4 HC, smaller and slower to pack, 10 to 12 the strongest. Default 9 |
 | `--blocksize N` | Compression block: 4K, 8K, 16K, 32K or 64K. Default 64K |
 | `--threads N` | Compression threads. Default all logical processors |
 | `--verify` | Check the finished NSP against the source folders |

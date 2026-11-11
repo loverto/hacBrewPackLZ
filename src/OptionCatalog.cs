@@ -79,10 +79,10 @@ internal static class OptionCatalog
             Inverted = true, CommandHelp = "Store the RomFS uncompressed, like hacBrewPack",
         },
         new("--level", "Compression level", OptionKind.Slider, Rebuilds,
-            "1 is the fastest and 12 the smallest. 9 is a good balance.")
+            "1 and 2 are LZ4, the fastest. 3 to 12 are LZ4 HC, smaller and slower to pack. 9 is a good balance.")
         {
             Min = Lz4Encoder.MinLevel, Max = Lz4Encoder.MaxLevel, Default = "9",
-            CommandHelp = "LZ4 level from 1 (fastest) to 12 (smallest), default 9",
+            CommandHelp = "1-2 LZ4 (fastest), 3-12 LZ4 HC (smaller, slower to pack), default 9",
         },
         new("--blocksize", "Block size", OptionKind.Choice, Rebuilds,
             "Larger blocks compress better. 64K is what retail games use.")

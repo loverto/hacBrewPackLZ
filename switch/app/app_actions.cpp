@@ -1995,7 +1995,8 @@ void App::buildOptions() {
         // What only goes with compressing comes and goes with it.
         _rebuildOptions = true;
     });
-    add(section, "Compression level", "1 is the fastest and 12 the smallest. 9 is a good balance. Each level has to be analyzed on its own.", [this] { return format("%d", _settings.level); }, [this](int direction) {
+    add(section, "Compression level", "1 and 2 are LZ4, the fastest. 3 to 12 are LZ4 HC, smaller and slower to pack. 9 is a good balance. Each level has "
+        "to be analyzed on its own.", [this] { return format("%d", _settings.level); }, [this](int direction) {
         _settings.level = std::max(1, std::min(12, _settings.level + direction));
         compressionChanged();
     });
