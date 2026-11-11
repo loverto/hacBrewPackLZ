@@ -15,6 +15,7 @@
 
 #include "../core/sys.h"
 #include "../core/remote.h"
+#include "nx_path.h"
 
 extern "C" char* fake_heap_start;
 extern "C" char* fake_heap_end;
@@ -47,8 +48,8 @@ FsFileSystem* sdCard() {
 /// The SD card gets used directly, as the file system it comes from is quick to work with and gives real error codes. Anything else is a USB drive.
 bool onCard(const std::string& path) { return path.compare(0, 5, "sdmc:") == 0; }
 
-/// The file system doesn't want to hear the SD card's name.
-const char* inner(const std::string& path) { return onCard(path) ? path.c_str() + 5 : path.c_str(); }
+/// The file system doesn't want to hear the SD card's name, and takes the path from a buffer of its own size (see FsPath).
+FsPath inner(const std::string& path) { return FsPath(onCard(path) ? path.c_str() + 5 : path.c_str()); }
 
 constexpr int SystemCore = 3;
 
@@ -110,61 +111,118 @@ struct File::Impl {
 };
 
 std::atomic<i64> g_refusals[2];
-/// The last refusal that went on for a while, for the log.
-::Mutex g_longRefusal = {};
-i64 g_longRefusals = 0;
-std::string g_longRefusalFor;
-double g_longRefusalSeconds = 0;
-bool g_longRefusalGivenUp = false;
+/// What the last request turned down was for, for the log.
+::Mutex g_lastRefusal = {};
+std::string g_lastRefusedFor;
 
 static bool isRefusal(Result rc) {
     return rc == MAKERESULT(Module_Kernel, KernelError_OutOfHandles) || rc == MAKERESULT(Module_Kernel, KernelError_InvalidMemoryState);
 }
 
-/// Creating and opening files has been seen to be turned down by the kernel at no particular time, even when hardly anything else was going on,
-/// with 2001-0106. That's an invalid memory state, not being out of handles, which is 2001-0105, though it was long taken for that. Why it happens
-/// hasn't been worked out, so each time is counted for the log, and it's asked again for a quarter of a second, less if the thread has been asked to
-/// give way. A moment is usually enough. When it isn't, it's one file or folder that's turned down, for anything from a second to more than five,
-/// while everything around it goes through, and through a second file system just the same, so waiting longer only holds things up: what's still
-/// turned down is never taken to be missing (presence), and is tried again later where that's worth it. One that's given up on is noted for the log.
+/// "Path not found" (2002-0001: the file system's module is 2, which libnx has no name for), the one answer that means nothing's there. Any
+/// other error says nothing about it.
+static bool isNotFound(Result rc) { return rc == MAKERESULT(2, 1); }
+
+/// The same for a file or folder on a USB drive, from errno.
+static bool isMissingErrno(int error) { return error == ENOENT || error == ENOTDIR; }
+
+/// What the app has asked of the card and not had answered yet, for the diagnosis below.
+static std::atomic<int> g_inFlight{0};
+struct InFlight {
+    InFlight() { g_inFlight++; }
+    ~InFlight() { g_inFlight--; }
+};
+
+/// Why the card turns requests down isn't known, and each one has been seen to put custom firmware's fs.mitm at risk of taking the console
+/// down. The kernel answers 2001-0106 when what it's given to read for a request isn't as it should be, so the first few each time the app
+/// opens are written down in detail for the log: what was asked, how many other requests of the app's were going, and the state of the
+/// memory it was asked from. Only reading, as svcQueryMemory is.
+static ::Mutex g_detailsLock = {};
+static std::vector<std::string> g_details;
+static int g_detailed = 0;
+
+static std::string memoryAt(const char* name, u64 address) {
+    MemoryInfo info = {};
+    u32 page = 0;
+    if (R_FAILED(svcQueryMemory(&info, &page, address)))
+        return format("%s %#llx can't be told", name, (unsigned long long)address);
+    return format("%s %#llx in %#llx+%#llx type %#x attr %#x perm %#x ipc %u device %u", name, (unsigned long long)address, (unsigned long long)info.addr,
+                  (unsigned long long)info.size, info.type, info.attr, info.perm, info.ipc_refcount, info.device_refcount);
+}
+
+/// The memory a request was just made from: the stack the thread is at, which the path it sent was copied to (FsPath), a little further down
+/// it, the thread's own block the request itself is written in, and the request's buffer, when it had one.
+static std::string memoryNow(const void* buffer = nullptr, size_t size = 0) {
+    volatile u8 here = 0;
+    u64 stack = (u64)(uintptr_t)&here;
+    std::string said = memoryAt("stack", stack) + "; " + memoryAt("below", stack - 0x800) + "; " + memoryAt("request", (u64)(uintptr_t)armGetTls());
+    if (buffer && size > 0) {
+        said += "; " + memoryAt("buffer", (u64)(uintptr_t)buffer);
+        if (size > 1)
+            said += "; " + memoryAt("its end", (u64)(uintptr_t)buffer + size - 1);
+    }
+    return said;
+}
+
+/// Noted with the memory it was asked from, which is only looked at while there's still to be a note of it.
+static void noteRefusal(const char* asked, const std::string& what, Result rc, int others, const void* buffer = nullptr, size_t size = 0) {
+    constexpr int MostDetailed = 40;
+    mutexLock(&g_detailsLock);
+    if (g_detailed < MostDetailed) {
+        g_detailed++;
+        u64 thread = 0;
+        svcGetThreadId(&thread, CUR_THREAD_HANDLE);
+        g_details.push_back(format("Turned down (%s): %s %s (%d characters) at %.2f s, %d other requests of the app's going then, thread %llu; %s",
+                                   codeOf(rc).c_str(), asked, what.c_str(), (int)what.size(), now(), others, (unsigned long long)thread,
+                                   memoryNow(buffer, size).c_str()));
+    } else if (g_detailed == MostDetailed) {
+        g_detailed++;
+        g_details.push_back(format("More turned down after these %d aren't written down one by one, only counted", MostDetailed));
+    }
+    mutexUnlock(&g_detailsLock);
+}
+
+/// Requests to the card have been seen to be turned down by the kernel at no particular time, even when hardly anything else was going on, with
+/// 2001-0106. That's an invalid memory state, not being out of handles, which is 2001-0105, though it was long taken for that. It's one file or
+/// folder that's turned down, for anything from a second to more than five, while everything around it goes through. Each one is a chance of
+/// custom firmware's fs.mitm taking the console down: it waits again for the app's next request, and a cancel its own threads leave behind ends
+/// that wait in a way it doesn't expect, so it aborts. Asking again at once was turned down every time it was looked at, so each is asked once:
+/// what's turned down is never taken to be missing (presence), and is tried again later where that's worth it. Each is counted, and noted for the
+/// log.
 template <typename Attempt>
-Result askAgainIfRefused(const std::string& what, Attempt attempt) {
-    constexpr double LongestWait = 0.25;
-    Result rc = attempt();
-    if (!isRefusal(rc))
-        return rc;
-    double started = now();
-    int pause = 50;
-    while (isRefusal(rc)) {
-        g_refusals[rc == MAKERESULT(Module_Kernel, KernelError_OutOfHandles) ? 0 : 1]++;
-        if (now() - started >= LongestWait || remote::shouldGiveWay())
-            break;
-        sleepMs(pause);
-        pause = std::min(pause * 2, 250);
+Result askCard(const std::string& what, const char* asked, Attempt attempt) {
+    int others = 0;
+    Result rc;
+    {
+        InFlight going;
+        others = g_inFlight - 1;
         rc = attempt();
     }
-    double lasted = now() - started;
-    if (isRefusal(rc)) {
-        mutexLock(&g_longRefusal);
-        g_longRefusals++;
-        g_longRefusalFor = what;
-        g_longRefusalSeconds = lasted;
-        g_longRefusalGivenUp = isRefusal(rc);
-        mutexUnlock(&g_longRefusal);
-    }
+    if (!isRefusal(rc))
+        return rc;
+    g_refusals[rc == MAKERESULT(Module_Kernel, KernelError_OutOfHandles) ? 0 : 1]++;
+    noteRefusal(asked, what, rc, others);
+    mutexLock(&g_lastRefusal);
+    g_lastRefusedFor = what;
+    mutexUnlock(&g_lastRefusal);
     return rc;
+}
+
+std::vector<std::string> takeRefusalDetails() {
+    mutexLock(&g_detailsLock);
+    std::vector<std::string> taken;
+    taken.swap(g_details);
+    mutexUnlock(&g_detailsLock);
+    return taken;
 }
 
 Refusals refusals() {
     Refusals refused;
     refused.outOfHandles = g_refusals[0];
     refused.memoryState = g_refusals[1];
-    mutexLock(&g_longRefusal);
-    refused.longOnes = g_longRefusals;
-    refused.lastLongFor = g_longRefusalFor;
-    refused.lastLongSeconds = g_longRefusalSeconds;
-    refused.lastLongGivenUp = g_longRefusalGivenUp;
-    mutexUnlock(&g_longRefusal);
+    mutexLock(&g_lastRefusal);
+    refused.lastFor = g_lastRefusedFor;
+    mutexUnlock(&g_lastRefusal);
     return refused;
 }
 
@@ -185,7 +243,7 @@ File::File(const std::string& path, Mode mode, i64 sizeHint) {
         impl->path = path;
         impl->usb = true;
         mutexInit(&impl->position);
-        int flags = mode == Mode::Read ? O_RDONLY : mode == Mode::Create || mode == Mode::CreateOnce || mode == Mode::Sized ? O_RDWR | O_CREAT | O_TRUNC : O_RDWR;
+        int flags = mode == Mode::Read ? O_RDONLY : mode == Mode::Create || mode == Mode::Sized ? O_RDWR | O_CREAT | O_TRUNC : O_RDWR;
         impl->descriptor = open(path.c_str(), flags, 0666);
         if (impl->descriptor < 0)
             throw ToolError(format("Couldn't open '%s' (%s)", path.c_str(), strerror(errno)));
@@ -195,22 +253,17 @@ File::File(const std::string& path, Mode mode, i64 sizeHint) {
 
     FsFileSystem* fs = sdCard();
     Result rc;
-    if (mode == Mode::CreateOnce) {
-        askAgainIfRefused(path, [&] { return fsFsDeleteFile(fs, inner(path)); });
-        rc = askAgainIfRefused(path, [&] { return fsFsCreateFile(fs, inner(path), 0, 0); });
-        if (R_FAILED(rc))
-            fail(rc, format("Couldn't create '%s' (%s)", path.c_str(), codeOf(rc).c_str()));
-    } else if (mode == Mode::Create) {
-        askAgainIfRefused(path, [&] { return fsFsDeleteFile(fs, inner(path)); });
-        rc = askAgainIfRefused(path, [&] { return fsFsCreateFile(fs, inner(path), 0, sizeHint >= LargestPlainFile ? FsCreateOption_BigFile : 0); });
+    if (mode == Mode::Create) {
+        askCard(path, "delete file", [&] { return fsFsDeleteFile(fs, inner(path)); });
+        rc = askCard(path, "create file", [&] { return fsFsCreateFile(fs, inner(path), 0, sizeHint >= LargestPlainFile ? FsCreateOption_BigFile : 0); });
         if (R_FAILED(rc))
             fail(rc, format("Couldn't create '%s' (%s)", path.c_str(), codeOf(rc).c_str()));
     } else if (mode == Mode::Sized) {
         u32 option = sizeHint >= LargestPlainFile ? FsCreateOption_BigFile : 0;
-        rc = askAgainIfRefused(path, [&] { return fsFsCreateFile(fs, inner(path), sizeHint, option); });
+        rc = askCard(path, "create file", [&] { return fsFsCreateFile(fs, inner(path), sizeHint, option); });
         if (R_FAILED(rc)) {
-            askAgainIfRefused(path, [&] { return fsFsDeleteFile(fs, inner(path)); });
-            rc = askAgainIfRefused(path, [&] { return fsFsCreateFile(fs, inner(path), sizeHint, option); });
+            askCard(path, "delete file", [&] { return fsFsDeleteFile(fs, inner(path)); });
+            rc = askCard(path, "create file", [&] { return fsFsCreateFile(fs, inner(path), sizeHint, option); });
         }
         if (R_FAILED(rc))
             fail(rc, format("Couldn't create '%s' (%s)", path.c_str(), codeOf(rc).c_str()));
@@ -218,7 +271,7 @@ File::File(const std::string& path, Mode mode, i64 sizeHint) {
     std::unique_ptr<Impl> impl(new Impl);
     impl->path = path;
     u32 openMode = mode == Mode::Read ? FsOpenMode_Read : mode == Mode::Sized ? FsOpenMode_Write : FsOpenMode_Read | FsOpenMode_Write | FsOpenMode_Append;
-    rc = askAgainIfRefused(path, [&] { return fsFsOpenFile(fs, inner(path), openMode, &impl->file); });
+    rc = askCard(path, "open file", [&] { return fsFsOpenFile(fs, inner(path), openMode, &impl->file); });
     if (R_FAILED(rc))
         fail(rc, format("Couldn't open '%s' (%s)", path.c_str(), codeOf(rc).c_str()));
     _impl = impl.release();
@@ -287,7 +340,13 @@ void File::read(i64 offset, void* buffer, size_t count) {
     }
     while (count > 0) {
         u64 got = 0;
-        Result rc = fsFileRead(&_impl->file, offset, out, count, FsReadOption_None, &got);
+        Result rc;
+        {
+            InFlight going;
+            rc = fsFileRead(&_impl->file, offset, out, count, FsReadOption_None, &got);
+        }
+        if (isRefusal(rc))
+            noteRefusal("read file", _impl->path, rc, g_inFlight, out, count);
         if (R_FAILED(rc))
             fail(rc, format("Couldn't read '%s' (%s)", _impl->path.c_str(), codeOf(rc).c_str()));
         if (got == 0)
@@ -321,7 +380,13 @@ void File::write(i64 offset, const void* buffer, size_t count) {
             throw ToolError(format("Couldn't write to '%s': the drive may be full or taken out (%s)", _impl->path.c_str(), strerror(errno)));
         return;
     }
-    Result rc = fsFileWrite(&_impl->file, offset, buffer, count, FsWriteOption_None);
+    Result rc;
+    {
+        InFlight going;
+        rc = fsFileWrite(&_impl->file, offset, buffer, count, FsWriteOption_None);
+    }
+    if (isRefusal(rc))
+        noteRefusal("write file", _impl->path, rc, g_inFlight, buffer, count);
     if (R_FAILED(rc))
         fail(rc, format("Couldn't write to '%s'%s (%s)", _impl->path.c_str(), isDamagedFileSystem(R_MODULE(rc), R_DESCRIPTION(rc)) ? "" : ": the card may be full",
                          codeOf(rc).c_str()));
@@ -332,10 +397,22 @@ void File::flush() {
         return;
     if (!_impl)
         return;
-    if (_impl->usb)
-        fsync(_impl->descriptor);
-    else
-        fsFileFlush(&_impl->file);
+    // Said like a write that fails, as it's what was written not reaching the card: the journal, or the last of an NSP.
+    if (_impl->usb) {
+        if (fsync(_impl->descriptor) != 0)
+            throw ToolError(format("Couldn't finish writing '%s': the drive may be full or taken out (%s)", _impl->path.c_str(), strerror(errno)));
+        return;
+    }
+    Result rc;
+    {
+        InFlight going;
+        rc = fsFileFlush(&_impl->file);
+    }
+    if (isRefusal(rc))
+        noteRefusal("flush file", _impl->path, rc, g_inFlight, nullptr, 0);
+    if (R_FAILED(rc))
+        fail(rc, format("Couldn't finish writing '%s'%s (%s)", _impl->path.c_str(), isDamagedFileSystem(R_MODULE(rc), R_DESCRIPTION(rc)) ? "" : ": the card may be full",
+                         codeOf(rc).c_str()));
 }
 
 void File::close() {
@@ -359,11 +436,13 @@ Presence presence(const std::string& path) {
         return remote::isDirectory(path) || remote::fileSize(path) >= 0 ? Presence::There : Presence::Missing;
     if (!onCard(path)) {
         struct stat info;
-        return stat(path.c_str(), &info) == 0 ? Presence::There : Presence::Missing;
+        if (stat(path.c_str(), &info) == 0)
+            return Presence::There;
+        return isMissingErrno(errno) ? Presence::Missing : Presence::CantTell;
     }
     FsDirEntryType type;
-    Result rc = askAgainIfRefused(path, [&] { return fsFsGetEntryType(sdCard(), inner(path), &type); });
-    return R_SUCCEEDED(rc) ? Presence::There : isRefusal(rc) ? Presence::CantTell : Presence::Missing;
+    Result rc = askCard(path, "check", [&] { return fsFsGetEntryType(sdCard(), inner(path), &type); });
+    return R_SUCCEEDED(rc) ? Presence::There : isNotFound(rc) ? Presence::Missing : Presence::CantTell;
 }
 
 bool exists(const std::string& path) { return presence(path) != Presence::Missing; }
@@ -376,22 +455,49 @@ bool isDirectory(const std::string& path) {
         return stat(path.c_str(), &info) == 0 && S_ISDIR(info.st_mode);
     }
     FsDirEntryType type;
-    return R_SUCCEEDED(askAgainIfRefused(path, [&] { return fsFsGetEntryType(sdCard(), inner(path), &type); })) && type == FsDirEntryType_Dir;
+    return R_SUCCEEDED(askCard(path, "check", [&] { return fsFsGetEntryType(sdCard(), inner(path), &type); })) && type == FsDirEntryType_Dir;
+}
+
+Presence folderPresence(const std::string& path) {
+    if (remote::isRemote(path))
+        return remote::folderPresence(path);
+    if (!onCard(path)) {
+        struct stat info;
+        if (stat(path.c_str(), &info) == 0)
+            return S_ISDIR(info.st_mode) ? Presence::There : Presence::Missing;
+        return isMissingErrno(errno) ? Presence::Missing : Presence::CantTell;
+    }
+    FsDirEntryType type;
+    Result rc = askCard(path, "check", [&] { return fsFsGetEntryType(sdCard(), inner(path), &type); });
+    if (R_SUCCEEDED(rc))
+        return type == FsDirEntryType_Dir ? Presence::There : Presence::Missing;
+    return isNotFound(rc) ? Presence::Missing : Presence::CantTell;
 }
 
 std::vector<DirEntry> list(const std::string& path, bool sizes, bool* refused) {
     if (remote::isRemote(path))
-        return remote::list(path);
+        return remote::list(path, refused);
     giveWay();
     std::vector<DirEntry> entries;
     if (!onCard(path)) {
         DIR* folder = opendir(path.c_str());
-        if (!folder)
+        if (!folder) {
+            if (refused && !isMissingErrno(errno))
+                *refused = true;
             return entries;
+        }
         std::string base = path;
         if (base.back() != '/')
             base += '/';
-        while (struct dirent* item = readdir(folder)) {
+        while (true) {
+            errno = 0;
+            struct dirent* item = readdir(folder);
+            if (!item) {
+                // The end, or reading it went wrong, which it says by errno.
+                if (refused && errno != 0)
+                    *refused = true;
+                break;
+            }
             if (!strcmp(item->d_name, ".") || !strcmp(item->d_name, ".."))
                 continue;
             DirEntry entry;
@@ -399,8 +505,12 @@ std::vector<DirEntry> list(const std::string& path, bool sizes, bool* refused) {
             // Asking a USB drive about each file means a trip to the disk for each one, which adds up over a whole drive.
             if (sizes || item->d_type == DT_UNKNOWN) {
                 struct stat info;
-                if (stat((base + entry.name).c_str(), &info) != 0)
+                if (stat((base + entry.name).c_str(), &info) != 0) {
+                    // Left off a list that then says it isn't whole, rather than as if it weren't there.
+                    if (refused)
+                        *refused = true;
                     continue;
+                }
                 entry.isDirectory = S_ISDIR(info.st_mode);
                 entry.size = entry.isDirectory ? 0 : info.st_size;
             } else {
@@ -414,9 +524,10 @@ std::vector<DirEntry> list(const std::string& path, bool sizes, bool* refused) {
     }
     FsDir dir;
     // Having to say how large each file is takes the card extra work.
-    Result rc = askAgainIfRefused(path, [&] { return fsFsOpenDirectory(sdCard(), inner(path), FsDirOpenMode_ReadDirs | FsDirOpenMode_ReadFiles | (sizes ? 0 : FsDirOpenMode_NoFileSize), &dir); });
+    Result rc = askCard(path, "open folder", [&] { return fsFsOpenDirectory(sdCard(), inner(path), FsDirOpenMode_ReadDirs | FsDirOpenMode_ReadFiles | (sizes ? 0 : FsDirOpenMode_NoFileSize), &dir); });
     if (R_FAILED(rc)) {
-        if (refused && isRefusal(rc))
+        // A folder that isn't there is empty; one that's there but couldn't be opened isn't known to be.
+        if (refused && !isNotFound(rc))
             *refused = true;
         return entries;
     }
@@ -424,7 +535,20 @@ std::vector<DirEntry> list(const std::string& path, bool sizes, bool* refused) {
     std::unique_ptr<FsDirectoryEntry[]> batch(new FsDirectoryEntry[Batch]);
     while (true) {
         s64 count = 0;
-        if (R_FAILED(fsDirRead(&dir, &count, Batch, batch.get())) || count <= 0)
+        Result read;
+        {
+            InFlight going;
+            read = fsDirRead(&dir, &count, Batch, batch.get());
+        }
+        if (isRefusal(read))
+            noteRefusal("read folder", path, read, g_inFlight, batch.get(), sizeof(FsDirectoryEntry) * Batch);
+        // Turned down, or failing, part of the way through: what came before isn't all there is.
+        if (R_FAILED(read)) {
+            if (refused)
+                *refused = true;
+            break;
+        }
+        if (count <= 0)
             break;
         for (s64 i = 0; i < count; i++) {
             DirEntry entry;
@@ -446,7 +570,7 @@ i64 fileSize(const std::string& path) {
         return stat(path.c_str(), &info) == 0 ? (i64)info.st_size : -1;
     }
     FsFile file;
-    if (R_FAILED(askAgainIfRefused(path, [&] { return fsFsOpenFile(sdCard(), inner(path), FsOpenMode_Read, &file); })))
+    if (R_FAILED(askCard(path, "open file", [&] { return fsFsOpenFile(sdCard(), inner(path), FsOpenMode_Read, &file); })))
         return -1;
     s64 size = -1;
     fsFileGetSize(&file, &size);
@@ -472,11 +596,11 @@ void makeDirectories(const std::string& path) {
         return;
     }
     FsFileSystem* fs = sdCard();
-    const char* whole = inner(path);
+    // Past the card's name.
     std::string part;
-    for (const char* c = whole;; c++) {
+    for (const char* c = path.c_str() + 5;; c++) {
         if ((*c == '/' || !*c) && !part.empty())
-            askAgainIfRefused(part, [&] { return fsFsCreateDirectory(fs, part.c_str()); });
+            askCard(part, "make folder", [&] { return fsFsCreateDirectory(fs, FsPath(part.c_str())); });
         if (!*c)
             break;
         part += *c;
@@ -485,23 +609,23 @@ void makeDirectories(const std::string& path) {
 
 void makeDirectory(const std::string& path) {
     if (onCard(path))
-        askAgainIfRefused(path, [&] { return fsFsCreateDirectory(sdCard(), inner(path)); });
+        askCard(path, "make folder", [&] { return fsFsCreateDirectory(sdCard(), inner(path)); });
     else
         mkdir(path.c_str(), 0777);
 }
 
 // What's refused for a moment is asked again, as a delete that doesn't happen leaves the file in the way of whatever comes next.
 bool removeFile(const std::string& path) {
-    return onCard(path) ? R_SUCCEEDED(askAgainIfRefused(path, [&] { return fsFsDeleteFile(sdCard(), inner(path)); })) : unlink(path.c_str()) == 0;
+    return onCard(path) ? R_SUCCEEDED(askCard(path, "delete file", [&] { return fsFsDeleteFile(sdCard(), inner(path)); })) : unlink(path.c_str()) == 0;
 }
 
 bool removeDirectory(const std::string& path) {
-    return onCard(path) ? R_SUCCEEDED(askAgainIfRefused(path, [&] { return fsFsDeleteDirectory(sdCard(), inner(path)); })) : rmdir(path.c_str()) == 0;
+    return onCard(path) ? R_SUCCEEDED(askCard(path, "delete folder", [&] { return fsFsDeleteDirectory(sdCard(), inner(path)); })) : rmdir(path.c_str()) == 0;
 }
 
 bool removeTree(const std::string& path) {
     if (onCard(path))
-        return R_SUCCEEDED(askAgainIfRefused(path, [&] { return fsFsDeleteDirectoryRecursively(sdCard(), inner(path)); }));
+        return R_SUCCEEDED(askCard(path, "delete folder and all in it", [&] { return fsFsDeleteDirectoryRecursively(sdCard(), inner(path)); }));
     for (auto& entry : list(path)) {
         std::string inside = path + "/" + entry.name;
         if (entry.isDirectory)
@@ -518,7 +642,7 @@ void renameFile(const std::string& from, const std::string& to) {
             throw ToolError(format("Couldn't rename '%s' (%s)", from.c_str(), strerror(errno)));
         return;
     }
-    Result rc = askAgainIfRefused(from, [&] { return fsFsRenameFile(sdCard(), inner(from), inner(to)); });
+    Result rc = askCard(from, "rename", [&] { return fsFsRenameFile(sdCard(), inner(from), inner(to)); });
     if (R_FAILED(rc))
         fail(rc, format("Couldn't rename '%s' (%s)", from.c_str(), codeOf(rc).c_str()));
 }
@@ -531,7 +655,7 @@ i64 freeSpace(const std::string& path) {
         return statvfs(path.c_str(), &info) == 0 ? (i64)info.f_bavail * (i64)info.f_frsize : 0;
     }
     s64 free = 0;
-    return R_SUCCEEDED(askAgainIfRefused(path, [&] { return fsFsGetFreeSpace(sdCard(), "/", &free); })) ? free : 0;
+    return R_SUCCEEDED(askCard(path, "free space of", [&] { return fsFsGetFreeSpace(sdCard(), FsPath("/"), &free); })) ? free : 0;
 }
 
 i64 totalSpace(const std::string& path) {
@@ -540,7 +664,7 @@ i64 totalSpace(const std::string& path) {
         return statvfs(path.c_str(), &info) == 0 ? (i64)info.f_blocks * (i64)info.f_frsize : 0;
     }
     s64 total = 0;
-    return R_SUCCEEDED(askAgainIfRefused(path, [&] { return fsFsGetTotalSpace(sdCard(), "/", &total); })) ? total : 0;
+    return R_SUCCEEDED(askCard(path, "total space of", [&] { return fsFsGetTotalSpace(sdCard(), FsPath("/"), &total); })) ? total : 0;
 }
 
 i64 largestFile(const std::string& path) {
@@ -565,7 +689,7 @@ i64 workMemory() { return fake_heap_end - fake_heap_start; }
 
 void commit(const std::string& path) {
     if (onCard(path))
-        askAgainIfRefused(path, [&] { return fsFsCommit(sdCard()); });
+        askCard(path, "commit", [&] { return fsFsCommit(sdCard()); });
 }
 
 struct Mutex::Impl {

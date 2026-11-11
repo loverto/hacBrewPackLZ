@@ -7,6 +7,7 @@
 #include <array>
 
 #include "nx_ipc.h"
+#include "nx_path.h"
 
 namespace hbp {
 
@@ -131,7 +132,7 @@ private:
             inner.pop_back();
 
         FsFile opened;
-        if (R_FAILED(fsFsOpenFile(&mine.fs, inner.c_str(), FsOpenMode_Read, &opened))) {
+        if (R_FAILED(fsFsOpenFile(&mine.fs, FsPath(inner.c_str()), FsOpenMode_Read, &opened))) {
             // Not worth trying again for every read of everything.
             sink().message("Going through the content manager to read " + std::string(storageName(where)));
             fsFsClose(&mine.fs);
@@ -173,6 +174,9 @@ class NxWriter : public ContentWriter {
 public:
     NxWriter(DirectReader& reader, NcmContentStorage* storage, i64 size) : _reader(reader), _storage(storage), _exact(size >= 0), _size(size >= 0 ? size : GrowBy) {
         check(ncmContentStorageGeneratePlaceHolderId(_storage, &_placeholder), "Couldn't get room for a new copy");
+    }
+
+    void create() override {
         // The content ID that goes with a placeholder only says which folder to make sure of, and the real one isn't known yet.
         NcmContentId unknown;
         memcpy(unknown.c, _placeholder.uuid.uuid, sizeof(unknown.c));
@@ -304,7 +308,7 @@ public:
 
     void read(const std::string& path, i64 offset, void* buffer, size_t size) override {
         FsFile file;
-        check(fsFsOpenFile(&_fs, path.c_str(), FsOpenMode_Read, &file), "The firmware can't open a file in the new copy");
+        check(fsFsOpenFile(&_fs, FsPath(path.c_str()), FsOpenMode_Read, &file), "The firmware can't open a file in the new copy");
         u64 got = 0;
         Result rc = fsFileRead(&file, offset, buffer, size, FsReadOption_None, &got);
         fsFileClose(&file);
@@ -470,6 +474,22 @@ public:
         check(ncmContentMetaDatabaseCommit(database), "Couldn't record the new copy");
     }
 
+    Bytes getMeta(Storage storage, const MetaKey& key) override {
+        NcmContentMetaKey ncm = toNcm(key);
+        NcmContentMetaDatabase* database = metaDatabase(storage);
+        u64 size = 0;
+        check(ncmContentMetaDatabaseGetSize(database, &size, &ncm), "Couldn't read a game's record");
+        // A record is a header and a line for each of the game's parts, which comes nowhere near this.
+        if (size < 8 || size > (1 << 20))
+            throw ToolError(format("A game's record is %llu bytes, which isn't what one is", (unsigned long long)size));
+        Bytes record((size_t)size);
+        u64 got = 0;
+        check(ncmContentMetaDatabaseGet(database, &ncm, &got, record.data(), record.size()), "Couldn't read a game's record");
+        if (got != size)
+            throw ToolError("A game's record came back shorter than it is");
+        return record;
+    }
+
     bool hasMeta(Storage storage, const MetaKey& key) override {
         NcmContentMetaKey ncm = toNcm(key);
         bool has = false;
@@ -489,6 +509,28 @@ public:
         Result rc = avmPushLaunchVersion(applicationId, version);
         avmExit();
         check(rc, "It wouldn't take it");
+    }
+
+    std::vector<VersionFigures> versionFigures(const std::vector<u64>& applicationIds) override {
+        check(avmInitialize(), "The service for it wouldn't start");
+        std::vector<VersionFigures> figures;
+        for (u64 id : applicationIds) {
+            VersionFigures game;
+            game.application = id;
+            u32 version = 0;
+            if (R_SUCCEEDED(avmGetLaunchRequiredVersion(id, &version)))
+                game.launchRequired = version;
+            // A game the version list doesn't have is turned down, which only says that.
+            AvmVersionListEntry entry = {};
+            if (R_SUCCEEDED(avmGetVersionListEntry(id, &entry))) {
+                game.listed = true;
+                game.newest = entry.version;
+                game.required = entry.required;
+            }
+            figures.push_back(game);
+        }
+        avmExit();
+        return figures;
     }
 
     void setRecords(u64 applicationId, const std::vector<std::pair<MetaKey, Storage>>& list) override {
@@ -596,7 +638,7 @@ private:
 
     bool readFileFrom(FsFileSystem& fs, const char* path, Bytes& out, size_t limit) {
         FsFile file;
-        if (R_FAILED(fsFsOpenFile(&fs, path, FsOpenMode_Read, &file)))
+        if (R_FAILED(fsFsOpenFile(&fs, FsPath(path), FsOpenMode_Read, &file)))
             return false;
         s64 size = 0;
         bool ok = false;
@@ -680,6 +722,10 @@ private:
             bool has = false;
             if (!side.databaseOpen || R_FAILED(ncmContentMetaDatabaseHas(&side.database, &has, &key)) || !has)
                 continue;
+            // Only a base game's say anything the app goes by.
+            u8 attributes = 0;
+            if (meta.key.type == Cnmt::MetaApplication && R_SUCCEEDED(ncmContentMetaDatabaseGetAttributes(&side.database, &key, &attributes)))
+                meta.attributes = attributes;
 
             constexpr int Batch = 32;
             NcmContentInfo infos[Batch];
@@ -690,12 +736,14 @@ private:
                     InstalledContent content;
                     memcpy(content.id.bytes, infos[i].content_id.c, sizeof(content.id.bytes));
                     ncmContentInfoSizeToU64(&infos[i], (u64*)&content.size);
-                    // Sphaira's forwarders have the size of the file inside it recorded for this one, and what's stored is all there.
+                    content.type = infos[i].content_type;
+                    content.idOffset = infos[i].id_offset;
+                    // Sphaira's forwarders have the size of the file inside it recorded for this one, and what's stored is all there. Its
+                    // type is known first: looked at before it was set, every content was taken for the meta here, as the type starts as
+                    // that (no harm came of it, as a real NCA is never under 3 KB).
                     s64 stored = 0;
                     if (content.type == NcmContentType_Meta && content.size < 0xC00 && side.storageOpen && R_SUCCEEDED(ncmContentStorageGetSizeFromContentId(&side.storage, &stored, &infos[i].content_id)))
                         content.size = stored;
-                    content.type = infos[i].content_type;
-                    content.idOffset = infos[i].id_offset;
                     meta.contents.push_back(content);
                 }
                 if (written < Batch)
