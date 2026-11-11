@@ -79,7 +79,19 @@ There's no need to compress the games on the PC first: send them as they are, an
 2. On the Switch, open [hacBrewPackLZ](switch/README.md), and the games come up on **Game files**.
 3. Tick the games and press X.
 
-Over Wi-Fi, the PC or phone and the Switch have to be on the same network, and Windows may ask to let it through the firewall. Over a USB cable, Windows needs the WinUSB or libusbK driver for the Switch, which [Zadig](https://zadig.akeo.ie) installs, the same one DBI uses. The cable is Windows only for now: from a Mac, Linux or a phone, use Wi-Fi.
+Over Wi-Fi, the PC or phone and the Switch have to be on the same network, and Windows may ask to let it through the firewall. Over a USB cable:
+
+- Windows needs the WinUSB or libusbK driver for the Switch, which [Zadig](https://zadig.akeo.ie) installs, the same one DBI uses.
+- Linux needs libusb, which nearly every Linux has, and this rule, once, so your user can use the Switch:
+
+  ```
+  echo 'SUBSYSTEM=="usb", ATTRS{idVendor}=="057e", ATTRS{idProduct}=="3000", MODE="0666"' | sudo tee /etc/udev/rules.d/70-hacbrewpacklz.rules
+  sudo udevadm control --reload-rules && sudo udevadm trigger
+  ```
+
+- A Mac needs libusb, which [Homebrew](https://brew.sh) installs: `brew install libusb`.
+
+From a phone, use Wi-Fi.
 
 ## Before you install a compressed game
 
