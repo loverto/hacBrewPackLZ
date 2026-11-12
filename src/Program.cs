@@ -98,6 +98,8 @@ internal static class Program
     {
         if (args.Length > 0 && args[0] == "verify")
             return Verifier.Run(args[1..]);
+        if (args.Length > 0 && args[0] is "details" or "look")
+            return LookCommand.Run(args[0], args[1..]);
         if (args.Length > 0 && args[0] == "report")
             return SendReport(string.Join(" ", args[1..]));
         if (args.Length > 0 && args[0] == "send")
@@ -136,13 +138,15 @@ internal static class Program
             return 0;
         }
 
+        // The verbs the screens use, compress and check, and the name the command line has always had, convert.
         var mode = BatchMode.Ask;
-        if (args.Length > 0 && args[0] is "convert" or "extract" or "analyze")
+        if (args.Length > 0 && args[0] is "convert" or "compress" or "extract" or "analyze" or "check")
         {
             mode = args[0] switch
             {
-                "convert" => BatchMode.Convert,
+                "convert" or "compress" => BatchMode.Convert,
                 "extract" => BatchMode.Extract,
+                "check" => BatchMode.Check,
                 _ => BatchMode.Analyze,
             };
             args = args[1..];

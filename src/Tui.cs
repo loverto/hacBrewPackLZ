@@ -6,7 +6,7 @@ namespace HacBrewPackLz;
 /// The screen people get by double clicking the program or dropping files on it. It takes over the whole window and
 /// draws every row to fit the window's current size, so resizing just draws it again. It stays open until told to quit.
 /// </summary>
-internal sealed class Tui
+internal sealed partial class Tui
 {
     private const int MinimumWidth = 30;
     private const int MinimumHeight = 9;
@@ -18,11 +18,14 @@ internal sealed class Tui
         /// <summary>The list, or a job's own view while there is one.</summary>
         Titles,
 
-        /// <summary>Details: everything that's been said as the last job went.</summary>
+        /// <summary>The log: everything that's been said as the last job went.</summary>
         Job,
 
-        /// <summary>All there is to say about the game the pointer's on.</summary>
-        About,
+        /// <summary>All there is to know about the game the pointer's on, and what can be done to it, as on the Switch (TuiInside.cs).</summary>
+        Details,
+
+        /// <summary>What a game's made of, a folder at a time (TuiInside.cs).</summary>
+        Inside,
 
         /// <summary>Report a problem: the report to read, what the person was doing, and sending it.</summary>
         Report,
@@ -37,7 +40,8 @@ internal sealed class Tui
     {
         None,
         Path,
-        Check,
+        /// <summary>A name to find inside a game.</summary>
+        Find,
         Menu,
         ConfirmStop,
         ConfirmQuit,
@@ -62,7 +66,6 @@ internal sealed class Tui
     private int _promptRow;
     private int _menuSelected;
     private int _menuFirst;
-    private int _menuColumnRows = 1;
     private string? _message;
     private int _selected;
     /// <summary>The game the pointer was on when the view changed, and the line of the list it was on, to find it again in the new view.</summary>
@@ -177,7 +180,8 @@ internal sealed class Tui
             : _view switch
             {
                 View.Job => DrawJob(snapshot, usable, height),
-                View.About => DrawAbout(snapshot, usable, height),
+                View.Details => DrawDetails(snapshot, usable, height),
+                View.Inside => DrawInside(usable, height),
                 View.Report => DrawReport(usable, height),
                 View.Options or View.Welcome => DrawOptions(usable, height),
                 View.Help => DrawHelp(usable, height),
@@ -205,7 +209,7 @@ internal sealed class Tui
             }
         }
 
-        bool editing = _prompt is Prompt.Path or Prompt.Check or Prompt.EditOption or Prompt.ReportSaid;
+        bool editing = _prompt is Prompt.Path or Prompt.Find or Prompt.EditOption or Prompt.ReportSaid;
         if (editing)
         {
             int column = Math.Min(Margin + Terminal.DisplayWidth(PromptQuestion()) + 2 + Terminal.DisplayWidth(_input), usable - 1);
@@ -445,11 +449,14 @@ internal sealed class Tui
     }
 
     /// <summary>Where what's saved is an estimate, it's what each is sure to save, and the column says so.</summary>
-    private static string HeadingRow(Columns c, int width, bool atLeast = false)
+    private static string HeadingRow(Columns c, int width, bool atLeast = false, bool sizeOnly = false)
     {
         var line = new Line(width);
         if (c.ShowNow)
             line.To(c.NowEnd - 3).Add("Now", Sgr.Faint);
+        // Extracting and checking change no game's size, so there's nothing to go under After and Saved.
+        if (sizeOnly)
+            return line.ToString();
         line.To(c.AfterEnd - 5).Add("After", Sgr.Faint);
         if (c.ShowSaved)
             line.To(c.SavedEnd - (atLeast ? 8 : 5)).Add(atLeast ? "At least" : "Saved", Sgr.Faint);
@@ -482,6 +489,7 @@ internal sealed class Tui
             line.To(c.AfterEnd - Terminal.DisplayWidth(cells.After)).Add(cells.After, cells.AfterStyle);
         if (c.ShowSaved && cells.Share.Length > 0)
             line.To(c.SavedEnd - Terminal.DisplayWidth(cells.Share)).Add(cells.Share, cells.ShareStyle);
+        // What it saves, coloured from the left on a quiet track, as on the Switch, or how far a game being worked on has got.
         if (c.BarCells > 0 && cells.Fraction is { } fraction)
             line.To(c.Bar).AddBar(c.BarCells, fraction, cells.BarStyle);
         if (band)
@@ -515,7 +523,7 @@ internal sealed class Tui
         Pad(rows, footer);
         if (_prompt == Prompt.Menu)
         {
-            var menu = MenuRows(MenuItems(s), width, footer - 3);
+            var menu = MenuRows(MenuGroups(s), width, footer - 3);
             rows.RemoveRange(rows.Count - menu.Count, menu.Count);
             rows.AddRange(menu);
         }
@@ -531,13 +539,11 @@ internal sealed class Tui
     private (string key, string label)[] TitleHints(SessionSnapshot s)
     {
         if (Blocked(s))
-            return [("Esc", "Stop"), ("D", "Details")];
+            return [("Esc", "Stop"), ("D", "Log")];
         switch (_prompt)
         {
             case Prompt.Path:
                 return [("Enter", "Add"), ("Esc", "Cancel")];
-            case Prompt.Check:
-                return [("Enter", "Check"), ("Esc", "Cancel")];
             case Prompt.ConfirmQuit:
                 return [("Y", "Quit"), ("N", "Stay")];
             case Prompt.AskAboutProblems:
@@ -562,7 +568,7 @@ internal sealed class Tui
         // When it's the next thing to do, it's on the line above.
         if (s.Rows.Length > 0 && !SendNext(s))
             hints.Add(("S", "Send to Switch"));
-        hints.AddRange([("I", "About it"), ("O", "Options"), ("M", "More"), ("Q", "Quit")]);
+        hints.AddRange([("Enter", "Details"), ("O", "Options"), ("M", "More"), ("Q", "Quit")]);
         return hints.ToArray();
     }
 
@@ -572,58 +578,156 @@ internal sealed class Tui
     /// <summary>Something's going on that the list waits for. Measuring goes on behind it instead, and gives way to anything asked for.</summary>
     private static bool Blocked(SessionSnapshot s) => s.IsBusy && s.Activity != SessionActivity.Measuring;
 
-    /// <summary>Everything else that can be done right now, with the key that does it straight away.</summary>
-    private List<(string key, string label)> MenuItems(SessionSnapshot s)
+    /// <summary>One thing the menu does, with the key that does it straight away from the list, if it has one.</summary>
+    private sealed record MenuChoice(string Key, string Label, Action Act);
+
+    /// <summary>The Switch's + menu pages, side by side: the game the pointer's on, the ticked games, the list, and help.</summary>
+    private sealed record MenuGroup(string Title, List<MenuChoice> Choices);
+
+    /// <summary>Everything else that can be done right now, under the page it's on, as on the Switch.</summary>
+    private List<MenuGroup> MenuGroups(SessionSnapshot s)
     {
-        var items = new List<(string key, string label)>();
+        var groups = new List<MenuGroup>();
+        int count = ListCount(s);
+        if (_selected < count)
+        {
+            bool onGame = _selected < s.Rows.Length;
+            string key = onGame ? s.Rows[_selected].Key : "issue|" + s.Issues[_selected - s.Rows.Length].Path;
+            var game = new List<MenuChoice> { new("Enter", "Details", () => OpenDetails(key)) };
+            if (onGame && !s.Rows[_selected].IsFolder)
+            {
+                game.Add(new("L", "Look inside", () => LookInside(key)));
+                game.Add(new("E", "Extract it", () => DoToOne(ConsoleKey.E, key)));
+                game.Add(new("V", "Check it for damage", () => DoToOne(ConsoleKey.V, key)));
+            }
+            if (onGame && s.Rows[_selected].OutputPath is { } made)
+                game.Add(new("F", "Show in folder", () => Explorer.Show(made)));
+            game.Add(new("Del", "Take it off the list", () => HandleTitlesKey(new ConsoleKeyInfo('\0', ConsoleKey.Delete, false, false, false))));
+            groups.Add(new MenuGroup("This game", game));
+        }
+        int ticked = s.Rows.Count(r => r.Selected);
         if (s.Rows.Length > 0)
-            items.AddRange([("S", "Send to Switch"), ("E", "Extract to folders")]);
-        if (OutputToShow(s) is not null)
-            items.Add(("F", "Show in folder"));
+        {
+            var some = new List<MenuChoice>();
+            if (ticked > 0)
+            {
+                some.Add(new("", "Extract them", () => StartJob(_session.Extract(), "Those are all extracted already, or are games' folders, which are as extracted as they get.")));
+                some.Add(new("", "Check them for damage", () => StartJob(_session.Check(), "Games' folders have nothing packed in them to check.")));
+                some.Add(new("", "Analyze them again", () => _session.AnalyzeAgain()));
+            }
+            some.Add(new("T", ticked == s.Rows.Length ? "Untick all" : "Tick all", () => _session.SelectAll(ticked != s.Rows.Length)));
+            if (ticked > 0)
+                some.Add(new("", "Take them off the list", _session.RemoveTicked));
+            groups.Add(new MenuGroup(ticked == 1 ? "The ticked game" : ticked > 1 ? $"The {ticked} ticked games" : "Ticked games", some));
+        }
+        var list = new List<MenuChoice> { new("P", "Add a path", () => { _prompt = Prompt.Path; _input = ""; }) };
         if (s.Rows.Length > 0)
-            items.Add(("T", s.Rows.All(r => r.Selected) ? "Untick all" : "Tick all"));
-        if (ListCount(s) > 0)
-            items.Add(("Del", "Take it off the list"));
-        items.AddRange([("P", "Add a path"), ("V", "Check an NSP")]);
-        if (ListCount(s) > 0)
-            items.Add(("X", "Clear the list"));
-        items.AddRange([("D", "Details"), ("R", "Report a problem"), ("H", "Help")]);
-        return items;
+            list.Add(new("S", "Send to Switch", () => _session.SendToSwitch()));
+        if (count > 0)
+            list.Add(new("X", "Clear the list", _session.RemoveAll));
+        list.Add(new("D", "Log", () => _view = View.Job));
+        groups.Add(new MenuGroup("The list", list));
+        groups.Add(new MenuGroup("Help", [
+            new("H", "Help", () => OpenHelp(null)),
+            new("R", "Report a problem", OpenReport),
+            new("", "Check for a new version", () => _session.CheckForUpdates()),
+            new("", "About", () => OpenHelp("About")),
+        ]));
+        return groups;
+    }
+
+    /// <summary>Starts a job on the ticked games, which shows on the list, or says why it didn't start.</summary>
+    private void StartJob(bool started, string why)
+    {
+        if (started)
+            _jobSelected = _jobFirst = 0;
+        else
+            _message = why;
+    }
+
+    private void LookInside(string key)
+    {
+        OpenDetails(key);
+        OpenInside(fromDetails: false);
+    }
+
+    /// <summary>Help, from the top or at a heading in it.</summary>
+    private void OpenHelp(string? heading)
+    {
+        _helpScroll = 0;
+        if (heading is not null)
+        {
+            var lines = HomeHelp(Math.Max(_width - 1 - Margin * 2, 20));
+            lines.AddRange(HelpText.Lines(Math.Max(_width - 1 - Margin * 2, 20)));
+            _helpScroll = Math.Max(lines.FindIndex(l => l.text == heading && l.level == UiLevel.Heading), 0);
+        }
+        _view = View.Help;
     }
 
     /// <summary>
-    /// The menu in as many columns as fit across the window, filled from the top down so related items stay together.
-    /// Only in a window too short for it does it scroll.
+    /// The pages side by side, each under its name, as many to a row as fit across the window, the rest below them. In a window too short for
+    /// all of it, it scrolls to keep the pointer in view.
     /// </summary>
-    private List<string> MenuRows(List<(string key, string label)> items, int width, int room)
+    private List<string> MenuRows(List<MenuGroup> groups, int width, int room)
     {
-        const int Gap = 3;
-        const int KeyWidth = 4;
-        int labelWidth = items.Max(i => Terminal.DisplayWidth(i.label));
-        int cellWidth = Margin + KeyWidth + labelWidth + Gap;
-        int columns = Math.Clamp((width - Margin - (Margin + KeyWidth + labelWidth)) / cellWidth + 1, 1, items.Count);
-        _menuColumnRows = (items.Count + columns - 1) / columns;
-        columns = (items.Count + _menuColumnRows - 1) / _menuColumnRows;
-
-        _menuSelected = Math.Clamp(_menuSelected, 0, items.Count - 1);
-        int visible = Math.Clamp(room - 1, 1, _menuColumnRows);
-        _menuFirst = KeepInView(_menuFirst, _menuSelected % _menuColumnRows, visible, _menuColumnRows);
-        var rows = new List<string> { RuleRow(width) };
-        for (int row = _menuFirst; row < _menuFirst + visible; row++)
+        const int Gap = 4;
+        const int KeyWidth = 8;
+        int total = groups.Sum(g => g.Choices.Count);
+        _menuSelected = Math.Clamp(_menuSelected, 0, total - 1);
+        int[] widths = groups.Select(g => Math.Max(Terminal.DisplayWidth(g.Title), g.Choices.Max(c => KeyWidth + Terminal.DisplayWidth(c.Label))) + Margin).ToArray();
+        int[] starts = new int[groups.Count];
+        for (int g = 1; g < groups.Count; g++)
+            starts[g] = starts[g - 1] + groups[g - 1].Choices.Count;
+        // Pages in rows across the window.
+        var bands = new List<List<int>> { new() };
+        int used = 0;
+        for (int g = 0; g < groups.Count; g++)
         {
-            var line = new Line(width);
-            for (int column = 0; column < columns; column++)
+            if (bands[^1].Count > 0 && used + Gap + widths[g] > width - Margin)
             {
-                int i = column * _menuColumnRows + row;
-                if (i >= items.Count)
-                    break;
-                bool chosen = i == _menuSelected;
-                int x = column * cellWidth;
-                line.To(x).Add(chosen ? Terminal.Pointer.ToString() : " ", Sgr.Accent).To(x + Margin)
-                    .Add(items[i].key, Sgr.Accent).To(x + Margin + KeyWidth).Add(items[i].label, chosen ? Sgr.Strong : "");
+                bands.Add([]);
+                used = 0;
             }
-            rows.Add(line.ToString());
+            used += (bands[^1].Count > 0 ? Gap : 0) + widths[g];
+            bands[^1].Add(g);
         }
+        var lines = new List<string>();
+        int pointerLine = 0;
+        foreach (var band in bands)
+        {
+            if (lines.Count > 0)
+                lines.Add("");
+            int height = band.Max(g => groups[g].Choices.Count) + 1;
+            for (int y = 0; y < height; y++)
+            {
+                var line = new Line(width);
+                int x = Margin;
+                foreach (int g in band)
+                {
+                    if (y == 0)
+                    {
+                        line.To(x).Add(groups[g].Title, Sgr.Faint);
+                    }
+                    else if (y - 1 < groups[g].Choices.Count)
+                    {
+                        var choice = groups[g].Choices[y - 1];
+                        bool chosen = starts[g] + y - 1 == _menuSelected;
+                        if (chosen)
+                            pointerLine = lines.Count;
+                        line.To(x - Margin).Add(chosen ? Terminal.Pointer.ToString() : " ", Sgr.Accent).To(x);
+                        if (choice.Key.Length > 0)
+                            line.Add($" {choice.Key} ", Sgr.Key);
+                        line.To(x + KeyWidth).Add(choice.Label, chosen ? Sgr.Strong : "");
+                    }
+                    x += widths[g] + Gap;
+                }
+                lines.Add(line.ToString());
+            }
+        }
+        int visible = Math.Max(room - 1, 1);
+        _menuFirst = KeepInView(_menuFirst, pointerLine, visible, lines.Count);
+        var rows = new List<string> { RuleRow(width) };
+        rows.AddRange(lines.Skip(_menuFirst).Take(visible));
         return rows;
     }
 
@@ -636,7 +740,7 @@ internal sealed class Tui
     private string CompressLabel() => _session.Settings.Get("--nocompress") == "1" ? "Repack" : "Compress";
 
     /// <summary>What's being asked for, ahead of what's typed.</summary>
-    private string PromptQuestion() => _prompt != Prompt.Check ? "" : "NSP to check ";
+    private string PromptQuestion() => _prompt == Prompt.Find ? "Find " : "";
 
     /// <summary>The job gets a view of its own, with only its games, which the session shows from now on.</summary>
     private void StartCompressing()
@@ -680,7 +784,7 @@ internal sealed class Tui
         {
             message.Add(("Drop game files or folders on this window", Sgr.Strong));
             message.Add(("", ""));
-            message.Add(("NSP, NSZ, XCI and XCZ. Your originals are never changed.", Sgr.Dim));
+            message.Add(("To compress, extract or check them: NSP, NSZ, XCI and XCZ. Your originals are never changed.", Sgr.Dim));
         }
 
         // Each line wraps, centred, rather than being cut short in a narrow window.
@@ -822,9 +926,19 @@ internal sealed class Tui
             {
                 long saved = row.InputBytes - row.OutputBytes;
                 string said = !Compressing ? "repacked" : saved > 0 ? $"compressed, {ProgressReporter.Format(saved)} saved" : "compressed";
+                double done = Saving(row.InputBytes, row.OutputBytes);
                 return new Cells(mark, Sgr.Accent, row.Name, nameStyle, said, Sgr.Good, row.Detail, now, ProgressReporter.Format(row.OutputBytes), Sgr.Good,
-                    Percent(row.InputBytes, row.OutputBytes), Sgr.GoodStrong, Saving(row.InputBytes, row.OutputBytes), Sgr.Good);
+                    Percent(row.InputBytes, row.OutputBytes), Sgr.GoodStrong, done, Sgr.Saving(done));
             }
+        }
+        // On Done, each game says what's become of it: that it saves nothing worth it goes without saying there, as that's why it's on Done,
+        // and what compressing it freed is where its saving would be, as on the Switch.
+        if (_session.Snapshot().View == GamesShown.Done && (row.IsCompressed || row.BelowMinimum is not null))
+        {
+            long freed = row.Estimate?.FreedBytes ?? 0;
+            string by = row.Estimate?.ByMakers == true ? "compressed by its developer" : "";
+            return new Cells(mark, Sgr.Accent, row.Name, nameStyle, by, Sgr.Good, row.Detail, now, now, on ? "" : Sgr.Dim,
+                freed > 0 ? ProgressReporter.Format(freed) : "", Sgr.GoodStrong, null, "");
         }
         // Why it's unticked, when the minimum saving left it out, comes before what it is.
         string reason = row.BelowMinimum ?? "";
@@ -842,8 +956,9 @@ internal sealed class Tui
         string after = (estimate.MarginBytes > 0 ? "~" : "") + ProgressReporter.Format(estimate.MostBytes);
         bool grows = estimate.SavedBytes < 0;
         string shareStyle = !on ? Sgr.Faint : grows ? Sgr.WarnStrong : Sgr.GoodStrong;
+        double saving = Saving(estimate.InputBytes, estimate.MostBytes);
         return new Cells(mark, Sgr.Accent, row.Name, nameStyle, reason, Sgr.Warn, row.Detail, now, after, on ? "" : Sgr.Dim,
-            Percent(estimate.InputBytes, estimate.MostBytes), shareStyle, Saving(estimate.InputBytes, estimate.MostBytes), on ? Sgr.Good : Sgr.Faint);
+            Percent(estimate.InputBytes, estimate.MostBytes), shareStyle, saving, on ? Sgr.Saving(saving) : Sgr.Faint);
     }
 
     /// <summary>A file that can't be used, which can be read below the list and in full with I, and taken off the list.</summary>
@@ -867,7 +982,7 @@ internal sealed class Tui
         var c = Columns.For(width);
         switch (_prompt)
         {
-            case Prompt.Path or Prompt.Check:
+            case Prompt.Path:
                 return [new Line(width).To(Margin).Add(PromptQuestion(), Sgr.Strong).Add("> ", Sgr.Accent).Add(_input).ToString()];
             case Prompt.ConfirmQuit:
                 return [new Line(width).To(Margin).Add("Quit?", Sgr.Strong).ToString()];
@@ -999,7 +1114,7 @@ internal sealed class Tui
         Header(rows, width, state, stateStyle);
         rows.AddRange(JobHeadline(s, width));
         rows.Add("");
-        rows.Add(HeadingRow(c, width));
+        rows.Add(HeadingRow(c, width, sizeOnly: job.Kind is SessionActivity.Extracting or SessionActivity.Verifying));
 
         var hints = HintRows(width, 2, JobHints(s));
         var foot = JobFooter(s, width, c);
@@ -1089,6 +1204,10 @@ internal sealed class Tui
             }
             case RowState.Done when job.Kind == SessionActivity.Extracting:
                 return new Cells("■", Sgr.Good, row.Name, nameStyle, job.Running ? "extracted" : "", Sgr.Good, row.Detail, now, "", "", "", "", null, "");
+            case RowState.Done when job.Kind == SessionActivity.Verifying:
+                return new Cells("■", Sgr.Good, row.Name, nameStyle, "whole", Sgr.Good, row.Detail, now, "", "", "", "", null, "");
+            case RowState.Failed when job.Kind == SessionActivity.Verifying:
+                return new Cells("×", Sgr.Bad, row.Name, nameStyle, "damaged", Sgr.Bad, "", now, "", "", "", "", null, "");
             case RowState.Done:
                 return new Cells("■", Sgr.Good, row.Name, nameStyle, job.Running ? "done" : "", Sgr.Good, row.Detail, now, ProgressReporter.Format(row.OutputBytes), "",
                     Percent(row.InputBytes, row.OutputBytes), job.Repacking ? Sgr.Dim : Sgr.GoodStrong, Saving(row.InputBytes, row.OutputBytes), Sgr.Good);
@@ -1146,8 +1265,11 @@ internal sealed class Tui
             Measure(lines[0], c, job.Overall, Sgr.AccentStrong, Sgr.Accent);
             return Done(lines);
         }
+        // A check says what it found, whatever it found, as nothing about the games changes.
+        if (job.Kind == SessionActivity.Verifying)
+            return s.Summary is { } found ? Wrapped(found, width, Sgr.For(s.SummaryLevel)) : [""];
         if (DoneCount(s) == 0)
-            return Wrapped("Enter goes back to the list, where what wasn't done is still to do." + (job.Failed > 0 ? " D has the details of what happened." : ""), width, Sgr.Dim);
+            return Wrapped("Enter goes back to the list, where what wasn't done is still to do." + (job.Failed > 0 ? " D shows the log of what happened." : ""), width, Sgr.Dim);
         var pieces = new List<(string text, string style)[]>();
         if (job.Kind == SessionActivity.Compressing)
         {
@@ -1167,8 +1289,8 @@ internal sealed class Tui
         if (_prompt == Prompt.ConfirmStop)
             return [("Y", "Stop"), ("N", "Keep going")];
         if (s.Job!.Running)
-            return [("Esc", "Stop"), ("D", "Details")];
-        return [("Enter", "Back to the list"), ("I", "About it"), ("D", "Details"), ("Q", "Quit")];
+            return [("Esc", "Stop"), ("D", "Log")];
+        return [("Enter", "Back to the list"), ("I", "Details"), ("D", "Log"), ("Q", "Quit")];
     }
 
     /// <summary>What a job made for the game the pointer's on, or else the last thing it made.</summary>
@@ -1348,7 +1470,7 @@ internal sealed class Tui
         var rows = new List<string>();
         string state = s.IsBusy
             ? s.CurrentCount > 1 ? $"{ActivityName(s.Activity)} {s.CurrentIndex} of {s.CurrentCount}" : ActivityName(s.Activity)
-            : s.Summary is null ? "Details" : s.SummaryLevel switch { UiLevel.Success => "Finished", UiLevel.Warning => "Stopped", _ => "Problems" };
+            : s.Summary is null ? "Log" : s.SummaryLevel switch { UiLevel.Success => "Finished", UiLevel.Warning => "Stopped", _ => "Problems" };
         Header(rows, width, state, s.IsBusy ? Sgr.Accent : s.Summary is null ? Sgr.Dim : Sgr.For(s.SummaryLevel));
         if (s.IsBusy && s.CurrentTitle is not null)
             rows.Add(new Line(width).To(Margin).Add(s.CurrentTitle, Sgr.Strong).ToString());
@@ -1409,7 +1531,7 @@ internal sealed class Tui
     {
         SessionActivity.Compressing => _session.Settings.Get("--nocompress") == "1" ? "Repacking" : "Compressing",
         SessionActivity.Extracting => "Extracting",
-        SessionActivity.Verifying => "Checking an NSP",
+        SessionActivity.Verifying => "Checking",
         SessionActivity.Sending => "Sending to the Switch",
         SessionActivity.Analyzing => "Analyzing",
         SessionActivity.Measuring => "Measuring",
@@ -1608,7 +1730,7 @@ internal sealed class Tui
         Paragraph("2. Press A to see how much each game would save. Only the ones worth it stay ticked, and Space ticks or unticks the one the pointer is on.");
         Paragraph("3. Press C to compress the ticked games. While it works, only those games show, and then what came of each. Enter goes back to the list, where the ones compressed are under Done. The new files go beside the originals, ending in [LZ4].nsp.");
         lines.Add(("", UiLevel.Info));
-        Paragraph("Left and right go between To do, Done and Everything. I says all there is about the game the pointer's on, and D has the details of the last job. O opens the options, where updates are checked for too. Everything else is under More, M: sending games to a Switch, extracting, checking an NSP and this help. The letter beside each one also works by itself.");
+        Paragraph("Left and right go between To do, Done and Everything. Enter opens the Details of the game the pointer's on, with what can be done to it: L looks inside it, E extracts it, and V checks it for damage. D shows the log of the last job, and O the options. Everything else is under More, M: what to do with the ticked games, sending games to a Switch, and this help. The letter beside each one also works by itself.");
         lines.Add(("", UiLevel.Info));
         foreach (var topic in Help.Topics)
         {
@@ -1701,7 +1823,7 @@ internal sealed class Tui
 
     private void HandlePaste(string text)
     {
-        if (_prompt is Prompt.EditOption or Prompt.Check or Prompt.ReportSaid)
+        if (_prompt is Prompt.EditOption or Prompt.Find or Prompt.ReportSaid)
         {
             var paths = PathList.Parse(text);
             _input += paths.Count == 1 ? paths[0] : text;
@@ -1744,7 +1866,7 @@ internal sealed class Tui
 
         switch (_prompt)
         {
-            case Prompt.Path or Prompt.Check or Prompt.EditOption or Prompt.ReportSaid:
+            case Prompt.Path or Prompt.Find or Prompt.EditOption or Prompt.ReportSaid:
                 HandleTextKey(key);
                 return;
             case Prompt.Menu:
@@ -1784,8 +1906,11 @@ internal sealed class Tui
             case View.Job:
                 HandleJobKey(key);
                 break;
-            case View.About:
-                HandleAboutKey(key);
+            case View.Details:
+                HandleDetailsKey(key);
+                break;
+            case View.Inside:
+                HandleInsideKey(key);
                 break;
             case View.Report:
                 HandleReportKey(key);
@@ -1833,9 +1958,12 @@ internal sealed class Tui
                     _input = "";
                     ChangeOption(option, value);
                 }
-                else if (_prompt == Prompt.Check)
+                else if (_prompt == Prompt.Find)
                 {
-                    ContinueCheck();
+                    string typed = _input.Trim();
+                    _prompt = Prompt.None;
+                    _input = "";
+                    FindInside(typed);
                 }
                 else
                 {
@@ -1861,57 +1989,51 @@ internal sealed class Tui
         }
     }
 
-    /// <summary>Checks the NSP that was typed. Comparing it with folders is for the command line, which builds from folders.</summary>
-    private void ContinueCheck()
-    {
-        string path = _input.Trim().Trim('"');
-        _input = "";
-        _prompt = Prompt.None;
-        if (!File.Exists(path))
-            _message = path.Length > 0 ? $"Couldn't find: {path}" : null;
-        else if (_session.Verify(path))
-            _view = View.Job;
-    }
-
     /// <summary>What was written for the title the pointer's on, or else by the last job, as the GUI's folder buttons show.</summary>
     private string? OutputToShow(SessionSnapshot s) =>
         (_selected < s.Rows.Length ? s.Rows[_selected].OutputPath : null) ?? s.LastOutput;
 
     private void HandleMenuKey(ConsoleKeyInfo key)
     {
-        var items = MenuItems(_session.Snapshot());
-        string chosen;
+        var groups = MenuGroups(_session.Snapshot());
+        var flat = groups.SelectMany(g => g.Choices).ToList();
+        // Where each page starts, for left and right, which go to the same line of the page beside, or its last.
+        var starts = new List<int>();
+        for (int g = 0, start = 0; g < groups.Count; start += groups[g].Choices.Count, g++)
+            starts.Add(start);
+        int group = starts.FindLastIndex(start => start <= _menuSelected);
+        int line = _menuSelected - starts[Math.Max(group, 0)];
+        MenuChoice? chosen = null;
         switch (key.Key)
         {
             case ConsoleKey.UpArrow:
                 _menuSelected = Math.Max(_menuSelected - 1, 0);
                 return;
             case ConsoleKey.DownArrow:
-                _menuSelected = Math.Min(_menuSelected + 1, items.Count - 1);
+                _menuSelected = Math.Min(_menuSelected + 1, flat.Count - 1);
                 return;
-            case ConsoleKey.LeftArrow when _menuSelected >= _menuColumnRows:
-                _menuSelected -= _menuColumnRows;
+            case ConsoleKey.LeftArrow when group > 0:
+                _menuSelected = starts[group - 1] + Math.Min(line, groups[group - 1].Choices.Count - 1);
                 return;
-            case ConsoleKey.RightArrow when _menuSelected + _menuColumnRows < items.Count:
-                _menuSelected += _menuColumnRows;
+            case ConsoleKey.RightArrow when group < groups.Count - 1:
+                _menuSelected = starts[group + 1] + Math.Min(line, groups[group + 1].Choices.Count - 1);
                 return;
             case ConsoleKey.Escape or ConsoleKey.Backspace or ConsoleKey.M:
                 _prompt = Prompt.None;
                 return;
             case ConsoleKey.Enter or ConsoleKey.Spacebar:
-                chosen = items[Math.Clamp(_menuSelected, 0, items.Count - 1)].key;
+                chosen = flat[Math.Clamp(_menuSelected, 0, flat.Count - 1)];
                 break;
             default:
-                chosen = key.Key == ConsoleKey.Delete ? "Del" : key.Key.ToString();
-                if (!items.Any(i => i.key == chosen))
+                // A choice's own key does it straight away, as it does on the list.
+                string pressed = key.Key == ConsoleKey.Delete ? "Del" : key.Key.ToString();
+                chosen = flat.FirstOrDefault(c => c.Key == pressed);
+                if (chosen is null)
                     return;
                 break;
         }
-
-        // The same as pressing its key on the list.
         _prompt = Prompt.None;
-        var pressed = chosen == "Del" ? ConsoleKey.Delete : Enum.Parse<ConsoleKey>(chosen);
-        HandleTitlesKey(new ConsoleKeyInfo(pressed == ConsoleKey.Delete ? '\0' : char.ToLowerInvariant(chosen[0]), pressed, false, false, false));
+        chosen.Act();
     }
 
     private void HandleTitlesKey(ConsoleKeyInfo key)
@@ -1966,11 +2088,11 @@ internal sealed class Tui
                 else
                     StartCompressing();
                 break;
-            case ConsoleKey.E when snapshot.Rows.Length > 0:
-                if (_session.Extract())
-                    _jobSelected = _jobFirst = 0;
-                else
-                    _message = snapshot.Rows.Any(r => r.Selected) ? "Those are all extracted already." : "Nothing is ticked. Press Space to tick a game.";
+            case ConsoleKey.E or ConsoleKey.V when _selected < snapshot.Rows.Length:
+                DoToOne(key.Key, snapshot.Rows[_selected].Key);
+                break;
+            case ConsoleKey.L when _selected < snapshot.Rows.Length && !snapshot.Rows[_selected].IsFolder:
+                LookInside(snapshot.Rows[_selected].Key);
                 break;
             case ConsoleKey.A when snapshot.Rows.Length > 0 && !snapshot.IsBusy:
                 if (!_session.Analyze())
@@ -1988,8 +2110,8 @@ internal sealed class Tui
             case ConsoleKey.Delete when _selected < count:
                 _session.Remove(snapshot.Issues[_selected - snapshot.Rows.Length]);
                 break;
-            case ConsoleKey.I when _selected < count:
-                OpenAbout(_selected < snapshot.Rows.Length ? snapshot.Rows[_selected].Key : "issue|" + snapshot.Issues[_selected - snapshot.Rows.Length].Path);
+            case ConsoleKey.Enter or ConsoleKey.I when _selected < count:
+                OpenDetails(_selected < snapshot.Rows.Length ? snapshot.Rows[_selected].Key : "issue|" + snapshot.Issues[_selected - snapshot.Rows.Length].Path);
                 break;
             case ConsoleKey.D:
                 _view = View.Job;
@@ -2011,10 +2133,6 @@ internal sealed class Tui
                 _prompt = Prompt.Menu;
                 _menuSelected = _menuFirst = 0;
                 break;
-            case ConsoleKey.V:
-                _prompt = Prompt.Check;
-                _input = "";
-                break;
             case ConsoleKey.X:
                 _session.RemoveAll();
                 break;
@@ -2025,8 +2143,7 @@ internal sealed class Tui
                 _view = View.Options;
                 break;
             case ConsoleKey.H or ConsoleKey.F1:
-                _helpScroll = 0;
-                _view = View.Help;
+                OpenHelp(null);
                 break;
             case ConsoleKey.R:
                 OpenReport();
@@ -2080,7 +2197,7 @@ internal sealed class Tui
                 _jobSelected = Math.Max(s.Rows.Length - 1, 0);
                 break;
             case ConsoleKey.I when _jobSelected < s.Rows.Length:
-                OpenAbout(s.Rows[_jobSelected].Key);
+                OpenDetails(s.Rows[_jobSelected].Key);
                 break;
             case ConsoleKey.Enter or ConsoleKey.Escape or ConsoleKey.Backspace:
                 _session.BackToList();
@@ -2097,40 +2214,6 @@ internal sealed class Tui
         }
     }
 
-    private void OpenAbout(string key)
-    {
-        _aboutKey = key;
-        _aboutScroll = 0;
-        _view = View.About;
-    }
-
-    private void HandleAboutKey(ConsoleKeyInfo key)
-    {
-        switch (key.Key)
-        {
-            case ConsoleKey.UpArrow:
-                _aboutScroll--;
-                break;
-            case ConsoleKey.DownArrow:
-                _aboutScroll++;
-                break;
-            case ConsoleKey.PageUp:
-                _aboutScroll -= 10;
-                break;
-            case ConsoleKey.PageDown or ConsoleKey.Spacebar:
-                _aboutScroll += 10;
-                break;
-            case ConsoleKey.Home:
-                _aboutScroll = 0;
-                break;
-            case ConsoleKey.Escape or ConsoleKey.Backspace or ConsoleKey.Enter or ConsoleKey.I:
-                _view = View.Titles;
-                break;
-            case ConsoleKey.Q:
-                _quit = true;
-                break;
-        }
-    }
 
     /// <summary>Details: Esc stops a job that's running, and otherwise goes back, as D does.</summary>
     private void HandleJobKey(ConsoleKeyInfo key)

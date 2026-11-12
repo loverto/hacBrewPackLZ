@@ -35,6 +35,12 @@ internal static class Sgr
     /// <summary>What's left of a bar.</summary>
     public static readonly string Track = Make("38;5;238");
 
+    /// <summary>What a game saves, on its bar: one green, stronger the more it saves, as on the Switch. A saving of 10% or less is the
+    /// quietest, one of 60% or more the strongest, in the four shades of it a terminal has.</summary>
+    public static string Saving(double saved) => SavingShades[(int)Math.Round(Math.Clamp((saved - 0.10) / 0.50, 0, 1) * 3)];
+
+    private static readonly string[] SavingShades = [Make("38;5;29"), Make("38;5;35"), Make("38;5;42"), Make("38;5;78")];
+
     public static string For(UiLevel level) => level switch
     {
         UiLevel.Heading => Strong,
@@ -247,6 +253,16 @@ internal sealed class Line(int width, string band = "")
 
     /// <summary>A thin bar, in half cells, so bars on rows one above the other don't run into each other as blocks do. Without colours,
     /// what's left of it is a thinner line.</summary>
+    /// <summary>What a game comes to, as a share of what it is now: what stays, then what goes in <paramref name="goes"/>. Without colours, what
+    /// stays is the heavy line and what goes the light one.</summary>
+    public Line AddSizeBar(int cells, double after, string goes)
+    {
+        int halves = (int)Math.Round(Math.Clamp(after, 0, 1) * cells * 2);
+        string stays = new string('\u2501', halves / 2) + (halves % 2 == 1 ? "\u2578" : "");
+        Add(stays, Sgr.Dim);
+        return Add(new string(Sgr.Plain ? '\u2500' : '\u2501', cells - stays.Length), goes);
+    }
+
     public Line AddBar(int cells, double fraction, string style)
     {
         int halves = (int)Math.Round(Math.Clamp(fraction, 0, 1) * cells * 2);
