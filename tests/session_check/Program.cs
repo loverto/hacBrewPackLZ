@@ -181,7 +181,7 @@ internal static class Program
             ("Couldn't create 'sdmc:/config/hacBrewPackLZ/analysis.txt' (2001-0123)", "The SD card stopped answering. Open the app again."),
             ("Couldn't create 'sdmc:/switch/hacBrewPackLZ/journal/journal.new' (2001-0106)", "The SD card was busy. Try again."),
             ("'Game.nsp' isn't a readable NCA3. Your keys may not be your console's, or may be damaged: dump them again with Lockpick_RCM.", "Your keys can't open this game."),
-            ("key_area_key_application_10 is not in the keyset. Update the Switch's firmware, then dump your keys again with Lockpick_RCM.", "Your keys are too old for this game."),
+            ("key_area_key_application_10 is not in the keyset. Update the Switch's system version, then dump your keys again with Lockpick_RCM.", "Your keys are too old for this game."),
             ("0100A00019C1A000 needs a title key, and its ticket isn't there", "This game's ticket is missing."),
             ("There is not enough space on the disk.", "There isn't enough free space."),
             ("There isn't enough free memory to decode this file: it needs 2.00 GB", "There isn't enough memory."),
@@ -198,8 +198,9 @@ internal static class Program
             ("Couldn't read 'sdmc:/games/Game.nsp' (2002-4687)", "The SD card's file system is damaged. Check it on a PC."),
             ("Couldn't read the installed game (2002-4517)", "The game's file is damaged."),
             ("Couldn't rename 'sdmc:/games/a.nsp' (2002-0002)", "Something went wrong. The info button says what."),
-            ("This console's firmware won't read compressed games, so nothing was changed. It needs firmware 12.0.0 or newer and sigpatches. The firmware reads /random.bin differently from what was written, so the original stays", "This console's firmware can't read compressed games."),
-            ("This console's firmware won't read compressed games, so nothing was changed. It needs firmware 12.0.0 or newer and sigpatches. Couldn't mount the test copy (2002-4604)", "This console's firmware can't read compressed games."),
+            ("This console can't start compressed games yet, so nothing was changed. It needs sigpatches, and system version 12.0.0 or newer. The firmware reads /random.bin differently from what was written, so the original stays", "This console can't start compressed games yet."),
+            ("This console can't start compressed games yet, so nothing was changed. It needs sigpatches, and system version 12.0.0 or newer. Couldn't mount the test copy (2002-4604)", "This console can't start compressed games yet."),
+            ("This console's firmware won't read compressed games, so nothing was changed. It needs firmware 12.0.0 or newer and sigpatches. Couldn't mount the test copy (2002-4604)", "This console can't start compressed games yet."),
         ];
         foreach (var (failure, said) in seen)
         {
@@ -302,6 +303,9 @@ internal static class Program
                 if (jobs >= 6)
                     return "nothing run, enough has been";
                 jobs++;
+                // Checking reads the ticked games back, and changes nothing about them once the list is gone back to.
+                if (random.Next(2) == 0)
+                    return session.Check() ? "checked what's ticked for damage" : "nothing to check";
                 return session.Extract() ? "extracted what's ticked" : "nothing to extract";
             case 12:
             {
@@ -351,6 +355,9 @@ internal static class Program
                 return "ticked or unticked all";
             case 6:
             case 7:
+                // Analyzing the ticked games again forgets what was known about them, and comes to what a first analysis does.
+                if (random.Next(3) == 0)
+                    return session.AnalyzeAgain() ? "analyzed the ticked games again" : "nothing ticked to analyze again";
                 return session.Analyze() ? "analyzed" : "nothing to analyze";
             default:
             {

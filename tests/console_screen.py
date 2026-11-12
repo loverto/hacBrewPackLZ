@@ -36,7 +36,7 @@ SWP_NOZORDER = 4
 SWP_NOACTIVATE = 0x10
 SW_SHOWNOACTIVATE = 4
 KEY_EVENT = 1
-VK = {'esc': 0x1B, 'enter': 0x0D, 'down': 0x28, 'up': 0x26, 'left': 0x25, 'right': 0x27, 'delete': 0x2E}
+VK = {'esc': 0x1B, 'enter': 0x0D, 'down': 0x28, 'up': 0x26, 'left': 0x25, 'right': 0x27, 'delete': 0x2E, 'home': 0x24, 'end': 0x23}
 
 
 class COORD(ctypes.Structure):
@@ -562,14 +562,39 @@ def main():
         console.resize(900, 500)
         time.sleep(0.4)
 
-        # About it: all there is to say about the game the pointer's on.
-        console.type('i')
-        report('I says all about the game', console.wait_for('About it', 3) and console.wait_for('Its file', 1) and console.wait_for('A Test Game [0123456789ABCDEF].nsp', 1),
+        # Details: all there is to know about the game the pointer's on, in the same places as on the Switch, with what can be done to it.
+        console.press('enter')
+        report('Enter opens the Details of the game', console.wait_for("What's in it", 10) and console.wait_for('The file', 1)
+               and console.wait_for('A Test Game [0123456789ABCDEF].nsp', 1) and console.wait_for('What it needs', 1), ' / '.join(console.rows()))
+        report('with what compressing it would make of it first', console.wait_for('Compressed, it would take', 3), ' / '.join(console.rows()))
+        report('and what can be done to it along the bottom', any(chip('L', 'Look inside') in r and chip('V', 'Check for damage') in r for r in console.rows()),
                ' / '.join(console.rows()))
-        none_cut(console, 'about it', console.rows())
-        console.shot('about_before')
+        none_cut(console, 'details', console.rows())
+        console.shot('details_game')
+        # Look inside: the game's parts as folders, with what's under the pointer beside them.
+        console.type('l')
+        report('L looks inside it, with its parts as folders', console.wait_for('Game data/', 10) and console.wait_for('Program/', 1), ' / '.join(console.rows()))
+        report('what the folder under the pointer holds is beside the list', console.wait_for(' items', 10) and console.wait_for('Folder', 5), ' / '.join(console.rows()))
+        console.shot('inside_top')
+        console.press('enter')
+        report('Enter opens a folder, which says where it is', console.wait_for('a.bin', 5) and console.wait_for('Game data', 1), ' / '.join(console.rows()))
+        console.press('end')
+        report('a file of data is shown as its bytes', console.wait_for('·  As bytes', 10) or console.wait_for(' lines', 1), ' / '.join(console.rows()))
+        console.shot('inside_folder')
+        console.type('b')
+        report('B shows any file as bytes', wait_until(lambda: any(chip('B', 'As it is') in r for r in console.rows()), 10) and console.wait_for('·  As bytes', 10),
+               ' / '.join(console.rows()))
+        console.type('b')
+        wait_until(lambda: any(chip('B', 'As bytes') in r for r in console.rows()), 10)
+        console.type('s')
+        saved = os.path.join(work, 'Files from games')
+        report('S saves it to Files from games, beside the game, and says where', console.wait_for('Saved to', 20) and os.path.isdir(saved), ' / '.join(console.rows()))
+        console.press('left')
+        report('left goes back up to the top', console.wait_for('Program/', 3), ' / '.join(console.rows()))
         console.press('esc')
-        report('Esc goes back to the list', console.wait_for(chip('M', 'More'), 3), ' / '.join(console.rows()))
+        report('Esc goes back to its Details', console.wait_for("What's in it", 3), ' / '.join(console.rows()))
+        console.press('esc')
+        report('and Esc again to the list', console.wait_for(chip('M', 'More'), 3), ' / '.join(console.rows()))
 
         console.type('p')
         time.sleep(0.3)
@@ -588,11 +613,13 @@ def main():
         time.sleep(0.3)
 
         console.type('m')
-        report('M opens the menu', console.wait_for('Send to Switch', 3) and console.wait_for('Check an NSP', 1), ' / '.join(console.rows()))
-        rows = check_layout(console, 'menu', ['hacBrewPackLZ', 'Extract to folders'])
-        labels = ['Extract to folders', 'Send to Switch', 'Untick all', 'Take it off the list', 'Add a path', 'Check an NSP', 'Clear the list', 'Details', 'Help']
+        report("M opens the menu, with the pages of the Switch's + menu side by side", console.wait_for('This game', 3) and console.wait_for('The list', 1)
+               and console.wait_for('Check it for damage', 1) and console.wait_for('Check for a new version', 1), ' / '.join(console.rows()))
+        rows = check_layout(console, 'menu', ['hacBrewPackLZ', 'Check it for damage'])
+        labels = ['Details', 'Look inside', 'Extract it', 'Check it for damage', 'Take it off the list', 'Extract them', 'Check them for damage', 'Add a path',
+                  'Send to Switch', 'Clear the list', 'Log', 'Report a problem', 'Check for a new version']
         report('the menu uses the width of the window', any(sum(label in r for label in labels) > 1 for r in rows), ' / '.join(r for r in rows if r))
-        report('options and updates are not under More', not any('Check for updates' in r or 'O  Options' in r for r in rows if 'Quit' not in r), ' / '.join(r for r in rows if r))
+        report('the options are not under More', not any('Options' in r for r in rows if 'Quit' not in r), ' / '.join(r for r in rows if r))
         console.shot('menu')
         console.press('esc')
         report('Esc closes the menu', console.wait_for(chip('Space', 'Tick'), 3), ' / '.join(console.rows()))
@@ -605,13 +632,12 @@ def main():
         rows = console.rows()
         report('a folder dropped on the open menu is added, and the menu closes', console.wait_for(chip('Space', 'Tick'), 3) and not any('Compression level' in r for r in rows),
                ' / '.join(r for r in rows if r))
+        report("what Look inside saved isn't taken for a game: there's still the one", console.wait_for('Everything 1', 5), ' / '.join(console.rows()))
 
-        # Help is last on the menu.
+        # Help is on the menu's last page, by its letter as on the list.
         console.type('m')
         time.sleep(0.3)
-        console.hold('down', 20)
-        time.sleep(0.3)
-        console.press('enter')
+        console.type('h')
         report('help opens from the menu, with how to use this screen first, then the usual problems', console.wait_for('Using the home screen') and console.wait_for("A game won't start", 1),
                ' / '.join(console.rows()))
         for width, height in [(900, 500), (480, 320)]:
@@ -676,12 +702,14 @@ def main():
         report('the window is still open after the job', console.alive())
 
         console.type('i')
-        report('I on what came of it says what it was compressed to and where it is', console.wait_for('Saved as', 3) and console.wait_for('[LZ4].nsp', 1), ' / '.join(console.rows()))
-        console.shot('about_after')
+        report('I on what came of it opens its Details, with what compressing made of it', console.wait_for('made it smaller by', 10), ' / '.join(console.rows()))
+        console.hold('down', 15)
+        report('and, further down if need be, the new file', console.wait_for('[LZ4].nsp', 3), ' / '.join(console.rows()))
+        console.shot('details_after')
         console.press('esc')
         console.type('d')
-        report('D shows the details of the job', console.wait_for('Details', 3) or console.wait_for('Finished', 1), ' / '.join(console.rows()))
-        console.shot('details')
+        report('D shows the log of the job', console.wait_for('Finished', 3), ' / '.join(console.rows()))
+        console.shot('log')
         console.press('esc')
         report('and Esc comes back to what came of it', console.wait_for(chip('Enter', 'Back to the list'), 3), ' / '.join(console.rows()))
 
@@ -697,19 +725,13 @@ def main():
                ' / '.join(console.rows()))
         console.shot('done_view')
 
-        console.type('m')
-        time.sleep(0.3)
+        # V checks the game the pointer's on for damage, reading all of it back, which changes nothing about it.
         console.type('v')
-        report('V on the menu asks for an NSP to check', console.wait_for('NSP to check', 3), ' / '.join(console.rows()))
-        if made:
-            console.type(f'"{os.path.join(work, made[0])}"')
-            time.sleep(0.5)
-            # Once: a second Enter after a quick check goes back to the list before what it found can be read.
-            console.press('enter')
-            report('it checks the NSP it made', console.wait_for('All checks passed', 120), ' / '.join(console.rows()))
-            console.shot('checked')
-            console.press('enter')
-        report('back to the list after checking', console.wait_for(chip('M', 'More')), ' / '.join(console.rows()))
+        report('V checks the game for damage, reading all of it back', console.wait_for('Checked 1 game', 120) and console.wait_for('whole', 3)
+               and console.wait_for('read back as it should', 3), ' / '.join(console.rows()))
+        console.shot('checked')
+        console.press('enter')
+        report('back on the list, it is as it was before: under Done', console.wait_for(chip('M', 'More'), 5) and console.wait_for('Done 1', 3), ' / '.join(console.rows()))
 
         # A report goes in the test's own folder rather than on the desktop of whoever runs this, with nothing of the keys in it.
         report_path = os.path.join(work, 'hacBrewPackLZ report.txt')

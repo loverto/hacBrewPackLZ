@@ -53,11 +53,14 @@ WM_COMMAND = 0x0111
 WM_MOUSEMOVE = 0x0200
 WM_LBUTTONDOWN = 0x0201
 WM_LBUTTONUP = 0x0202
+WM_RBUTTONUP = 0x0205
 SWP_NOMOVE = 2
 SWP_NOZORDER = 4
 # Resizing without it brings the window to the front, where whatever someone is typing elsewhere would go to it.
 SWP_NOACTIVATE = 0x10
 VK_ESCAPE = 0x1B
+VK_END = 0x23
+VK_RETURN = 0x0D
 IDOK = 1
 IDCANCEL = 2
 IDYES = 6
@@ -162,7 +165,8 @@ def find(cls, title, seconds=10):
 
 
 def shot(hwnd, name):
-    time.sleep(0.15)
+    # What moves (a page fading in, a menu coming out) is in its place after 0.16 s.
+    time.sleep(0.3)
     winshot.capture(hwnd, os.path.join(shots, name + '.png'))
 
 
@@ -396,7 +400,7 @@ def walk_empty(tool, keys):
     report('options open, in the main window', wait_for_name(layout, 'done') and wait_for_name(layout, 'back'))
     if layout.text('done') is not None:
         # What's only for building NSPs by hand stays on the command line.
-        report('the options are only what the GUI goes by', [layout.text(n) for n in sections(layout)] == ['Compression', 'Which titles are worth it', 'Output', 'Keys', 'This app'],
+        report('the options are only what the GUI goes by', [layout.text(n) for n in sections(layout)] == ['Compression', 'Which games are worth it', 'Output', 'Keys', 'This app'],
                str([layout.text(n) for n in sections(layout)]))
         for page, name in enumerate(sections(layout)):
             click(window, *layout.middle(name))
@@ -411,7 +415,7 @@ def walk_empty(tool, keys):
         click(window, *layout.middle('nocompress'))
         time.sleep(0.4)
         gone = layout.text('level') is None and layout.text('nocompress') is not None
-        click(window, *layout.middle(section_titled(layout, 'Which titles are worth it')))
+        click(window, *layout.middle(section_titled(layout, 'Which games are worth it')))
         gone = gone and layout.text('minsaving') is None and layout.text('measure') is None and layout.text('hidesmall') is not None
         shot(window, 'options_compression_off')
         click(window, *layout.middle(section_titled(layout, 'Compression')))
@@ -420,7 +424,7 @@ def walk_empty(tool, keys):
         back = layout.text('level') is not None
         report('with compression off, its level, the minimum saving and thorough analysis go, and come back with it', had and gone and back,
                f'shown before {had}, gone {gone}, back {back}')
-        click(window, *layout.middle(section_titled(layout, 'Which titles are worth it')))
+        click(window, *layout.middle(section_titled(layout, 'Which games are worth it')))
         click(window, *layout.middle('minsaving'))
         popup = find(POPUP_CLASS, '', 2)
         report('a choice opens its list', bool(popup))
@@ -431,27 +435,11 @@ def walk_empty(tool, keys):
         click(window, *layout.middle('done'))
         report('options close', wait_for_name(layout, 'add_files') and layout.text('done') is None)
 
+    # Help is first on the menu of an empty list: it has the app's own things, as games are checked from the list now.
     click(window, *layout.more())
     popup = find(POPUP_CLASS, '', 3)
     if popup:
-        click(popup, 60, 20)
-    # All there is to ask is which NSP, so it goes straight to the picker.
-    dialog = find('#32770', 'Choose an NSP to check', 5)
-    report('check an NSP opens a picker', bool(dialog))
-    if dialog:
-        shot(dialog, 'verify')
-        time.sleep(1)
-        user32.PostMessageW(dialog, WM_COMMAND, IDCANCEL, 0)
-        deadline = time.time() + 10
-        while user32.IsWindow(dialog) and time.time() < deadline:
-            time.sleep(0.05)
-        report('cancelling it goes back to the list', not user32.IsWindow(dialog) and wait_for_name(layout, 'add_files'))
-
-    # Help is second on the menu of an empty list, after checking an NSP.
-    click(window, *layout.more())
-    popup = find(POPUP_CLASS, '', 3)
-    if popup:
-        click(popup, 60, 4 + 32 + 16)
+        click(popup, 60, 4 + 16)
     report('help opens', wait_for_name(layout, 'report'))
     if layout.text('report') is not None:
         shot(window, 'help')
@@ -479,10 +467,11 @@ def walk_empty(tool, keys):
         report('done goes back to the list', wait_for_name(layout, 'add_files') and layout.text('send') is None)
     shutil.rmtree(reports, ignore_errors=True)
 
+    # About is last: after Help, Report a problem and Check for a new version.
     click(window, *layout.more())
     popup = find(POPUP_CLASS, '', 3)
     if popup:
-        click(popup, 60, 4 + 64 + 16)
+        click(popup, 60, 4 + 96 + 16)
     report('about opens', wait_for_name(layout, 'done'))
     if layout.text('done') is not None:
         shot(window, 'about')
@@ -534,7 +523,7 @@ def walk_report_sent(tool, keys):
         click(window, *layout.more())
         popup = find(POPUP_CLASS, '', 3)
         if popup:
-            click(popup, 60, 4 + 32 + 16)
+            click(popup, 60, 4 + 16)
         if not wait_for_name(layout, 'report'):
             report('help opens with a report service', False)
             return
@@ -615,11 +604,55 @@ def walk_titles(tool, keys, nsp, extra):
 
     click(window, *layout.more())
     popup = find(POPUP_CLASS, '', 3)
-    report('More opens with extracting first', bool(popup))
+    report('More opens, with the app\'s own things', bool(popup))
     if popup:
         shot(popup, 'more_with_games')
         user32.PostMessageW(popup, WM_KEYDOWN, VK_ESCAPE, 0)
         time.sleep(0.2)
+
+    # A right click on a game has what can be done to it, and the arrow on Compress what can be done to all the ticked ones.
+    left, top, w, h = layout.where('info_0')
+    user32.PostMessageW(window, WM_RBUTTONUP, 0, lparam(width // 3, top + h // 2))
+    popup = find(POPUP_CLASS, '', 3)
+    report('a right click on a game opens its menu', bool(popup))
+    if popup:
+        shot(popup, 'game_menu')
+        user32.PostMessageW(popup, WM_KEYDOWN, VK_ESCAPE, 0)
+        time.sleep(0.2)
+    cl, ct, cw, ch = layout.where('compress')
+    click(window, cl + cw - layout.s(14), ct + ch // 2)
+    popup = find(POPUP_CLASS, '', 3)
+    report('the arrow on Compress opens what can be done to the ticked games', bool(popup))
+    if popup:
+        shot(popup, 'ticked_menu')
+        user32.PostMessageW(popup, WM_KEYDOWN, VK_ESCAPE, 0)
+        time.sleep(0.2)
+
+    # Details: everything about the game, in the same places as on the Switch, with what can be done to it.
+    click(window, *layout.middle('info_0'))
+    report('the info button opens the game\'s Details', wait_for_name(layout, 'compress_this') and wait_for_name(layout, 'look_inside'))
+    report('which say what compressing it would make of it', wait_until(lambda: 'would take' in (layout.text('details_figure') or ''), 5), str(layout.text('details_figure')))
+    report("and what's in it, once it's open", wait_until(lambda: 'Game ID' in (layout.text("details_What's_in_it") or ''), 15), str(layout.text("details_What's_in_it")))
+    shot(window, 'details_page')
+    # Look inside: its parts as folders, with what's under the pointer beside them.
+    click(window, *layout.middle('look_inside'))
+    report('Look inside opens on its parts', wait_until(lambda: (layout.text('inside') or '').startswith('top | '), 10), str(layout.text('inside')))
+    report('with the first one shown beside the list', wait_until(lambda: 'Folder' in (layout.text('inside') or ''), 10), str(layout.text('inside')))
+    shot(window, 'inside_top')
+    user32.PostMessageW(window, WM_KEYDOWN, VK_RETURN, 0)
+    report('Enter opens a folder', wait_until(lambda: not (layout.text('inside') or 'top').startswith('top'), 5), str(layout.text('inside')))
+    user32.PostMessageW(window, WM_KEYDOWN, VK_END, 0)
+    report('and a file in it is shown', wait_until(lambda: 'reading' not in (layout.text('inside') or 'reading') and 'Folder' not in (layout.text('inside') or 'Folder'), 10),
+           str(layout.text('inside')))
+    shot(window, 'inside_file')
+    click(window, *layout.middle('save'))
+    report('Save saves it to Files from games, and says where', wait_until(lambda: 'Saved to' in (layout.text('inside_status') or ''), 15)
+           and os.path.isdir(os.path.join(os.path.dirname(nsp), 'Files from games')), str(layout.text('inside_status')))
+    shot(window, 'inside_saved')
+    click(window, *layout.middle('back'))
+    report('back goes to its Details', wait_for_name(layout, 'look_inside'))
+    click(window, *layout.middle('back'))
+    report('and back again to the list', wait_for_name(layout, 'compress'))
 
     user32.SetWindowPos(window, None, 0, 0, 676, 499, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE)
     time.sleep(0.3)
@@ -683,16 +716,17 @@ def walk_compress(tool, keys, nsp):
     report('and sending what it made as the next thing', layout.text('compress') == 'Send to Switch', str(layout.text('compress')))
     shot(window, 'compressed')
 
-    # The log is a text box of its own lying over the list, so it has to really go when Details is clicked again.
+    # The log is a text box of its own lying over the list, so it has to really go when Log is clicked again.
     log = user32.FindWindowExW(window, None, 'EDIT', None)
+    report('the log is Log, as Details is a game\'s own page', layout.text('details') == 'Log', str(layout.text('details')))
     click(window, *layout.details())
     time.sleep(0.3)
-    shot(window, 'details')
-    report('Details opens the log', bool(log) and bool(user32.IsWindowVisible(log)))
+    shot(window, 'log')
+    report('Log opens the log', bool(log) and bool(user32.IsWindowVisible(log)))
     click(window, *layout.details())
     time.sleep(0.3)
-    shot(window, 'details_closed')
-    report('clicking Details again closes it', bool(log) and not user32.IsWindowVisible(log))
+    shot(window, 'log_closed')
+    report('clicking Log again closes it', bool(log) and not user32.IsWindowVisible(log))
     click(window, *layout.details())
     time.sleep(0.3)
     report('and clicking again opens it', bool(log) and bool(user32.IsWindowVisible(log)))
@@ -710,6 +744,21 @@ def walk_compress(tool, keys, nsp):
     click(window, *layout.middle('view_done'))
     report('Done shows it, with sending it to the Switch next', wait_until(lambda: layout.heading().startswith('To do 0 | *Done 1'), 5) and layout.text('compress') == 'Send to Switch',
            f"{layout.heading()} / {layout.text('compress')}")
+    report('on Done, it says what compressing it freed', '|' in (layout.text('result_0') or '') and (layout.text('result_0') or '|').split('|')[1].endswith('B'),
+           str(layout.text('result_0')))
+
+    # Checking it for damage from its Details reads all of it back, and then it's as it was: under Done.
+    click(window, *layout.middle('info_0'))
+    if wait_for_name(layout, 'check_this'):
+        time.sleep(1)
+        click(window, *layout.middle('check_this'))
+        report('checking a game shows what it found', wait_until(lambda: layout.heading().startswith('Checked 1 game'), 60), layout.heading())
+        report('it read back whole', wait_until(lambda: (layout.text('result_0') or '').startswith('Whole'), 5), str(layout.text('result_0')))
+        shot(window, 'checked')
+        click(window, *layout.back_to_list())
+        report('back on the list, it is still under Done', wait_until(lambda: 'Done 1' in layout.heading(), 5), layout.heading())
+        click(window, *layout.middle('view_done'))
+        wait_until(lambda: layout.heading().startswith('To do 0 | *Done 1'), 5)
 
     # The big button sends it to the Switch, and Stop in its place ends that.
     shot(window, 'send_next')
