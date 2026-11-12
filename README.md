@@ -95,7 +95,7 @@ From a phone, use Wi-Fi.
 
 ## Before you install a compressed game
 
-- **The console needs firmware 12.0.0 or newer, and sigpatches.**
+- **The console needs sigpatches, and system version 12.0.0 or newer.**
 - **Uninstall the game's old update first.** An update only works with the original game it was made for, so installed over a compressed game, it stops it starting until the Switch app makes it part of it. On a PC, give a new update to this app with the game: see [Updating a game](docs/help.md#updating-a-game).
 - Games that are already packed tightly can come out the same size or larger. Analyze tells you first.
 

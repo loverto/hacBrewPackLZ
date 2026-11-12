@@ -4,11 +4,13 @@ What people most often need to know. The same topics are under **Help** in every
 
 ## A game won't start
 
-Compressed games need **firmware 12.0.0 or newer** on the Switch, and **sigpatches**. Without them, the console says the game is damaged, or asks for a system update.
+Compressed games need **sigpatches**, and **system version 12.0.0 or newer** on the Switch. Without them, the console says the game is damaged, or asks for a system update.
 
 An official update installed over a compressed game stops it starting, as an update only fits the original game it was made for. On the Switch, that game is on **Installed games**, to do, and compressing it makes the update part of it. Without the Switch app, remove the update with the tool you install games with, and give its file to hacBrewPackLZ with the game (see [Updating a game](#updating-a-game)).
 
 A game that version 1.4.3 or older made from one that's only whole with its update, as many newer eShop games are, can ask for an update and not start, though nothing is missing from it. On the Switch, the overview says how many games won't start as they are, and **Fix** there puts that right in a moment, changing nothing but the console's record of each game. Or compress the original game and its update again with this version, and install that.
+
+A copy the Switch app compressed in version 1.5.0 test 2 or older can ask for a system update, when the game had been installed with an installer such as DBI or sphaira that lets games start on an older system than they ask for. Making the copy took the version from the game's files again. The overview counts these with the games that won't start as they are, and **Fix** lowers what each one asks for to the console's own version, again changing nothing but the console's record.
 
 If it's neither, [report the problem](#reporting-a-problem), with the game's name and the error code the console shows.
 
@@ -28,9 +30,9 @@ Your save data stays. To stop the console downloading updates by itself, turn of
 
 ## Missing keys
 
-"The key area key for generation ... is not in your keys" (or "in the keyset") means your keys are older than the game: newer games need keys from newer firmware.
+"The key area key for generation ... is not in your keys" (or "in the keyset") means your keys are older than the game: newer games need keys from a newer system version.
 
-1. Update the console's firmware.
+1. Update the console's system version.
 2. Run Lockpick_RCM again.
 3. Use the new `prod.keys`: beside the program on a PC, chosen again on Android, and at `sdmc:/switch/prod.keys` on the Switch, where Lockpick_RCM puts it.
 
@@ -72,6 +74,7 @@ From a phone, use Wi-Fi.
 ## Where things are
 
 - **Compressed games** go beside the originals, ending in `[LZ4].nsp`, unless the options say somewhere else. On the Switch, saved NSPs go in `sdmc:/hacBrewPackLZ`.
+- **Files from games**: what Look inside saves goes in a `Files from games` folder, never where extracted games go, so it can't pass for a game: beside the game on a PC, or beside where extracting puts games when the options say where, and in `sdmc:/hacBrewPackLZ` on the Switch. On Android, Save to… puts it in the folder you choose.
 - **Settings** are in `%APPDATA%\hacBrewPackLZ` on Windows, inside the app on Android, and in `sdmc:/switch/hacBrewPackLZ` on the Switch.
 - **The Switch app's log** is `sdmc:/switch/hacBrewPackLZ/log.txt`, or `log-other.txt` beside it while the console won't let that name be made.
 - **Game files on the Switch** are looked for everywhere on the SD card but in the folders of the system and of custom firmware, `config`, `SaltySD`, hidden folders, and apps' own things more than one folder deep in `switch`. **Where to look**, in the + menu, says so under What's left out, and **Only look in one folder** looks through a folder you choose all the way down.

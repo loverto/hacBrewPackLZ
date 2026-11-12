@@ -16,7 +16,7 @@ What you choose in the GUI or on the home screen is remembered in `%APPDATA%\hac
 
 ## Keeping it up to date
 
-`hacbrewpacklz update` installs the latest version, if it's newer than the one you're running. In the GUI, on the home screen and on Android it's **Check for updates**, at the end of the options. **Automatic updates**, in the options, does it each time one of them opens, and is on to begin with. The new version takes over the next time it's opened. On Android, the new version is downloaded and checked, and Android asks before installing it.
+`hacbrewpacklz update` installs the latest version, if it's newer than the one you're running. In the GUI, on the home screen and on Android it's **Check for a new version**, at the end of the options. **Keep this app up to date**, in the options, does it each time one of them opens, and is on to begin with. The new version takes over the next time it's opened. On Android, the new version is downloaded and checked, and Android asks before installing it.
 
 Every release is signed, and the program won't install anything without the right signature, whatever the network or the download site does.
 
@@ -61,12 +61,12 @@ A solid NSZ can only be read from front to back, so analyzing one means going th
 
 Compressing takes time, and some games barely shrink. After analyzing, the titles that gain the most come first, so you can tick the ones you want and leave out the rest. In the GUI, click the circle beside a title, or the one at the top for all of them. On the home screen, Space ticks a title and T ticks or unticks them all. Removing a title from the list works too.
 
-Three settings, under **Which titles are worth it** in the options, do this for you, to get the most space in the least time:
+Three settings, under **Which games are worth it** in the options, do this for you, to get the most space in the least time:
 
 | Option | Meaning |
 |---|---|
 | `--minsaving 15` | Leave out titles that would save less than this percentage. Estimating takes seconds, so nothing much is lost finding out. The GUI and the home screen start at 5%, and the command line at none |
-| `--hidesmall` | Leave out games under 1 MB with no update or DLC, which is what forwarders are |
+| `--hidesmall` | Leave out games under 1 MB with no update or DLC, like shortcuts to homebrew apps (forwarders) |
 | `--measure` | **Thorough analysis**, on to begin with in the GUI, the home screen and the Android app: after the first looks, read every title in full, writing nothing, the ones a first look can't vouch for first, so every figure is exact. On the command line, `analyze` reads the titles a first look can't vouch for and says what they save, and `convert` compresses those worth it; without it, `convert` leaves them out. With a lot of games that can take a long time |
 
 A game this tool compressed is known by what's in it, not by its name: its game data is stored compressed under the oldest key generation, where a game its developer compressed, which needs firmware 12 or later, never is. That holds for copies made by every version, including 1.0 to 1.3, which put that data after the levels that check it. One made by 1.5 or later also says what the game came to before, and for one made earlier that's worked out from what its contents say they come to unpacked. So each compressed game says what it saved, that its developer compressed it, or, with nothing in it compressed at all, such as a game with all its data in its program, that there's nothing to gain. On the Switch, an installed game its developer compressed is worked out like any other, and measured with the rest, and says what compressing it again saves, but it's only ever ticked by hand: an update then needs its original game file (see Updating a compressed game).
@@ -85,10 +85,15 @@ hacbrewpacklz convert -k prod.keys "D:\My Games" --only 0100000000010000,0100000
 The easiest way is the GUI or the home screen, above. From a command line:
 
 ```
-hacbrewpacklz convert -k prod.keys "Game [BASE].nsp" "Game [UPD].nsp" --verify
-hacbrewpacklz convert -k prod.keys "D:\My Games" --nspdir "D:\Compressed"
+hacbrewpacklz compress -k prod.keys "Game [BASE].nsp" "Game [UPD].nsp" --verify
+hacbrewpacklz compress -k prod.keys "D:\My Games" --nspdir "D:\Compressed"
 hacbrewpacklz extract -k prod.keys "Game [BASE].nsp" "Game [UPD].nsp" --outdir "D:\Extracted"
+hacbrewpacklz check -k prod.keys "D:\My Games"
+hacbrewpacklz details -k prod.keys "Game [BASE].nsp" "Game [UPD].nsp"
+hacbrewpacklz look -k prod.keys "Game [BASE].nsp" "Game data" --save
 ```
+
+- **The same verbs as the screens:** `compress` is what `convert` always was, and `convert` keeps working. `check` reads all of each game back through its hashes, writing nothing, as the Switch checks a game. `details` says what a game's Details say on the screens, and `look` goes through what's inside a game a folder at a time, as Look inside does: `--all` lists every file under a folder, and `--save` saves a file or folder to `Files from games` beside the game, or `--to` a folder of your own.
 
 - **What goes in:** NSP, NSZ, XCI and XCZ files, in any mix. The kind is worked out from the file itself, not its name. A base game can be an XCI and its update an NSZ, for example.
 - **Batch:** folders are searched for those files, including subfolders, and for games extracted to folders (with `exefs` and `control` in them), which `convert` builds into NSPs and `analyze` sizes up, as the screens do; a game folder can be given by itself too. One failed title doesn't stop the others, and files this tool already compressed are skipped.
