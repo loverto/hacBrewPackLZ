@@ -26,6 +26,7 @@ public sealed class OptionsActivity : Activity
     private const string WelcomeExtra = "welcome";
 
     private bool _welcome;
+    private OwnBack? _ownBack;
     private LinearLayout? _panel;
     /// <summary>On its side, Start is in the bar at the top, where an app's main action goes, as the height is needed for the rest.</summary>
     private Button? _headerStart;
@@ -44,6 +45,12 @@ public sealed class OptionsActivity : Activity
         Look.Refresh(this);
         _session = AppState.Session(this);
         _welcome = Intent?.GetBooleanExtra(WelcomeExtra, false) ?? false;
+        // Going back from the welcome counts as having seen it.
+        if (_welcome)
+        {
+            _ownBack = OwnBack.For(this, Start);
+            _ownBack?.Set(true);
+        }
         var p = Look.P;
 
         var root = Look.Column(this);

@@ -26,7 +26,6 @@ public sealed class MainActivity : Activity
     private const int AddFilesCode = 10;
     private const int AddFolderCode = 11;
     private const int KeysCode = 12;
-    private const int VerifyCode = 13;
 
     private Session _session = null!;
     private SessionSnapshot _state = null!;
@@ -72,6 +71,10 @@ public sealed class MainActivity : Activity
     private TextView? _sheetFirst, _sheetSecond;
     private Dialog? _statusSheet;
     private int _logShown = -1;
+    /// <summary>From what a job came to, Back goes back to the list.</summary>
+    private OwnBack? _ownBack;
+    /// <summary>A newer version was asked for from the menu, so how that went is said once it's known.</summary>
+    private bool _sayVersion;
 
     private const string EmptyText = "Choose NSP, NSZ, XCI or XCZ files, or a folder to look through for them. Your files are never changed.";
 
@@ -82,6 +85,7 @@ public sealed class MainActivity : Activity
         _session = AppState.Session(this);
         _state = _session.Snapshot();
         _wide = Look.Wide(this);
+        _ownBack = OwnBack.For(this, () => _session.BackToList());
         SetContentView(BuildScreen());
 
         // The first time, the welcome comes first, and asking about notifications waits for it.
@@ -234,7 +238,7 @@ public sealed class MainActivity : Activity
         _list.SetClipToPadding(false);
         _list.ScrollBarStyle = ScrollbarStyles.OutsideOverlay;
         _list.ItemClick += (_, e) => ItemTapped(e.Position);
-        _list.ItemLongClick += (_, e) => ItemTapped(e.Position);
+        _list.ItemLongClick += (_, e) => e.Handled = LongPressed(e.Position, e.View);
 
         var chips = Look.Row(this);
         chips.SetPadding(Look.Dp(16), Look.Dp(4), Look.Dp(16), Look.Dp(8));
@@ -448,8 +452,8 @@ public sealed class MainActivity : Activity
         // Measuring goes on behind the list, which can be compressed or sent meanwhile.
         bool blocked = busy && s.Activity != SessionActivity.Measuring;
         Show(_compress, !blocked && listed && (!jobShown || _sendNext));
-        // Its menu has sending, while the big button isn't doing that already, and extracting.
-        Show(_compressMenu, !blocked && listed && !jobShown && (!_sendNext || s.Rows.Any(r => r.Selected && !r.IsFolder && !r.IsDone(BatchMode.Extract))));
+        // Its menu has sending, while the big button isn't doing that already, and what else can be done to the ticked games.
+        Show(_compressMenu, !blocked && listed && !jobShown && (!_sendNext || ticked > 0));
         // Only while a ticked game can use it, or there's more to read in full, rather than greyed out.
         Show(_analyze, !busy && !jobShown && (s.Rows.Any(r => r.Selected && r.NeedsEstimate && !r.IsCompressed) || (listed && _session.CanMeasure)));
         Show(_back, over && !busy && _sendNext);
@@ -480,6 +484,11 @@ public sealed class MainActivity : Activity
 
         if (_logText is not null && s.Log.Length != _logShown)
             ShowLog(s.Log);
+        if (_sayVersion && s.UpdateNote is { Length: > 0 } note && !note.StartsWith("Looking", StringComparison.Ordinal))
+        {
+            _sayVersion = false;
+            Toast.MakeText(this, note, ToastLength.Long)!.Show();
+        }
         if (_sheetFirst is not null && _sheetSecond is not null)
         {
             _sheetFirst.Text = first.Length > 0 ? first : AppInfo.Name;
@@ -487,6 +496,7 @@ public sealed class MainActivity : Activity
             _sheetSecond.Text = second;
         }
         RefreshBanners(s);
+        _ownBack?.Set(s.Job is { Running: false });
 
         // A job keeps going with the screen off, which takes the service.
         if (busy && !_wasBusy)
@@ -568,8 +578,9 @@ public sealed class MainActivity : Activity
     private void OpenAdd()
     {
         var menu = new PopupMenu(this, _add, GravityFlags.End);
-        menu.Menu!.Add(0, 1, 0, "Add files");
-        menu.Menu.Add(0, 2, 0, "Add folder");
+        var items = menu.Menu!;
+        items.Add(0, 1, 0, "Add files");
+        items.Add(0, 2, 0, "Add folder");
         menu.MenuItemClick += (_, e) =>
         {
             if (e.Item!.ItemId == 1)
@@ -620,7 +631,7 @@ public sealed class MainActivity : Activity
         switch (_adapter.Items[position])
         {
             case TitleAdapter.Item.Title(var row):
-                ShowGame(row);
+                StartActivity(GameActivity.For(this, row.Key));
                 break;
             case TitleAdapter.Item.Issue(var issue):
                 var body = Sheet.Body(this);
@@ -633,136 +644,51 @@ public sealed class MainActivity : Activity
         }
     }
 
+    /// <summary>What can be done to a game, held down: what its Details have, a step sooner. Anything else held down is as if tapped.</summary>
+    private bool LongPressed(int position, View? item)
+    {
+        if (_adapter.Items[position] is not TitleAdapter.Item.Title(var row))
+        {
+            ItemTapped(position);
+            return true;
+        }
+        // Measuring goes on behind the list, and gives way to anything asked for.
+        bool free = !_state.IsBusy || _state.Activity == SessionActivity.Measuring;
+        var menu = new PopupMenu(this, item ?? _list, GravityFlags.End);
+        var items = menu.Menu!;
+        items.Add(0, 1, 0, "Details");
+        if (!row.IsFolder)
+            items.Add(0, 2, 0, "Look inside");
+        if (free && !row.IsDone(BatchMode.Convert) && !(Compressing && row.IsCompressed))
+            items.Add(0, 3, 0, Compressing ? "Compress this game" : "Repack this game");
+        if (free && !row.IsFolder)
+        {
+            items.Add(0, 4, 0, "Extract this game");
+            items.Add(0, 5, 0, "Check this game for damage");
+        }
+        if (free)
+            items.Add(0, 6, 0, "Remove from the list");
+        menu.MenuItemClick += (_, e) =>
+        {
+            switch (e.Item!.ItemId)
+            {
+                case 1: StartActivity(GameActivity.For(this, row.Key)); break;
+                case 2: StartActivity(GameActivity.For(this, row.Key, lookInside: true)); break;
+                case 3: _session.Compress(row.Key); break;
+                case 4: _session.Extract(row.Key); break;
+                case 5: _session.Check(row.Key); break;
+                case 6: _session.Remove(row); break;
+            }
+        };
+        menu.Show();
+        return true;
+    }
+
     /// <summary>Ticks or unticks a game, from its tick box in the list.</summary>
     internal void Toggle(TitleRow row)
     {
         if (!_state.IsBusy)
             _session.Toggle(row);
-    }
-
-    /// <summary>
-    /// Everything there is to know about a game, where its row only has room for the short of it: what it's made of,
-    /// its sizes, why it's left out or failed, where it came from and where it went, and anything else worth knowing.
-    /// </summary>
-    internal void ShowGame(TitleRow row)
-    {
-        var p = Look.P;
-        var body = Sheet.Body(this);
-
-        var head = Look.Row(this, GravityFlags.Top);
-        var icon = new ImageView(this) { Background = Look.Rounded(p.Hover, 12), ClipToOutline = true };
-        if (_adapter.Picture(row) is { } picture)
-        {
-            icon.SetScaleType(ImageView.ScaleType.CenterCrop);
-            icon.SetImageBitmap(picture);
-        }
-        else
-        {
-            icon.SetScaleType(ImageView.ScaleType.Center);
-            icon.ImageTintList = ColorStateList.ValueOf(p.Faint);
-            icon.SetImageResource(row.IsFolder ? Resource.Drawable.ic_folder : Resource.Drawable.ic_game);
-        }
-        head.AddView(icon, new LinearLayout.LayoutParams(Look.Dp(64), Look.Dp(64)) { RightMargin = Look.Dp(16) });
-        var names = Look.Column(this);
-        var name = Look.Text(this, row.Name, 19, p.Text, bold: true);
-        name.SetTextIsSelectable(true);
-        names.AddView(name, Look.Fill());
-        names.AddView(Look.Text(this, Capitalized(row.Detail), 14, p.SubText), Look.Fill(0, Look.Dp(4)));
-        head.AddView(names, Look.Stretch(true));
-        body.AddView(head, Look.Fill());
-
-        // How it stands, when there's something to say beyond its sizes.
-        string? standing = row.State == RowState.Failed && row.Failure is not null ? row.Failure
-            : row.BelowMinimum is not null ? $"{Capitalized(row.BelowMinimum)}." + (row.Estimate?.AlreadyCompressed == true ? "" : " Tick it to compress it anyway.")
-            : row.IsCompressed && !row.IsDone(BatchMode.Convert) ? "Already compressed, so there's nothing for compressing to do."
-            : row.NotSure && row.State == RowState.Ready ? TitleRow.NotSureLong
-            : null;
-        if (standing is not null)
-        {
-            var note = Look.Text(this, standing, 14, row.State == RowState.Failed ? p.Bad : row.BelowMinimum is not null ? p.Warn : p.SubText);
-            note.Background = Look.Rounded(row.State == RowState.Failed || row.BelowMinimum is not null ? p.WarnSurface : p.Background, 12);
-            note.SetPadding(Look.Dp(14), Look.Dp(10), Look.Dp(14), Look.Dp(10));
-            body.AddView(note, Look.Fill(0, Look.Dp(16)));
-        }
-
-        // Its sizes, now and after, as far as they're known.
-        string now = ProgressReporter.Format(row.InputBytes);
-        if (row.IsDone(BatchMode.Convert))
-        {
-            body.AddView(Sheet.Figures(this, ("Now", now, p.Text), ("After", ProgressReporter.Format(row.OutputBytes), p.Good),
-                ("Saved", SavedPercent(row.InputBytes, row.OutputBytes), p.Good)), Look.Fill(0, Look.Dp(16)));
-        }
-        else if (row.NotSure)
-        {
-            body.AddView(Sheet.Figures(this, ("Now", now, p.Text), ("Saves", "Not sure yet", p.SubText)), Look.Fill(0, Look.Dp(16)));
-        }
-        else if (row.IsCompressed || row.Estimate is { } sure && !sure.HasFigure(Compressing))
-        {
-            // Sure to save nothing: the size it stays at, and that in words, rather than 0% or a hair over its size. What's above says why.
-            // Beside what compressing it freed, "Nothing" alone would read as if it had saved nothing.
-            body.AddView(Sheet.Figures(this, ("Now", now, p.Text), ("After", now, p.Text), ("Saves", row.IsCompressed ? "Nothing more" : "Nothing", p.SubText)),
-                Look.Fill(0, Look.Dp(16)));
-        }
-        else if (row.Estimate is { } estimate)
-        {
-            // What it's sure to save, which is all an estimate can promise, and what it comes to with that.
-            string about = estimate.MarginBytes > 0 ? "~" : "";
-            body.AddView(Sheet.Figures(this, ("Now", now, p.Text), ("After", about + ProgressReporter.Format(estimate.MostBytes), p.Text),
-                (estimate.AtLeast ? "Saves at least" : "Saves", SavedPercent(estimate.InputBytes, estimate.MostBytes), estimate.SavedBytes >= 0 ? p.Good : p.Warn)), Look.Fill(0, Look.Dp(16)));
-            var lines = new List<string>();
-            if (estimate.MarginBytes > 0)
-                lines.Add("Estimated from a sample, and it can save more. Nothing has been written.");
-            if (lines.Count > 0)
-                body.AddView(Look.Text(this, string.Join(" ", lines), 13, p.SubText), Look.Fill(0, Look.Dp(8)));
-        }
-        else
-        {
-            body.AddView(Sheet.Figures(this, ("Now", now, p.Text), ("After", "—", p.Faint), ("Saved", "—", p.Faint)), Look.Fill(0, Look.Dp(16)));
-            if (!row.IsCompressed)
-                body.AddView(Look.Text(this, "Analyze shows how small it would get, without writing anything.", 13, p.SubText), Look.Fill(0, Look.Dp(8)));
-        }
-
-        if (row.OutputPath is { } output)
-            AddPaths(body, row.DoneAs == BatchMode.Extract ? "Extracted to" : "Saved as", [output]);
-        AddPaths(body, row.Files.Length == 1 ? "File" : "Files", row.Files);
-
-        if (row.Notes.Length > 0)
-        {
-            body.AddView(Sheet.Heading(this, "Also worth knowing"), Look.Fill(0, Look.Dp(20), 0, Look.Dp(6)));
-            foreach (string note in row.Notes)
-                body.AddView(Look.Text(this, note, 14, p.SubText), Look.Fill(0, 0, 0, Look.Dp(6)));
-        }
-
-        if (_state.IsBusy)
-            Sheet.Show(this, body, ("Close", Style.Primary, null));
-        else
-            Sheet.Show(this, body,
-                ("Remove", Style.Secondary, () => _session.Remove(row)),
-                (row.Selected ? "Untick" : "Tick", Style.Primary, () => _session.Toggle(row)));
-    }
-
-    /// <summary>Paths under a heading, as people know the places, each one whole and copyable.</summary>
-    private void AddPaths(LinearLayout body, string heading, IEnumerable<string> paths)
-    {
-        var p = Look.P;
-        body.AddView(Sheet.Heading(this, heading), Look.Fill(0, Look.Dp(20), 0, Look.Dp(6)));
-        foreach (string path in paths)
-        {
-            var text = Look.Text(this, Storage.Friendly(path), 14, p.Text);
-            text.SetTextIsSelectable(true);
-            body.AddView(text, Look.Fill(0, 0, 0, Look.Dp(4)));
-        }
-    }
-
-    private static string Capitalized(string text) => text.Length > 0 ? char.ToUpperInvariant(text[0]) + text[1..] : text;
-
-    /// <summary>What's saved, under a heading that says so: "71%", or "−4%" for a game that would grow.</summary>
-    private static string SavedPercent(long before, long after)
-    {
-        if (before <= 0)
-            return "—";
-        double saved = (before - after) * 100.0 / before;
-        return saved >= 0 ? $"{saved:0}%" : $"−{-saved:0}%";
     }
 
     private void PressCompress()
@@ -794,19 +720,31 @@ public sealed class MainActivity : Activity
             .Show();
     }
 
+    /// <summary>The arrow on Compress: sending, while the big button isn't doing that already, and the other things to do to the ticked games.</summary>
     private void OpenCompressMenu()
     {
+        int ticked = _state.Rows.Count(r => r.Selected);
+        string games = ticked == 1 ? "the ticked game" : "the ticked games";
         var menu = new PopupMenu(this, _compressMenu, GravityFlags.End);
+        var items = menu.Menu!;
         if (!_sendNext)
-            menu.Menu!.Add(0, 2, 0, "Send to Switch");
-        if (_state.Rows.Any(r => r.Selected && !r.IsFolder && !r.IsDone(BatchMode.Extract)))
-            menu.Menu!.Add(0, 3, 0, "Extract to folders");
+            items.Add(0, 2, 0, "Send to Switch");
+        if (ticked > 0)
+        {
+            items.Add(0, 3, 0, $"Extract {games}");
+            items.Add(0, 4, 0, $"Check {games} for damage");
+            items.Add(0, 5, 0, ticked == 1 ? "Analyze it again" : "Analyze them again");
+            items.Add(0, 6, 0, ticked == 1 ? "Remove it from the list" : "Remove them from the list");
+        }
         menu.MenuItemClick += (_, e) =>
         {
             switch (e.Item!.ItemId)
             {
                 case 2: _session.SendToSwitch(); break;
                 case 3: _session.Extract(); break;
+                case 4: _session.Check(); break;
+                case 5: _session.AnalyzeAgain(); break;
+                case 6: _session.RemoveTicked(); break;
             }
         };
         menu.Show();
@@ -814,24 +752,29 @@ public sealed class MainActivity : Activity
 
     private void OpenMore()
     {
+        // The app's own things, and clearing the list. What's done to games is on them, and on the arrow beside Compress for the ticked ones.
         var menu = new PopupMenu(this, _more, GravityFlags.End);
-        menu.Menu!.Add(0, 1, 0, "Choose keys…");
-        menu.Menu.Add(0, 2, 0, "Check an NSP…");
+        var items = menu.Menu!;
+        items.Add(0, 1, 0, "Choose keys…");
         if (_state.Rows.Length + _state.Issues.Length > 0)
-            menu.Menu.Add(0, 4, 0, "Clear the list");
-        menu.Menu.Add(0, 5, 0, "Help");
-        menu.Menu.Add(0, 6, 0, "Report a problem");
-        menu.Menu.Add(0, 3, 0, "About");
+            items.Add(0, 4, 0, "Clear the list");
+        items.Add(0, 5, 0, "Help");
+        items.Add(0, 6, 0, "Report a problem");
+        items.Add(0, 7, 0, "Check for a new version");
+        items.Add(0, 3, 0, "About");
         menu.MenuItemClick += (_, e) =>
         {
             switch (e.Item!.ItemId)
             {
                 case 1: ChooseKeys(); break;
-                case 2: Pick(Storage.PickFiles(false), VerifyCode); break;
                 case 3: ShowAbout(); break;
                 case 4: _session.RemoveAll(); break;
                 case 5: ShowHelp(); break;
                 case 6: ReportProblem(); break;
+                case 7:
+                    _sayVersion = true;
+                    _session.CheckForUpdates();
+                    break;
             }
         };
         menu.Show();
@@ -1017,15 +960,6 @@ public sealed class MainActivity : Activity
                 _session.ReloadKeys();
                 Toast.MakeText(this, "Keys saved", ToastLength.Short)!.Show();
                 break;
-            case VerifyCode:
-            {
-                var (paths, failed) = Storage.PathsFrom(this, data);
-                if (paths.Count > 0)
-                    _session.Verify(paths[0]);
-                else if (failed.Count > 0)
-                    Say("Couldn't find where that file is stored. Choose it from the phone's storage or memory card.");
-                break;
-            }
         }
     }
 

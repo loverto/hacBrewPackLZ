@@ -3,8 +3,10 @@ using Android.Content.Res;
 using Android.Graphics;
 using Android.Graphics.Drawables;
 using Android.Util;
+using Android.App;
 using Android.Views;
 using Android.Widget;
+using Android.Window;
 
 namespace HacBrewPackLz;
 
@@ -20,6 +22,41 @@ internal sealed record Palette(
     Color Background, Color Surface, Color Hover, Color Border, Color StrongBorder,
     Color Text, Color SubText, Color Faint, Color Accent, Color AccentPressed, Color OnAccent,
     Color Good, Color Warn, Color Bad, Color WarnSurface);
+
+/// <summary>
+/// Back that a screen has for itself while it's needed: up a folder in Look inside, from what a job came to back to the list, or the welcome
+/// counting as seen. Android 13 and newer ask to be told beforehand whether Back is the screen's own, so that otherwise it can show where Back
+/// goes as it's swiped, and from Android 16 that's the only way Back is heard at all. Before 13, onBackPressed hears it, and there's no such
+/// thing to make, so <see cref="For"/> gives none: what's made of this class is never loaded there.
+/// </summary>
+internal sealed class OwnBack : Java.Lang.Object, IOnBackInvokedCallback
+{
+    private readonly Activity _activity;
+    private readonly Action _back;
+    private bool _on;
+
+    private OwnBack(Activity activity, Action back)
+    {
+        _activity = activity;
+        _back = back;
+    }
+
+    public static OwnBack? For(Activity activity, Action back) => OperatingSystem.IsAndroidVersionAtLeast(33) ? new OwnBack(activity, back) : null;
+
+    /// <summary>Whether Back is the screen's own right now, rather than leaving it.</summary>
+    public void Set(bool own)
+    {
+        if (own == _on || !OperatingSystem.IsAndroidVersionAtLeast(33))
+            return;
+        _on = own;
+        if (own)
+            _activity.OnBackInvokedDispatcher.RegisterOnBackInvokedCallback(IOnBackInvokedDispatcher.PriorityDefault, this);
+        else
+            _activity.OnBackInvokedDispatcher.UnregisterOnBackInvokedCallback(this);
+    }
+
+    public void OnBackInvoked() => _back();
+}
 
 /// <summary>Sizes, colours and the few kinds of control the screens are made of.</summary>
 internal static class Look
@@ -50,6 +87,16 @@ internal static class Look
     }
 
     public static int Dp(float value) => (int)Math.Round(value * _density);
+
+    /// <summary>What a game saves, on its bar: one green, stronger the more it saves, as on the Switch and in the Windows app. A saving of 10% or
+    /// less is the quietest, one of 60% or more the strongest, brighter on dark and deeper on light.</summary>
+    public static Color SavingColor(double saved)
+    {
+        double strength = Math.Clamp((saved - 0.10) / 0.50, 0, 1);
+        var (quiet, strong) = P == Dark ? (Hex(0x277448), Hex(0x34C778)) : (Hex(0x84C296), Hex(0x189652));
+        byte Mix(byte a, byte b) => (byte)Math.Round(a + (b - a) * strength);
+        return new Color(Mix(quiet.R, strong.R), Mix(quiet.G, strong.G), Mix(quiet.B, strong.B));
+    }
 
     public static TextView Text(Context context, string text, float sp, Color color, bool bold = false)
     {

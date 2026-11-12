@@ -61,6 +61,9 @@ internal static class Status
                 string doing = s.CurrentCount > 1 ? $"{job.Doing} {s.CurrentIndex} of {s.CurrentCount}: {s.CurrentTitle}" : $"{job.Doing} {s.CurrentTitle}";
                 return (doing, Tone.Normal, $"All together {job.Overall * 100:0}%  \u00B7  {job.Progress}");
             }
+            if (job.Kind == SessionActivity.Verifying)
+                return (s.Summary ?? job.Headline("\u2192").what, job.Outcome == UiLevel.Success ? Tone.Good : Tone.Bad,
+                    job.Failed > 0 ? "What was found is beside each game. Show all of it says more." : "Back on the list, every game is as it was.");
             var made = s.Rows.Where(r => r.State == RowState.Done).ToList();
             if (made.Count == 0)
                 return (s.Summary ?? job.Headline("\u2192").what, job.Outcome == UiLevel.Error ? Tone.Bad : Tone.Warn,

@@ -13,8 +13,7 @@ internal sealed class TitleAdapter(MainActivity screen) : BaseAdapter
     {
         public sealed record Title(TitleRow Row) : Item;
         public sealed record Issue(InputIssue Value) : Item;
-        /// <param name="Flag">The setting its link changes, to show or hide what it's about.</param>
-        public sealed record Note(string Text, string Link, string Flag = "--showcompressed") : Item;
+        public sealed record Note(string Text) : Item;
     }
 
     private readonly Dictionary<string, (byte[] data, Bitmap? picture)> _pictures = [];
@@ -38,7 +37,7 @@ internal sealed class TitleAdapter(MainActivity screen) : BaseAdapter
         items.AddRange(state.Rows.Select(r => new Item.Title(r)));
         items.AddRange(state.Issues.Select(i => new Item.Issue(i)));
         // Below a job's games, once it's over, what to know about what it made.
-        items.AddRange((state.Job is { } job ? job.Said : state.Notes).Select(n => new Item.Note(n, "")));
+        items.AddRange((state.Job is { } job ? job.Said : state.Notes).Select(n => new Item.Note(n)));
         Items = items;
 
         foreach (string key in _pictures.Keys.Where(k => !state.Rows.Any(r => r.Key == k)).ToList())
@@ -54,7 +53,7 @@ internal sealed class TitleAdapter(MainActivity screen) : BaseAdapter
     public override long GetItemId(int position) => position;
     public override int ViewTypeCount => 3;
     public override int GetItemViewType(int position) => Items[position] switch { Item.Title => 0, Item.Issue => 1, _ => 2 };
-    public override bool IsEnabled(int position) => Items[position] is not Item.Note { Link.Length: 0 };
+    public override bool IsEnabled(int position) => Items[position] is not Item.Note;
 
     public override View GetView(int position, View? convertView, ViewGroup? parent) => Items[position] switch
     {
@@ -109,7 +108,6 @@ internal sealed class TitleAdapter(MainActivity screen) : BaseAdapter
         holder.Name.Text = row.Name;
         bool shown = row.Selected || job is not null;
         holder.Name.SetTextColor(shown ? p.Text : p.Faint);
-        holder.Info.Visibility = row.Notes.Length > 0 ? ViewStates.Visible : ViewStates.Gone;
 
         // The line below: its size now and after, or how it's getting on, or else what it's made of. The game's sheet
         // has all of it.
@@ -117,7 +115,10 @@ internal sealed class TitleAdapter(MainActivity screen) : BaseAdapter
         var line = new SpannableStringBuilder(ProgressReporter.Format(row.InputBytes));
         bool failed = row.State == RowState.Failed && row.Failure is not null;
         string? leftOut = job is { Running: false } && row.State == RowState.Ready ? row.BelowMinimum ?? (row.IsCompressed ? "already compressed" : null) : null;
+        // On Done, each game's own line, as that it saves nothing worth it goes without saying there, unless its developer compressed it.
+        bool developer = row.IsCompressed && row.Estimate?.ByMakers == true;
         string rest = failed ? Help.PlainReason(row.Failure!, "Tap the game to see what.")
+            : OnDone && row.State != RowState.Done ? developer ? "Compressed by its developer" : Capitalized(row.Detail)
             : after.Length > 0 ? after
             : job is { Running: true } && row.State == RowState.Ready ? "Waiting"
             : leftOut is not null ? $"Left out: {leftOut}"
@@ -129,7 +130,8 @@ internal sealed class TitleAdapter(MainActivity screen) : BaseAdapter
             : Capitalized(row.Detail);
         int start = line.Length() + 4;
         line.Append((isSize ? "  \u2192  " : "  \u00B7  ") + rest);
-        Color restColor = failed ? p.Bad : after.Length > 0 ? afterColor : leftOut is not null || row.BelowMinimum is not null ? p.Warn : job is not null && row.State == RowState.Ready ? p.Faint : p.SubText;
+        Color restColor = failed ? p.Bad : after.Length > 0 ? afterColor : OnDone ? developer ? p.Good : p.SubText
+            : leftOut is not null || row.BelowMinimum is not null ? p.Warn : job is not null && row.State == RowState.Ready ? p.Faint : p.SubText;
         line.SetSpan(new Android.Text.Style.ForegroundColorSpan(shown ? restColor : p.Faint), start, line.Length(), SpanTypes.ExclusiveExclusive);
         holder.Detail.SetText(line, TextView.BufferType.Spannable);
         holder.Detail.SetTextColor(shown ? p.SubText : p.Faint);
@@ -143,10 +145,14 @@ internal sealed class TitleAdapter(MainActivity screen) : BaseAdapter
         bool working = job is not null && row.State == RowState.Working;
         if (working)
             share = _state?.Progress is { Total: > 0 } step ? (double)step.Done / step.Total : 0;
-        holder.Bar.Set(share, shown ? savedColor : p.Faint);
-        holder.Bar.Visibility = (isSize || working) && share > 0.005 ? ViewStates.Visible : ViewStates.Gone;
+        // On Done, what each game freed says it all, with no bar.
+        holder.Bar.Set(share, !shown ? p.Faint : working ? p.Accent : Look.SavingColor(share));
+        holder.Bar.Visibility = (isSize || working) && share > 0 && !OnDone ? ViewStates.Visible : ViewStates.Gone;
         return holder;
     }
+
+    /// <summary>The list shows Done, where each game says what's become of it.</summary>
+    private bool OnDone => _state is { View: GamesShown.Done, Job: null };
 
     /// <summary>What comes after its size now: the size after, as an arrow to it, or else how it's getting on.</summary>
     private (string after, Color afterColor, string saved, Color savedColor, bool isSize) Result(TitleRow row)
@@ -172,13 +178,23 @@ internal sealed class TitleAdapter(MainActivity screen) : BaseAdapter
             }
             case RowState.Working:
                 return ("Working…", p.Accent, "", p.Text, false);
+            case RowState.Failed when _state?.Job?.Kind == SessionActivity.Verifying:
+                return ("Damaged", p.Bad, "", p.Text, false);
             case RowState.Failed:
                 return ("Failed", p.Bad, "", p.Text, false);
             case RowState.Done when row.DoneAs == BatchMode.Extract:
                 return ("Extracted", p.Good, "", p.Text, false);
+            case RowState.Done when row.DoneAs == BatchMode.Check:
+                return ("Whole", p.Good, "", p.Text, false);
+            // On Done, what compressing it freed, as on the Switch.
+            case RowState.Done when OnDone:
+                return (ProgressReporter.Format(row.OutputBytes), p.Good, row.OutputBytes < row.InputBytes ? $"−{ProgressReporter.Format(row.InputBytes - row.OutputBytes)}" : "", p.Good, true);
             case RowState.Done:
                 return (ProgressReporter.Format(row.OutputBytes), p.Good, Smaller(row.InputBytes, row.OutputBytes), p.Good, true);
         }
+        // Compressed before it was added: what that freed, when it's known, and nothing about what it would save.
+        if (OnDone)
+            return ("", p.Text, row.Estimate is { FreedBytes: > 0 } freed ? $"−{ProgressReporter.Format(freed.FreedBytes)}" : "", p.Good, false);
         if (row.Estimate is not { } estimate)
             return ("", p.Text, "", p.Text, false);
         // A first look can't vouch for it, so there's no figure to give until compressing has measured it. Nor is there for one sure to save
@@ -247,14 +263,7 @@ internal sealed class TitleAdapter(MainActivity screen) : BaseAdapter
 
     private static View NoteView(Item.Note note, TextView view)
     {
-        if (note.Link.Length == 0)
-        {
-            view.Text = note.Text;
-            return view;
-        }
-        var text = new SpannableString($"{note.Text} {note.Link}");
-        text.SetSpan(new Android.Text.Style.ForegroundColorSpan(Look.P.Accent), note.Text.Length + 1, text.Length(), SpanTypes.ExclusiveExclusive);
-        view.SetText(text, TextView.BufferType.Spannable);
+        view.Text = note.Text;
         return view;
     }
 
@@ -265,7 +274,7 @@ internal sealed class TitleAdapter(MainActivity screen) : BaseAdapter
         /// <summary>How it's going on a job's own view, in the tick's place.</summary>
         public readonly TextView Mark;
         public readonly ImageView Icon;
-        public readonly TextView Name, Detail, Saved, Info;
+        public readonly TextView Name, Detail, Saved;
         public readonly ShareBar Bar;
         public TitleRow? Row;
         public bool Ticked;
@@ -278,7 +287,7 @@ internal sealed class TitleAdapter(MainActivity screen) : BaseAdapter
             SetPadding(Look.Dp(6), Look.Dp(14), Look.Dp(16), Look.Dp(14));
             DescendantFocusability = DescendantFocusability.BlockDescendants;
 
-            // The tick box ticks it; tapping anywhere else on the card opens all there is to know about it.
+            // The tick box ticks it; tapping anywhere else on the card opens its Details, and holding it down has what can be done to it.
             Tick = new CheckBox(screen) { ButtonTintList = ColorStateList.ValueOf(p.Accent), Focusable = false };
             Tick.Click += (_, _) =>
             {
@@ -296,26 +305,14 @@ internal sealed class TitleAdapter(MainActivity screen) : BaseAdapter
             AddView(Icon, new LayoutParams(Look.Dp(48), Look.Dp(48)) { RightMargin = Look.Dp(12) });
 
             var words = Look.Column(screen);
-            var nameRow = Look.Row(screen);
             Name = Look.Text(screen, "", 15, p.Text, bold: true);
             Name.SetSingleLine(true);
             Name.Ellipsize = TextUtils.TruncateAt.End;
-            nameRow.AddView(Name, new LayoutParams(0, ViewGroup.LayoutParams.WrapContent, 1));
-            // What there is to know about a title is always a tap away when there's something.
-            Info = Look.Text(screen, "ⓘ", 17, p.Accent);
-            Info.SetPadding(Look.Dp(8), 0, Look.Dp(4), 0);
-            Info.Clickable = true;
-            Info.Click += (_, _) =>
-            {
-                if (Row is not null)
-                    screen.ShowGame(Row);
-            };
-            nameRow.AddView(Info, Look.Wrap());
-            words.AddView(nameRow, Look.Fill());
+            words.AddView(Name, Look.Fill());
             // Below the name, across the card: sizes, or how it's getting on, with how much it saves at the end.
             var below = Look.Row(screen);
             Detail = Look.Text(screen, "", 14, p.SubText);
-            Detail.SetMaxLines(1);
+            Detail.SetSingleLine(true);
             Detail.Ellipsize = TextUtils.TruncateAt.End;
             below.AddView(Detail, new LayoutParams(0, ViewGroup.LayoutParams.WrapContent, 1));
             Saved = Look.Text(screen, "", 15, p.Good, bold: true);
@@ -328,7 +325,7 @@ internal sealed class TitleAdapter(MainActivity screen) : BaseAdapter
     }
 }
 
-/// <summary>How much smaller a game comes out, as a short bar on the track of a longer one.</summary>
+/// <summary>What a game saves, or how far the game being done has got, coloured from the left on a quiet track, as on the Switch.</summary>
 internal sealed class ShareBar(Android.Content.Context context) : View(context)
 {
     private readonly Paint _paint = new(PaintFlags.AntiAlias);

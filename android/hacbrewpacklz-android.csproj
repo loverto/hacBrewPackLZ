@@ -38,7 +38,7 @@
 
   <ItemGroup>
     <Compile Include="*.cs" />
-    <Compile Include="..\src\**\*.cs" Exclude="..\src\Program.cs;..\src\Tui.cs" />
+    <Compile Include="..\src\**\*.cs" Exclude="..\src\Program.cs;..\src\Tui.cs;..\src\TuiInside.cs" />
   </ItemGroup>
 
 </Project>
