@@ -316,7 +316,8 @@ internal sealed class TitleSet : IDisposable
                     .Where(p =>
                     {
                         token.ThrowIfCancellationRequested();
-                        return GameArchive.IsGameFile(p);
+                        // What's been saved from inside games is a few of their parts, never a game.
+                        return GameArchive.IsGameFile(p) && !GameInside.IsInFilesFromGames(Path.GetRelativePath(input, p));
                     })
                     .Where(p => !folders.Any(f => p.StartsWith(f + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)))
                     .OrderBy(p => p, StringComparer.OrdinalIgnoreCase).ToList();
@@ -721,7 +722,7 @@ internal sealed class TitleSet : IDisposable
             if (main is not null)
             {
                 string from = update is null ? $"'{Path.GetFileName(main.Archive.FilePath)}'" : $"'{Path.GetFileName(main.Archive.FilePath)}' and '{Path.GetFileName(update.Archive.FilePath)}'";
-                notes.Insert(0, $"Compressed from {from}, which are here too");
+                notes.Insert(0, $"Compressed from {from}, which {(update is null ? "is" : "are")} here too");
             }
             return (compressed[0], null, notes);
         }

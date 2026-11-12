@@ -39,12 +39,10 @@ internal sealed record SizeEstimate(long InputBytes, long OutputBytes, long Marg
     /// <summary>Whether what it saves is only known to be at least that, rather than worked out to the byte.</summary>
     public bool AtLeast => MarginBytes > 0 && SavedBytes >= 0;
 
-    /// <summary>Whether there's a figure to show for it: what it's sure to save, or what it would grow by when that's a fact about it
-    /// (<see cref="SureToGrow"/>). Otherwise it says it saves nothing, at the size it is, as on the Switch: 0 B, or a little below it from a
-    /// margin that could go either way, only misled. Sure to gain under half a percent is nothing to gain, as its reason says: a figure of a
-    /// few kilobytes is only the margin of error.</summary>
-    public bool HasFigure(bool compressing) =>
-        (SureSavedBytes > 0 && !(compressing && SureSavedFraction < SavingRule.NothingToGain)) || SureToGrow(compressing);
+    /// <summary>Whether there's a figure to show for it: what it's sure to save, however little, as the minimum saving is what says whether
+    /// that's worth it, or what it would grow by when that's a fact about it (<see cref="SureToGrow"/>). Otherwise it says it saves nothing, at
+    /// the size it is, as on the Switch: 0 B, or a little below it from a margin that could go either way, only misled.</summary>
+    public bool HasFigure(bool compressing) => SureSavedBytes > 0 || SureToGrow(compressing);
 
     /// <summary>Growing by more than a sliver as a fact about it, which is shown as growing, rather than a first look's say. Compressing stores
     /// what it can't shrink as it is, and games a first look put over their size came to a few kilobytes less when compressed on a console.
@@ -81,8 +79,8 @@ internal static class SavingRule
     /// <summary>Whether the minimum has a say at all. If not, there's no need to analyze anything first.</summary>
     public static bool Applies(Options options) => options.Compress && options.MinSavingPercent > 0;
 
-    /// <summary>Sure to save less than this is nothing, whatever the minimum: it's within the margin of error. It goes by what it's sure to
-    /// save, as the list shows it, so no list shows a figure under it.</summary>
+    /// <summary>A first look sure to save less than this can't vouch for the game, which is measured before it's ticked (<see cref="NotSure"/>),
+    /// as on the Switch. Whatever it's then sure to save is shown and goes by the minimum: "nothing to gain" is for nothing at all.</summary>
     public const double NothingToGain = 0.005;
 
     /// <summary>
@@ -95,7 +93,7 @@ internal static class SavingRule
     /// <summary>Whether it's left alone as already as small as it gets, and the minimum, both go by what it's sure to save.</summary>
     public static bool WorthCompressing(SizeEstimate estimate, Options options)
     {
-        if (options.Compress && (estimate.AlreadyCompressed || estimate.SureSavedFraction < NothingToGain))
+        if (options.Compress && (estimate.AlreadyCompressed || estimate.SureSavedBytes <= 0))
             return false;
         return !Applies(options) || estimate.SureSavedFraction * 100 >= options.MinSavingPercent;
     }
@@ -108,7 +106,8 @@ internal static class SavingRule
     /// alone isn't: what compressing can't shrink is stored as it is, and such games, compressed, came to a few kilobytes less.
     /// </summary>
     public static bool NotSure(SizeEstimate estimate, Options options) =>
-        options.Compress && !estimate.Measured && !estimate.AlreadyCompressed && !WorthCompressing(estimate, options) && !estimate.SureToGrow(options.Compress);
+        options.Compress && !estimate.Measured && !estimate.AlreadyCompressed && !estimate.SureToGrow(options.Compress)
+        && (estimate.SureSavedFraction < NothingToGain || !WorthCompressing(estimate, options));
 
     /// <summary>What the command line says about a game a first look can't vouch for, as a reason a sentence can go on with.</summary>
     public static string NotSureNote(Options options) => Applies(options)
@@ -117,7 +116,7 @@ internal static class SavingRule
 
     /// <summary>Whether it's left out by the minimum alone: compressing it saves something, less than that.</summary>
     public static bool UnderMinimum(SizeEstimate estimate, Options options) =>
-        Applies(options) && !estimate.AlreadyCompressed && estimate.SavedBytes >= 0 && estimate.SureSavedFraction >= NothingToGain
+        Applies(options) && !estimate.AlreadyCompressed && estimate.SavedBytes >= 0 && estimate.SureSavedBytes > 0
         && estimate.SureSavedFraction * 100 < options.MinSavingPercent;
 
     public static string Reason(SizeEstimate estimate, Options options)
@@ -128,8 +127,8 @@ internal static class SavingRule
             return estimate.ByMakers ? "compressed by its developer"
                 : estimate.FreedBytes > 0 ? $"already compressed, {ProgressReporter.Format(estimate.FreedBytes)} smaller than it was" : "nothing to gain: it's already as small as it gets";
         // Growing by less than compressing ever makes anything grow is only as small as it gets: "would grow by 0%" says nothing. So is growing
-        // more on a first look's say alone (SizeEstimate.SureToGrow), and being sure to save less than the margin of error.
-        if (estimate.SureSavedFraction < NothingToGain && !estimate.SureToGrow(options.Compress))
+        // more on a first look's say alone (SizeEstimate.SureToGrow), and being sure to save nothing at all.
+        if (estimate.SureSavedBytes <= 0 && !estimate.SureToGrow(options.Compress))
             return "nothing to gain: it's already as small as it gets";
         if (estimate.SavedBytes < 0)
             return Applies(options) ? $"would grow by {-estimate.SavedFraction * 100:0}%, below the {options.MinSavingPercent}% minimum" : $"would grow by {-estimate.SavedFraction * 100:0}%";

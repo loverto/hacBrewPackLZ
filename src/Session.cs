@@ -121,11 +121,11 @@ internal enum GamesShown { ToDo, Done, Everything }
 internal sealed record JobSnapshot(SessionActivity Kind, bool Repacking, bool Running, bool Stopped, int Count, int Done, int Failed, int LeftOut,
     long BeforeBytes, long? AfterBytes, double Overall, double? SecondsLeft, long SavedBytes, TimeSpan Elapsed, string[] Said)
 {
-    /// <summary>"Compressing", "Repacking" or "Extracting".</summary>
-    public string Doing => Kind == SessionActivity.Extracting ? "Extracting" : Repacking ? "Repacking" : "Compressing";
+    /// <summary>"Compressing", "Repacking", "Extracting" or "Checking".</summary>
+    public string Doing => Kind == SessionActivity.Extracting ? "Extracting" : Kind == SessionActivity.Verifying ? "Checking" : Repacking ? "Repacking" : "Compressing";
 
-    /// <summary>"Compressed", "Repacked" or "Extracted".</summary>
-    public string Did => Kind == SessionActivity.Extracting ? "Extracted" : Repacking ? "Repacked" : "Compressed";
+    /// <summary>"Compressed", "Repacked", "Extracted" or "Checked".</summary>
+    public string Did => Kind == SessionActivity.Extracting ? "Extracted" : Kind == SessionActivity.Verifying ? "Checked" : Repacking ? "Repacked" : "Compressed";
 
     public string Games => Count == 1 ? "1 game" : $"{Count} games";
 
@@ -222,6 +222,9 @@ internal sealed class Session : IUiSink, IDisposable
     private bool _jobShown;
     private SessionActivity _jobKind;
     private bool _jobRepacking;
+    /// <summary>What each game a check went through was before it, which it goes back to once the list is gone back to: a check says what it
+    /// found on its own view, and never undoes what another job did.</summary>
+    private Dictionary<string, TitleRow> _checkedBefore = [];
     private long _jobBefore;
     private long? _jobAfter;
     private readonly Stopwatch _jobClock = new();
@@ -264,8 +267,8 @@ internal sealed class Session : IUiSink, IDisposable
             CheckForUpdates(quietly: true);
     }
 
-    /// <summary>What's to do, unless compressed games aren't to be hidden, when it's everything.</summary>
-    private GamesShown StartingView() => Settings.Get("--showcompressed") == "1" ? GamesShown.Everything : GamesShown.ToDo;
+    /// <summary>The view the list was last on, as on the Switch: to do, the first time.</summary>
+    private GamesShown StartingView() => Settings.View switch { "done" => GamesShown.Done, "everything" => GamesShown.Everything, _ => GamesShown.ToDo };
 
     /// <summary>On a thread of its own, as it has nothing to do with whatever else is going on.</summary>
     public void CheckForUpdates(bool quietly = false)
@@ -431,7 +434,7 @@ internal sealed class Session : IUiSink, IDisposable
     private string[] JobSaidLocked(List<TitleRow> rows)
     {
         var made = rows.Where(r => r.State == RowState.Done).ToList();
-        if (made.Count == 0)
+        if (made.Count == 0 || _jobKind == SessionActivity.Verifying)
             return [];
         if (_jobKind == SessionActivity.Extracting)
             return _lastOutput is { } last && Path.GetDirectoryName(last) is { Length: > 0 } where ? [$"The extracted files are in {where}."] : [];
@@ -461,8 +464,8 @@ internal sealed class Session : IUiSink, IDisposable
         return _overallShown;
     }
 
-    /// <summary>To do, Done or Everything, until the program closes. Hide compressed games, in the options, is which one it starts on.
-    /// Choosing one goes back to the list from a job that's over. While one runs, it's what's on show.</summary>
+    /// <summary>To do, Done or Everything, which the list opens on next time too, as on the Switch. Choosing one goes back to the list from a
+    /// job that's over. While one runs, it's what's on show.</summary>
     public void SetView(GamesShown view)
     {
         lock (_gate)
@@ -470,8 +473,10 @@ internal sealed class Session : IUiSink, IDisposable
             if (JobRunningLocked() || (_view == view && !_jobShown))
                 return;
             _view = view;
-            _jobShown = false;
+            LeaveJobViewLocked();
         }
+        Settings.View = view switch { GamesShown.Done => "done", GamesShown.Everything => "everything", _ => "todo" };
+        Settings.Save();
         Notify();
     }
 
@@ -482,7 +487,7 @@ internal sealed class Session : IUiSink, IDisposable
         {
             if (!_jobShown || JobRunningLocked())
                 return;
-            _jobShown = false;
+            LeaveJobViewLocked();
         }
         Notify();
     }
@@ -491,7 +496,19 @@ internal sealed class Session : IUiSink, IDisposable
     private void EndJobViewLocked()
     {
         if (!JobRunningLocked())
-            _jobShown = false;
+            LeaveJobViewLocked();
+    }
+
+    /// <summary>Back to the list from a job's view: what a check went through is as it was before it.</summary>
+    private void LeaveJobViewLocked()
+    {
+        _jobShown = false;
+        if (_checkedBefore.Count == 0)
+            return;
+        _rows = _rows.Select(r => _checkedBefore.TryGetValue(r.Key, out var before)
+            ? r with { State = before.State, DoneAs = before.DoneAs, OutputPath = before.OutputPath, OutputBytes = before.OutputBytes, Failure = before.Failure }
+            : r).ToList();
+        _checkedBefore = [];
     }
 
     /// <summary>Called as a job starts: its games, in the order it'll do them, are what's on show from now on.</summary>
@@ -582,6 +599,7 @@ internal sealed class Session : IUiSink, IDisposable
             _jobs.Clear();
             _jobKeys.Clear();
             _jobShown = false;
+            _checkedBefore = [];
             _summary = null;
             _lastOutput = null;
             _bestFirst = false;
@@ -655,17 +673,6 @@ internal sealed class Session : IUiSink, IDisposable
     {
         if (flag is "--noautoupdate" or ProblemReports.Flag)
             return;
-        if (flag == "--showcompressed")
-        {
-            // It says which view the list starts on, so changing it shows that view now.
-            lock (_gate)
-            {
-                _view = StartingView();
-                EndJobViewLocked();
-            }
-            Notify();
-            return;
-        }
         if (flag == "--showunusable")
         {
             Notify();
@@ -778,13 +785,39 @@ internal sealed class Session : IUiSink, IDisposable
         });
     }
 
+    /// <summary>What the ticked games save worked out afresh, as the Switch's "Analyze the ticked games again" does: what was known about them
+    /// is forgotten, and a thorough analysis reads them in full again too. False if none is ticked, or something else is running.</summary>
+    public bool AnalyzeAgain()
+    {
+        GiveWay();
+        lock (_gate)
+        {
+            if (_activity != SessionActivity.Idle || !_rows.Any(r => r.Selected && !r.IsDone(BatchMode.Convert)))
+                return false;
+            _rows = _rows.Select(r => r.Selected && !r.IsDone(BatchMode.Convert)
+                ? r with
+                {
+                    Estimate = null, BelowMinimum = null, NotSure = false,
+                    State = r.State == RowState.Failed ? RowState.Ready : r.State, Failure = r.State == RowState.Failed ? null : r.Failure,
+                }
+                : r).ToList();
+        }
+        Notify();
+        return Analyze();
+    }
+
     /// <summary>Whether a thorough analysis has games left to read in full, which Analyze goes on with.</summary>
     public bool CanMeasure => TryReadOptions() is { Measure: true, Compress: true } && ToMeasure().Count > 0;
 
-    public bool Compress()
+    /// <summary>The ticked games, or the one game with this key, as its own page and its menu ask for, whether it's ticked or not.</summary>
+    private List<TitleRow> RowsFor(string? only, Func<TitleRow, bool> fits) =>
+        CurrentRows().Where(r => (only is null ? r.Selected : r.Key == only) && fits(r)).ToList();
+
+    /// <param name="only">The one game to compress, as Compress this game asks: it's done as if ticked by hand.</param>
+    public bool Compress(string? only = null)
     {
         // Only what's ticked: a game a first look can't vouch for is ticked once a thorough analysis finds it worth it.
-        var rows = CurrentRows().Where(r => r.Selected && !r.IsDone(BatchMode.Convert)).ToList();
+        var rows = RowsFor(only, r => !r.IsDone(BatchMode.Convert));
         if (rows.Count == 0)
             return false;
         return Begin(SessionActivity.Compressing, () => ShowJobLocked(SessionActivity.Compressing, rows), () =>
@@ -796,13 +829,14 @@ internal sealed class Session : IUiSink, IDisposable
                 // A title nobody has analyzed yet gets its answer now, so the time isn't spent on one that gains too little. What's already
                 // compressed never needs doing again, whoever ticked it. One a first look can't vouch for is read in full first, writing nothing,
                 // and done only if that finds it worth it. One ticked by hand is done whatever it saves.
-                bool judging = options.Compress && !row.ChosenByHand && (SavingRule.Applies(options) || row.Estimate is not null);
+                bool byHand = row.ChosenByHand || only is not null;
+                bool judging = options.Compress && !byHand && (SavingRule.Applies(options) || row.Estimate is not null);
                 if (judging || (options.Compress && row.IsCompressed))
                 {
                     var estimate = row.Estimate ?? EstimateRow(jobs, row, options);
                     if (!row.IsFolder && SavingRule.NotSure(estimate, options))
                         estimate = MeasureRow(jobs, row, options);
-                    if (!SavingRule.WorthCompressing(estimate, options) && (!row.ChosenByHand || estimate.AlreadyCompressed))
+                    if (!SavingRule.WorthCompressing(estimate, options) && (!byHand || estimate.AlreadyCompressed))
                     {
                         _leftOut++;
                         Ui.Warn($"Left out: {SavingRule.Reason(estimate, options)}");
@@ -871,9 +905,10 @@ internal sealed class Session : IUiSink, IDisposable
             _rows = _bestFirst ? BestFirst(_rows) : _rows;
     }
 
-    public bool Extract()
+    /// <param name="only">The one game to extract, as Extract this game asks.</param>
+    public bool Extract(string? only = null)
     {
-        var rows = CurrentRows().Where(r => r.Selected && !r.IsFolder && !r.IsDone(BatchMode.Extract)).ToList();
+        var rows = RowsFor(only, r => !r.IsFolder && !r.IsDone(BatchMode.Extract));
         if (rows.Count == 0)
             return false;
         return Begin(SessionActivity.Extracting, () => ShowJobLocked(SessionActivity.Extracting, rows), () =>
@@ -893,6 +928,31 @@ internal sealed class Session : IUiSink, IDisposable
                 lock (_gate)
                     _lastOutput = path;
                 return r => r with { State = RowState.Done, DoneAs = BatchMode.Extract, OutputPath = path, OutputBytes = bytes };
+            }, summarize: true);
+        });
+    }
+
+    /// <summary>Reads all of each ticked game back, or the one given, to see it's whole, writing nothing (<see cref="GameCheck"/>). What each
+    /// game was before comes back once the list is gone back to.</summary>
+    /// <param name="only">The one game to check, as Check this game for damage asks.</param>
+    public bool Check(string? only = null)
+    {
+        var rows = RowsFor(only, r => !r.IsFolder);
+        if (rows.Count == 0)
+            return false;
+        return Begin(SessionActivity.Verifying, () =>
+        {
+            _checkedBefore = rows.ToDictionary(r => r.Key);
+            ShowJobLocked(SessionActivity.Verifying, rows);
+        }, () =>
+        {
+            var options = Settings.ToOptions(OptionUse.Convert);
+            string? spool = options.TempDir ?? (options.NspDirSet ? options.NspDir : null);
+            ForEachRow(rows, (jobs, row) =>
+            {
+                GameCheck.Run(jobs, spool);
+                Ui.Success($"{row.Name}: it's whole");
+                return r => r with { State = RowState.Done, DoneAs = BatchMode.Check, Failure = null };
             }, summarize: true);
         });
     }
@@ -922,16 +982,6 @@ internal sealed class Session : IUiSink, IDisposable
             folder = _gameFolders[row.Key];
         return folder.BuildOptions(Settings.ToOptions(OptionUse.Build));
     }
-
-    /// <summary>Checks a finished NSP. Comparing it with the folders it was built from is for the command line, which builds from folders.</summary>
-    public bool Verify(string path) => Begin(SessionActivity.Verifying, () =>
-    {
-        bool passed = Verifier.Check(path, RequireKeyset(), null, null) == 0;
-        string? first;
-        lock (_gate)
-            first = _log.FirstOrDefault(l => l.Level == UiLevel.Error)?.Text;
-        Finish(passed ? "All checks passed." : $"The NSP has problems: {first ?? "it failed a check"}", passed ? UiLevel.Success : UiLevel.Error);
-    });
 
     /// <summary>Shares every game on the list with a Switch until it's stopped, hidden ones too, as what to install is chosen on the Switch. Ticks
     /// are for what the PC does.</summary>
@@ -1001,9 +1051,11 @@ internal sealed class Session : IUiSink, IDisposable
         Notify();
     }
 
-    /// <summary>Compressing, writing or extracting, which is most of the time a game takes. Reading it to check it is the rest.</summary>
+    /// <summary>Compressing, writing or extracting, which is most of the time a game takes, or reading it through for a check, which is all of
+    /// it. Reading what's written to check it is the rest.</summary>
     private static bool IsMainStep(string label) =>
-        label.StartsWith("Compressing", StringComparison.Ordinal) || label.StartsWith("Writing", StringComparison.Ordinal) || label.StartsWith("Extracting", StringComparison.Ordinal);
+        label.StartsWith("Compressing", StringComparison.Ordinal) || label.StartsWith("Writing", StringComparison.Ordinal) || label.StartsWith("Extracting", StringComparison.Ordinal)
+        || label == GameCheck.Reading || label.StartsWith("Hashing", StringComparison.Ordinal);
 
     public void ProgressDone(string label, TimeSpan elapsed)
     {
@@ -1054,7 +1106,7 @@ internal sealed class Session : IUiSink, IDisposable
             if (_activity != SessionActivity.Idle)
                 return false;
             if (activity != SessionActivity.Reading)
-                _jobShown = false;
+                LeaveJobViewLocked();
             starting?.Invoke();
             _activity = activity;
             _progress = null;
@@ -1145,6 +1197,16 @@ internal sealed class Session : IUiSink, IDisposable
                 return string.Join(", ", found) + ".";
             }
         }
+        bool checking;
+        lock (_gate)
+            checking = _activity == SessionActivity.Verifying;
+        if (checking)
+        {
+            string elapsedText = ProgressReporter.FormatElapsed(elapsed);
+            return failures == 0 ? $"Every game read back as it should, in {elapsedText}."
+                : failures == 1 ? $"One game didn't read back as it should, in {elapsedText}."
+                : $"{failures} games didn't read back as they should, in {elapsedText}.";
+        }
         int done;
         long saved;
         string verb;
@@ -1178,6 +1240,7 @@ internal sealed class Session : IUiSink, IDisposable
                 SessionActivity.Sending => "Stopped sending to the Switch.",
                 SessionActivity.Compressing => "Stopped. Nothing was left half written.",
                 SessionActivity.Measuring => "Stopped. What's measured so far is kept.",
+                SessionActivity.Verifying => "Stopped. Checking changes nothing.",
                 _ => "Stopped.",
             };
         }
@@ -1252,6 +1315,29 @@ internal sealed class Session : IUiSink, IDisposable
                 _rows[index] = change(_rows[index]);
         }
         Notify();
+    }
+
+    /// <summary>The keys, loaded the first time they're needed, for whatever opens a game besides the jobs, as Look inside does.</summary>
+    public Keyset Keys() => RequireKeyset();
+
+    /// <summary>Takes the ticked games off the list, as Take them off the list does.</summary>
+    public void RemoveTicked()
+    {
+        lock (_gate)
+        {
+            if (_activity != SessionActivity.Idle)
+                return;
+            EndJobViewLocked();
+            var ticked = _rows.Where(r => r.Selected).ToList();
+            foreach (var row in ticked)
+            {
+                _files.RemoveAll(f => row.Files.Contains(f, LocalNames.PathComparer));
+                _folders.RemoveAll(f => row.Files.Contains(f, LocalNames.PathComparer));
+            }
+            _rows.RemoveAll(r => r.Selected);
+            _reloadNeeded = true;
+        }
+        StartReading();
     }
 
     private Keyset RequireKeyset()

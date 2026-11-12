@@ -21,9 +21,10 @@ internal static class Help
     public static readonly Topic[] Topics =
     [
         new("A game won't start",
-            "Compressed games need firmware 12.0.0 or newer on the Switch, and sigpatches. Without them, the console says the game is damaged or asks for a system update.\n\n" +
+            "Compressed games need sigpatches, and system version 12.0.0 or newer on the Switch. Without them, the console says the game is damaged or asks for a system update.\n\n" +
             "An official update installed over a compressed game stops it starting, as an update only fits the original game it was made for. The Switch app makes it part of the game, which is on Installed games there, to do. Or remove the update, and give it to this app along with the compressed game.\n\n" +
             "A game version 1.4.3 or older made from one that's only whole with its update can ask for an update and not start, though it's whole. The Switch app's overview says so, and Fix there puts it right. Or compress the original game and its update again, and install that.\n\n" +
+            "A copy the Switch app compressed in version 1.5.0 test 2 or older, of a game an installer such as DBI or sphaira had let start on an older system, can ask for a system update. The overview says so too, and Fix puts that right as well.\n\n" +
             "If it's none of these, report the problem, with the game and the error code.",
             "a-game-wont-start"),
         new("Updating a compressed game",
@@ -31,7 +32,7 @@ internal static class Help
             "To stop the console updating games by itself, turn off Auto-Update Software in its System Settings, under System.",
             "updating-a-game"),
         new("A key is missing",
-            "\"Not in the keyset\" means your keys are older than the game. Update the Switch's firmware, run Lockpick_RCM again, and use the new prod.keys.",
+            "\"Not in the keyset\" means your keys are older than the game. Update the Switch's system version, run Lockpick_RCM again, and use the new prod.keys.",
             "missing-keys"),
         new("A ticket is missing",
             "\"Needs a title key\" or \"personalized ticket\" means the game's ticket isn't in the file. Use a copy of the game that has its ticket, which most dumping tools can include.",
@@ -43,7 +44,7 @@ internal static class Help
             "Use Send to Switch, and open hacBrewPackLZ on the Switch, on the same Wi-Fi. The games come up on its Game files: tick them and press X. A USB cable works too. From Windows, it needs the WinUSB driver from Zadig. From a Mac, it needs libusb: brew install libusb. From Linux, it needs libusb, which nearly every Linux has, and this rule, once, so your user can use the Switch: echo 'SUBSYSTEM==\"usb\", ATTRS{idVendor}==\"057e\", ATTRS{idProduct}==\"3000\", MODE=\"0666\"' | sudo tee /etc/udev/rules.d/70-hacbrewpacklz.rules, then sudo udevadm control --reload-rules && sudo udevadm trigger",
             "sending-games-to-the-switch"),
         new("Where things are",
-            "Compressed games go beside the originals, ending in [LZ4].nsp, unless the options say somewhere else. A report goes on the desktop, or is shared on Android.",
+            "Compressed games go beside the originals, ending in [LZ4].nsp, unless the options say somewhere else. What Look inside saves goes in Files from games, beside the game, or on Android where Save to… puts it. A report goes on the desktop, or is shared on Android.",
             "where-things-are"),
     ];
 
@@ -57,8 +58,9 @@ internal static class Help
         return Has("file system it was writing to is damaged") ? "The SD card's file system is damaged. Check it on a PC."
             : Has("(2001-0123)") ? "The SD card stopped answering. Open the app again."
             : Has("(2001-0106)") || Has("(2001-0105)") ? "The SD card was busy. Try again."
-            // Before anything the firmware's own error, which follows, could be taken for.
-            : Has("firmware won't read compressed games") ? "This console's firmware can't read compressed games."
+            // Before anything the firmware's own error, which follows, could be taken for. The words before 1.6 too, as a report from an older
+            // version still says them.
+            : Has("can't start compressed games yet") || Has("firmware won't read compressed games") ? "This console can't start compressed games yet."
             : Has("doesn't read back the same") ? "The SD card may be failing. Check it on a PC."
             : Has("differently from") ? "The new copy didn't come out right, so the original stays."
             : Has("isn't a readable NCA3") || Has("header_key") ? "Your keys can't open this game."
@@ -115,7 +117,7 @@ internal static class Help
         bool Has(string text) => failure.Contains(text, StringComparison.Ordinal);
         string? next =
             Has("isn't a readable NCA3") || Has("header_key") ? "Your keys may not be your console's, or may be damaged: dump them again with Lockpick_RCM."
-            : Has("not in the keyset") || Has("not in your keys") ? "Update the Switch's firmware, then dump your keys again with Lockpick_RCM."
+            : Has("not in the keyset") || Has("not in your keys") ? "Update the Switch's system version, then dump your keys again with Lockpick_RCM."
             : Has("needs a title key") || Has("personalized ticket") ? "Use a copy of the game that has its ticket."
             : Has("doesn't belong to this base game") ? "If the game was compressed or repacked with an earlier update in it, give that update's file too, or the original game."
             : Has("BKTR") || Has("damaged") || Has("doesn't match") || Has("lies outside the file") || Has("cut short")

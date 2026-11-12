@@ -9,6 +9,8 @@ internal enum BatchMode
     Analyze,
     Convert,
     Extract,
+    /// <summary>Read all of it back to see it's whole, writing nothing.</summary>
+    Check,
 }
 
 /// <summary>Convert and extract several inputs. One failed title doesn't stop the rest.</summary>
@@ -47,15 +49,17 @@ internal static class Batch
             else
                 mode = chosen.Value;
         }
-        // A game folder is what extracting makes already.
-        if (mode == BatchMode.Extract && folders.Count > 0)
+        // A game folder is what extracting makes already, and has nothing packed in it to read back.
+        if (mode is BatchMode.Extract or BatchMode.Check && folders.Count > 0)
         {
-            Ui.Info($"{folders.Count} game folder(s) left out: they're extracted already");
+            Ui.Info(mode == BatchMode.Extract ? $"{folders.Count} game folder(s) left out: they're extracted already"
+                : $"{folders.Count} game folder(s) left out: only game files are checked");
             folders.Clear();
         }
 
         var converter = mode == BatchMode.Convert ? new TitleConverter(options, keyset) : null;
         var extractor = mode == BatchMode.Extract ? new TitleExtractor(options) : null;
+        string? spool = options.TempDir ?? (options.NspDirSet ? options.NspDir : null);
         int failures = 0;
         int leftOut = 0;
         var clock = Stopwatch.StartNew();
@@ -66,6 +70,12 @@ internal static class Batch
             Ui.Heading($"[{i + 1}/{set.Jobs.Count}] {job.Describe()}");
             try
             {
+                if (mode == BatchMode.Check)
+                {
+                    GameCheck.Run([job], spool);
+                    Ui.Success("It's whole: it read back as it should");
+                    continue;
+                }
                 if (converter is not null && job.IsOwnOutput && options.Compress)
                 {
                     leftOut++;
@@ -171,7 +181,10 @@ internal static class Batch
             ProblemReports.SendWaiting(inBackground: false);
 
         Ui.Info("");
-        string summary = Summary(clock.Elapsed, titles, failures, leftOut);
+        string summary = mode == BatchMode.Check
+            ? $"Finished in {ProgressReporter.FormatElapsed(clock.Elapsed)}: " + (failures == 0 ? "every game read back as it should."
+                : failures == 1 ? "one game didn't read back as it should." : $"{failures} games didn't read back as they should.")
+            : Summary(clock.Elapsed, titles, failures, leftOut);
         if (failures == 0)
             Ui.Success(summary);
         else
@@ -253,7 +266,8 @@ internal static class Batch
         Ui.Info("");
         while (true)
         {
-            Console.Write(compressing ? "[C]ompress to NSP, [A]nalyze the size, [E]xtract the files, or [Q]uit? (default C): " : "[C] Repack to NSP, [A]nalyze the size, [E]xtract the files, or [Q]uit? (default C): ");
+            Console.Write(compressing ? "[C]ompress to NSP, [A]nalyze the size, [E]xtract the files, check for [D]amage, or [Q]uit? (default C): "
+                : "[C] Repack to NSP, [A]nalyze the size, [E]xtract the files, check for [D]amage, or [Q]uit? (default C): ");
             string answer = (Console.ReadLine() ?? "").Trim();
             if (answer.Length == 0 || answer.Equals("c", StringComparison.OrdinalIgnoreCase))
                 return BatchMode.Convert;
@@ -261,6 +275,8 @@ internal static class Batch
                 return BatchMode.Analyze;
             if (answer.Equals("e", StringComparison.OrdinalIgnoreCase))
                 return BatchMode.Extract;
+            if (answer.Equals("d", StringComparison.OrdinalIgnoreCase))
+                return BatchMode.Check;
             if (answer.Equals("q", StringComparison.OrdinalIgnoreCase))
                 return null;
         }

@@ -74,7 +74,7 @@ internal static class OptionCatalog
     public static readonly OptionGroup Compression = new("Compression",
     [
         new("--nocompress", "Compress game data", OptionKind.Toggle, Rebuilds,
-            "Off, games are repacked just as they are, with an update on the list made part of its game and no ticket needed. That's quicker, and a game only comes out smaller if it had an update.")
+            "Off, games are repacked just as they are, with an update on the list made part of its game. That's quicker, and a game only comes out smaller if it had an update.")
         {
             Inverted = true, CommandHelp = "Store the RomFS uncompressed, like hacBrewPack",
         },
@@ -98,10 +98,10 @@ internal static class OptionCatalog
         },
     ]);
 
-    public static readonly OptionGroup Worthwhile = new("Which titles are worth it",
+    public static readonly OptionGroup Worthwhile = new("Which games are worth it",
     [
         new("--minsaving", "Minimum saving", OptionKind.Choice, OptionUse.Convert,
-            "Titles measured to save less than this go under Done, so the time goes where it gains the most. You can still tick them yourself.")
+            "Games measured to save less than this go under Done, so the time goes where it gains the most. You can still tick them yourself.")
         {
             Brief = "Leaves out games that save less",
             Choices = ["Off", "5%", "10%", "15%", "20%", "25%", "30%", "40%", "50%"], Default = "5%", DefaultApplies = true,
@@ -115,20 +115,15 @@ internal static class OptionCatalog
             CommandHelp = "Read in full, writing nothing, the titles a first look can't vouch for, so analyze says what they save and convert compresses those worth it. Otherwise convert leaves them out",
         },
         new("--hidesmall", "Hide games under 1 MB", OptionKind.Toggle, OptionUse.Convert | OptionUse.Extract,
-            "Leaves out games that small with no update or DLC, like forwarders, which aren't worth listing.")
+            "Leaves out games that small with no update or DLC, like shortcuts to homebrew apps on the HOME Menu, which aren't worth listing.")
         {
             Default = "1", DefaultApplies = true,
-            CommandHelp = "Leave out games under 1 MB with no update or DLC, like forwarders. On to begin with on the home screen and in the GUI",
+            CommandHelp = "Leave out games under 1 MB with no update or DLC, like shortcuts to homebrew apps (forwarders). On to begin with on the home screen and in the GUI",
         },
         new("--showunusable", "Hide files that can't be used", OptionKind.Toggle, 0,
             "Leaves off what's to do what going through folders turned up that can't be used, like files that aren't games or can't be read. Everything, at the top of the list, still has them. A file added by itself always says what's wrong with it.")
         {
             Inverted = true, CommandHelp = "On the home screen and in the GUI, list the files found in folders that can't be used",
-        },
-        new("--showcompressed", "Hide compressed games", OptionKind.Toggle, 0,
-            "Starts the list on what's still to do, leaving games that are already compressed, as when the copy this tool made is beside the original, under Done at the top of the list. Off, it starts on everything.")
-        {
-            Inverted = true, CommandHelp = "On the home screen and in the GUI, list games that are already compressed too",
         },
     ]);
 
@@ -154,7 +149,7 @@ internal static class OptionCatalog
             CommandHelp = "Set directory for what's read of a solid NSZ that has to be gone back to, default is the output nsp directory",
         },
         new("--verify", "Check each finished NSP", OptionKind.Toggle, Rebuilds,
-            "Reads the NSP back and checks every hash, block and table. Takes a while longer.")
+            "Reads the new file back and checks all of it. Takes a while longer.")
         {
             Brief = "Reads each one back to check it",
         },
@@ -297,7 +292,7 @@ internal static class OptionCatalog
 
     public static readonly OptionGroup Updates = new("Updates",
     [
-        new("--noautoupdate", "Automatic updates", OptionKind.Toggle, 0,
+        new("--noautoupdate", "Keep this app up to date", OptionKind.Toggle, 0,
             "Each time it opens, it looks for a newer version and installs it. Whatever it gets has to carry the right signature.")
         {
             Inverted = true, CommandHelp = "On the home screen and in the GUI, don't look for a newer version when opening",
@@ -314,7 +309,7 @@ internal static class OptionCatalog
     public static readonly OptionGroup[] Groups = [Compression, Worthwhile, Output, Keys, Versions, BuildFolders, BuildTitle, Updates];
 
     /// <summary>Looks for a newer version there and then. The command line has the update command instead.</summary>
-    public static readonly OptionSpec CheckForUpdates = new("check-for-updates", "Check for updates", OptionKind.Action, 0,
+    public static readonly OptionSpec CheckForUpdates = new("check-for-updates", "Check for a new version", OptionKind.Action, 0,
         "Looks for a newer version now, and installs it if there is one.")
     {
         Verb = "Check now",
@@ -372,13 +367,13 @@ internal static class OptionCatalog
 
     /// <summary>What it is, in a sentence. The welcome says this, then what most people don't know, then what to watch out for.</summary>
     public const string WelcomeIntro =
-        "Stores games compressed, in the form the firmware itself reads: they take less room and play the same. Your own files are never changed.";
+        "Stores games compressed, in a form the Switch itself reads: they take less room and play the same. Your own files are never changed.";
 
     /// <summary>What most people don't know, and the one thing the welcome makes stand out.</summary>
     public const string WelcomeTip = "Sending games to a Switch? No need to compress them first: the Switch app does it as it installs them.";
 
     public const string WelcomeWarning =
-        "Compressed games need firmware 12.0.0 or newer and sigpatches, and official updates won't install over them.";
+        "Compressed games need sigpatches and system version 12.0.0 or newer. Official updates won't install over them.";
 
     public const string WelcomeLater = "All of this can be changed later, under Options.";
 
@@ -433,9 +428,12 @@ internal static class HelpText
 
         lines.Add(("Usage", UiLevel.Heading));
         Command("hacbrewpacklz", "Open the home screen when double clicked, or build an NSP from folders in a command window.");
-        Command("hacbrewpacklz convert [options] <file or folder>...", "Rebuild NSP, NSZ, XCI or XCZ files as compressed NSPs.");
+        Command("hacbrewpacklz compress [options] <file or folder>...", "Rebuild NSP, NSZ, XCI or XCZ files as compressed NSPs. convert does the same.");
         Command("hacbrewpacklz analyze [options] <file or folder>...", "Show how large the result would be, without writing anything. With no inputs, the folders of a build.");
         Command("hacbrewpacklz extract [options] <file or folder>...", "Extract NSP, NSZ, XCI or XCZ files to folders.");
+        Command("hacbrewpacklz check [options] <file or folder>...", "Check games for damage by reading all of each back through its hashes, writing nothing, as the Switch checks a game.");
+        Command("hacbrewpacklz details [-k <keyset>] [--measure] <game file> [its update and DLC]...", "What there is to know about a game, as Details shows it on the screens: what compressing it would make of it, what's in it, the file and what it needs.");
+        Command("hacbrewpacklz look [-k <keyset>] <game file> [folder or file inside it] [--all] [--save [--to <folder>]]", "What's inside a game, a folder at a time, as Look inside shows it: a file is shown as text, said to be a picture, or shown as its first bytes. --all lists every file under it, a line each. --save saves it, or all of the game, to Files from games beside the game, or in --to.");
         Command("hacbrewpacklz verify -k <keyset> <file.nsp> [--romfsdir <dir>] [--exefsdir <dir>]", "Check a finished NSP, and compare it with folders if given.");
         Command("hacbrewpacklz send <file or folder>...", "Share NSP, NSZ, XCI or XCZ files, or folders of games, with hacBrewPackLZ on a Switch, over the network or a USB cable, so it can install them. Takes no options. Runs until Ctrl+C.");
         Command("hacbrewpacklz menu", "Open the home screen. Running it with nothing after it does too.");
@@ -500,8 +498,12 @@ internal sealed class Settings
                 string flag = eq > 0 ? line[..eq] : line;
                 string value = eq > 0 ? line[(eq + 1)..] : "1";
                 // What only the command line goes by is dropped, should an earlier version have saved it.
-                if (flag is WelcomedKey or ProblemsAskedKey || (OptionCatalog.AllOptions.Any(o => o.Flag == flag) && !OptionCatalog.CommandLineOnly.Contains(flag)))
+                if (flag is WelcomedKey or ProblemsAskedKey or ViewKey || (OptionCatalog.AllOptions.Any(o => o.Flag == flag) && !OptionCatalog.CommandLineOnly.Contains(flag)))
                     settings._values[flag] = value;
+                // Hide compressed games, which said which view the list started on, has given way to the view it was last on: turned off, the
+                // list started on everything, and does the once more.
+                else if (flag == "--showcompressed" && value == "1")
+                    settings._values.TryAdd(ViewKey, "everything");
             }
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
@@ -580,6 +582,14 @@ internal sealed class Settings
 
     private const string WelcomedKey = "welcomed";
     private const string ProblemsAskedKey = "problemsasked";
+    private const string ViewKey = "view";
+
+    /// <summary>The view the list was last on, which it opens on next time, as on the Switch: "todo" to begin with, "done" or "everything".</summary>
+    public string View
+    {
+        get => _values.GetValueOrDefault(ViewKey, "todo");
+        set => _values[ViewKey] = value;
+    }
 
     /// <summary>The answer to the question asked the once: sending them, or not, and not asking again.</summary>
     public void AnswerAboutProblems(bool send)

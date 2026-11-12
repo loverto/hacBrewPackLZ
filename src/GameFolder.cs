@@ -113,8 +113,9 @@ internal sealed class GameFolder
             {
                 foreach (var child in new DirectoryInfo(folder).EnumerateDirectories())
                 {
-                    // A link back up would go round forever.
-                    if (!child.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                    // A link back up would go round forever. What's been saved from inside games is a few of their parts, never a game, and
+                    // could pass for one or end up mixed into an extraction of one.
+                    if (!child.Attributes.HasFlag(FileAttributes.ReparsePoint) && !string.Equals(child.Name, GameInside.FilesFromGames, StringComparison.OrdinalIgnoreCase))
                         pending.Push(child.FullName);
                 }
             }
