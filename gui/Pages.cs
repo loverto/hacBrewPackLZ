@@ -16,6 +16,9 @@ internal abstract class Page(MainWindow window)
     /// <summary>Whether Back and Esc leave it. The welcome only goes with Start.</summary>
     public virtual bool CanGoBack => true;
 
+    /// <summary>Back and Esc go somewhere other than the list: Look inside goes back to the game's Details. False to go to the list.</summary>
+    public virtual bool GoBack() => false;
+
     /// <summary>Its buttons, by name, for the tests. See <see cref="TestLayout"/>.</summary>
     public virtual (string name, Widget widget)[] Named => [];
 

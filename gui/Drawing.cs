@@ -33,6 +33,22 @@ internal static class Fonts
     public static readonly Font Hero = new(18, Semibold);
 
     public static Font Icon(int size) => new(size, IconFamily);
+
+    /// <summary>For text and bytes inside a game, every character as wide as the others, as on the Switch.</summary>
+    public static readonly Font Mono = new(13, "Consolas");
+}
+
+/// <summary>What a game saves, on its bar: one green, stronger the more it saves, as on the Switch. A saving of 10% or less is the quietest,
+/// one of 60% or more the strongest, brighter on dark and deeper on light, so the bigger saving always stands out more from the track.</summary>
+internal static class SavingColor
+{
+    public static Rgb For(double saved)
+    {
+        double strength = Math.Clamp((saved - 0.10) / 0.50, 0, 1);
+        var (quiet, strong) = Theme.IsDark ? (Rgb.Hex(0x277448), Rgb.Hex(0x34C778)) : (Rgb.Hex(0x84C296), Rgb.Hex(0x189652));
+        byte Mix(byte a, byte b) => (byte)Math.Round(a + (b - a) * strength);
+        return new Rgb(Mix(quiet.R, strong.R), Mix(quiet.G, strong.G), Mix(quiet.B, strong.B));
+    }
 }
 
 /// <summary>Glyphs from Segoe MDL2 Assets, which every Windows 10 and 11 has.</summary>
@@ -354,6 +370,46 @@ internal sealed class Picture : IDisposable
             release(stream);
         }
     }
+
+    /// <summary>
+    /// A picture as big as it is, or smaller to fit, keeping its shape; one smaller than the room is made bigger by whole steps, up to four
+    /// times, so it stays sharp, as on the Switch. Null if it isn't a picture GDI+ can read.
+    /// </summary>
+    public static unsafe Picture? DecodeFitted(byte[] data, int maxWidth, int maxHeight, out int width, out int height)
+    {
+        width = height = 0;
+        IntPtr stream = Win32.SHCreateMemStream(data, (uint)data.Length);
+        if (stream == IntPtr.Zero)
+            return null;
+        try
+        {
+            if (Win32.GdipCreateBitmapFromStream(stream, out IntPtr full) != 0)
+                return null;
+            try
+            {
+                if (Win32.GdipGetImageWidth(full, out uint w) != 0 || Win32.GdipGetImageHeight(full, out uint h) != 0 || w == 0 || h == 0)
+                    return null;
+                (width, height) = ((int)w, (int)h);
+                double scale = w > maxWidth || h > maxHeight ? Math.Min((double)maxWidth / w, (double)maxHeight / h)
+                    : Math.Max(1, Math.Min(Math.Min(maxWidth / (int)w, maxHeight / (int)h), 4));
+                uint fitW = (uint)Math.Max(1, Math.Round(w * scale)), fitH = (uint)Math.Max(1, Math.Round(h * scale));
+                return Win32.GdipGetImageThumbnail(full, fitW, fitH, out IntPtr fitted, IntPtr.Zero, IntPtr.Zero) == 0 ? new Picture(fitted) { Width = (int)fitW, Height = (int)fitH } : null;
+            }
+            finally
+            {
+                Win32.GdipDisposeImage(full);
+            }
+        }
+        finally
+        {
+            var release = (delegate* unmanaged[Stdcall]<IntPtr, uint>)(*(*(void***)stream + 2));
+            release(stream);
+        }
+    }
+
+    /// <summary>The size it's kept at, for a picture made by <see cref="DecodeFitted"/>.</summary>
+    public int Width { get; private init; }
+    public int Height { get; private init; }
 
     public void Dispose()
     {

@@ -2,10 +2,10 @@ namespace HacBrewPackLz;
 
 /// <summary>The list on the main window: a title per row, then anything that couldn't be used, and then the notes. Along the top, what it shows:
 /// what's to do, what's done or everything, as on the Switch. A job has a view of its own: only its games, how each is going and then what came
-/// of it, with what it's doing along the top. Whatever a row has no room for, and what there is to know about a title, is behind the info button
-/// at the end of its row.</summary>
+/// of it, with what it's doing along the top. Everything about a game, and all that can be done to it, is its Details, behind the info button
+/// at the end of its row, a double click or Enter; a right click has what can be done to it.</summary>
 internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll, Action<TitleRow> remove, Action<InputIssue> removeIssue, Action<string> showOutput,
-    Action<string[], Rect> showNotes, Action<GamesShown> setView) : Widget
+    Action<TitleRow> openDetails, Action<TitleRow, Rect> gameMenu, Action<GamesShown> setView) : Widget
 {
     private const int TickColumn = 40;
     private const int TickSize = 18;
@@ -200,23 +200,34 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
             var control = ViewsControl();
             g.FillRound(control, control.H / 2f, Theme.IsDark ? p.Background : p.Hover);
             g.StrokeRound(control, control.H / 2f, p.Border);
+            // The one shown, filled in, sliding to it from the one before, as on the Switch.
+            int showing = Array.IndexOf(_views, _view);
+            if (showing >= 0)
+            {
+                double slid = Math.Clamp(_viewShown.Towards(showing, Window), 0, _views.Length - 1);
+                int from = (int)slid, to = Math.Min(from + 1, _views.Length - 1);
+                Rect a = ViewArea(from), b = ViewArea(to);
+                var on = a with { X = a.X + (int)Math.Round((b.X - a.X) * (slid - from)), W = a.W + (int)Math.Round((b.W - a.W) * (slid - from)) };
+                g.FillRound(on, on.H / 2f, Theme.IsDark ? p.Pressed : Rgb.Hex(0xFAFBFC));
+            }
             for (int i = 0; i < _views.Length; i++)
             {
                 var at = ViewArea(i);
                 bool shown = _views[i] == _view;
                 bool hovered = _hoverPart == Part.View && _hoverIndex == i && !_busy;
-                if (shown)
-                    g.FillRound(at, at.H / 2f, Theme.IsDark ? p.Pressed : Rgb.Hex(0xFAFBFC));
                 g.Text(ViewLabel(i), at, shown ? Fonts.Strong : Fonts.Body, shown || hovered ? p.Text : p.SubText, TextFlags.Line | TextFlags.Center);
             }
         }
         var header = new Rect(0, Bounds.Y, 0, S(HeaderHeight));
         if (columnNow > 0)
             g.Text("Now", header with { X = columnNow, W = S(ColumnNow) }, Fonts.Small, p.Faint, TextFlags.Line | TextFlags.Right);
-        g.Text("After", header with { X = columnAfter, W = S(ColumnAfter) }, Fonts.Small, p.Faint, TextFlags.Line | TextFlags.Right);
+        // Extracting and checking change no game's size, so what each came to has no heading over it.
+        bool sizeOnly = _job is { Kind: SessionActivity.Extracting or SessionActivity.Verifying };
+        if (!sizeOnly)
+            g.Text("After", header with { X = columnAfter, W = S(ColumnAfter) }, Fonts.Small, p.Faint, TextFlags.Line | TextFlags.Right);
         // Where what's saved is an estimate, it's what each is sure to save, and the column says so.
-        if (columnSaved > 0)
-            g.Text(_rows.Any(r => r.State != RowState.Done && r.Estimate is { AtLeast: true }) ? "Saves at least" : "Saved", header with { X = columnSaved, W = S(ColumnSaved) },
+        if (columnSaved > 0 && !sizeOnly)
+            g.Text(OnDone ? "Freed" : _rows.Any(r => r.State != RowState.Done && r.Estimate is { AtLeast: true }) ? "Saves at least" : "Saved", header with { X = columnSaved, W = S(ColumnSaved) },
                 Fonts.Small, p.Faint, TextFlags.Line | TextFlags.Right);
         g.Fill(new Rect(Bounds.X, Bounds.Y + S(HeaderHeight) - 1, Bounds.W, 1), p.Border);
 
@@ -284,7 +295,7 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
             return;
         }
         g.Icon(Glyph.Download, new Rect(Bounds.X, middle - S(96), Bounds.W, S(44)), 34, DropHover ? p.Accent : p.Faint);
-        g.Text("Drop game files or folders here", new Rect(Bounds.X, middle - S(48), Bounds.W, S(28)), Fonts.Hero, p.Text, TextFlags.Line | TextFlags.Center);
+        g.Text("Drop games here to compress, extract or check them", new Rect(Bounds.X, middle - S(48), Bounds.W, S(28)), Fonts.Hero, p.Text, TextFlags.Line | TextFlags.Center);
         g.Text("NSP, NSZ, XCI and XCZ, and game folders with exefs, romfs and control in them. Your originals are never changed.", new Rect(Bounds.X + S(20), middle - S(18), Bounds.W - S(40), S(22)), Fonts.Body, p.SubText, TextFlags.Line | TextFlags.Center);
     }
 
@@ -348,24 +359,34 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
         if (columnSaved > 0)
         {
             // How much smaller as a bar too, as the Switch shows it, once it's known, and for the game being done, how far it's got.
+            // On Done, what each game freed says it all, with no bar.
             double share = working ? StepFraction() ?? 0
+                : OnDone ? 0
                 : row.AfterBytes is { } afterBytes && row.InputBytes > 0 && row.State != RowState.Working && !(row.NotSure && row.State == RowState.Ready) ? 1 - (double)afterBytes / row.InputBytes : 0;
-            if (share > 0.005)
+            if (share > 0)
             {
                 g.Text(saved, numbers with { X = columnSaved, Y = r.Y + S(8), W = S(ColumnSaved), H = S(22) }, Fonts.Strong, shown ? savedColor : p.Faint, TextFlags.Line | TextFlags.Right);
                 var bar = new Rect(columnSaved + S(ColumnSaved) - S(56), r.Y + S(33), S(56), S(4));
+                // How far the game being done has got, or what a game saves, coloured from the left on a quiet track, as on the Switch: one
+                // green, stronger the more it saves. What it saves glides to a new figure.
+                double drawn = Math.Min(share, 1);
+                if (working)
+                    _barsShown.Remove(row.Key);
+                else
+                    drawn = BarShown(row.Key).Towards(drawn, Window);
                 g.FillRound(bar, bar.H / 2, p.Border);
-                g.FillRound(bar with { W = Math.Max(bar.H, (int)Math.Round(bar.W * Math.Min(share, 1))) }, bar.H / 2, shown ? savedColor : p.Faint);
+                g.FillRound(bar with { W = Math.Max(bar.H, (int)Math.Round(bar.W * drawn)) }, bar.H / 2,
+                    !shown ? p.Faint : working ? savedColor : SavingColor.For(drawn));
             }
             else
             {
+                _barsShown.Remove(row.Key);
                 g.Text(saved, numbers with { X = columnSaved, W = S(ColumnSaved) }, Fonts.Strong, shown ? savedColor : p.Faint, TextFlags.Line | TextFlags.Right);
             }
         }
 
-        // The info button is always there when there's something more to read, so it's seen without looking for it.
-        if (MoreAbout(row, detail.W).Length > 0)
-            PaintRowButton(g, InfoButton(r), Glyph.Info, hovered && _hoverPart == Part.Info);
+        // The info button is always there, so a game's Details are seen without looking for them.
+        PaintRowButton(g, InfoButton(r), Glyph.Info, hovered && _hoverPart == Part.Info);
         if (hovered && !_busy)
         {
             if (row.OutputPath is not null)
@@ -426,8 +447,8 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
         {
             var row = new Rect(Bounds.X, area.Y + ItemTop(i) - _scroll.Offset, Bounds.W, ItemHeight(i));
             yield return ($"said_{i}", NameArea(row, columnNow, columnAfter) with { Y = row.Y + S(29), H = S(18) }, Said(_rows[i]).text);
-            if (MoreAbout(_rows[i], DetailWidth()).Length > 0)
-                yield return ($"info_{i}", InfoButton(row), "");
+            yield return ($"info_{i}", InfoButton(row), "");
+            yield return ($"result_{i}", row, $"{Result(_rows[i]).after}|{Result(_rows[i]).saved}");
         }
     }
 
@@ -500,6 +521,9 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
             string? reason = row.BelowMinimum ?? (row.IsCompressed ? "already compressed" : null);
             return reason is null ? ("Not done", p.Faint) : ($"Left out: {reason}", p.Warn);
         }
+        // On Done, each game's own line, as that it saves nothing worth it goes without saying there, unless its developer compressed it.
+        if (OnDone)
+            return row.IsCompressed && row.Estimate?.ByMakers == true ? ("Compressed by its developer", p.Good) : (Capitalized(row.Detail), p.SubText);
         return (Capitalized(row.DetailWithEstimate), row.BelowMinimum is not null ? p.Warn : p.SubText);
     }
 
@@ -514,22 +538,12 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
 
     private double? StepFraction() => _step is { Total: > 0 } step ? (double)step.Done / step.Total : null;
 
-    /// <summary>What a row has no room for, to be read in full behind its info button: the line under its name when that's cut short, then
-    /// its notes, such as other copies of it that were left aside.</summary>
-    private string[] MoreAbout(TitleRow row, int detailWidth)
-    {
-        var more = new List<string>();
-        // What went wrong as it was said, which the line under the name only puts in a few plain words.
-        if (row.State == RowState.Failed && row.Failure is not null)
-            more.Add(row.Failure);
-        string said = Said(row).text;
-        if (Window.TextWidth(said, Fonts.Small) > detailWidth)
-            more.Add(said);
-        if (row.NotSure && row.State == RowState.Ready && _job is null)
-            more.Add(TitleRow.NotSureLong);
-        more.AddRange(row.Notes);
-        return more.ToArray();
-    }
+    /// <summary>Where the view shown is filled in, which slides to the next one shown.</summary>
+    private readonly Glide _viewShown = new();
+    /// <summary>Each game's bar as it's drawn, which glides to a new figure. One that goes comes back at its figure, as it was first shown.</summary>
+    private readonly Dictionary<string, Glide> _barsShown = [];
+
+    private Glide BarShown(string key) => _barsShown.TryGetValue(key, out var glide) ? glide : _barsShown[key] = new Glide();
 
     /// <summary>Where each view is in the control along the top, which is also what clicking it takes. Each is as wide as its words in
     /// bold, so nothing moves when another one is chosen.</summary>
@@ -598,13 +612,22 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
                 return ("", p.Accent, StepFraction() is { } fraction ? $"{fraction * 100:0}%" : "", p.Accent);
             case RowState.Working:
                 return ("Working…", p.Accent, "", p.Text);
+            case RowState.Failed when _job?.Kind == SessionActivity.Verifying:
+                return ("Damaged", p.Bad, "", p.Text);
             case RowState.Failed:
                 return ("Failed", p.Bad, "", p.Text);
             case RowState.Done when row.DoneAs == BatchMode.Extract:
                 return ("Extracted", p.Good, "", p.Text);
+            case RowState.Done when row.DoneAs == BatchMode.Check:
+                return ("Whole", p.Good, "", p.Text);
+            case RowState.Done when OnDone:
+                return (ProgressReporter.Format(row.OutputBytes), p.Good, row.OutputBytes < row.InputBytes ? ProgressReporter.Format(row.InputBytes - row.OutputBytes) : "", p.Good);
             case RowState.Done:
                 return (ProgressReporter.Format(row.OutputBytes), p.Good, Percent(row.InputBytes, row.OutputBytes), p.Good);
         }
+        // On Done, what compressing it freed, when it's known, as on the Switch, and nothing about what it would save.
+        if (OnDone)
+            return (ProgressReporter.Format(row.InputBytes), p.SubText, row.Estimate is { FreedBytes: > 0 } freed ? ProgressReporter.Format(freed.FreedBytes) : "", p.Good);
         // Sure to save nothing: the size it stays at, and that in words, rather than 0% or a hair over its size. Beside what compressing it
         // freed, "Nothing" alone would read as if it had saved nothing.
         var nothing = (ProgressReporter.Format(row.InputBytes), p.SubText, row.IsCompressed ? "Nothing more" : "Nothing", p.SubText);
@@ -619,6 +642,9 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
         string approximately = estimate.MarginBytes > 0 ? "~" : "";
         return (approximately + ProgressReporter.Format(estimate.MostBytes), p.Text, Percent(estimate.InputBytes, estimate.MostBytes), estimate.SavedBytes >= 0 ? p.Good : p.Warn);
     }
+
+    /// <summary>The list shows Done, where each game says what's become of it.</summary>
+    private bool OnDone => _view == GamesShown.Done && _job is null;
 
     public static string Percent(long before, long after)
     {
@@ -679,7 +705,7 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
                 return (i, Part.Remove);
             if (i < _rows.Length && _rows[i].OutputPath is not null && OutputButton(row).Contains(x, y))
                 return (i, Part.Output);
-            if (i < _rows.Length && InfoButton(row).Contains(x, y) && MoreAbout(_rows[i], DetailWidth()).Length > 0)
+            if (i < _rows.Length && InfoButton(row).Contains(x, y))
                 return (i, Part.Info);
             if (i < _rows.Length && _job is null && x < Bounds.X + S(TickColumn) + S(12))
                 return (i, Part.Tick);
@@ -755,9 +781,7 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
         }
         else if (part == Part.Info)
         {
-            var area = ListArea;
-            var row = new Rect(Bounds.X, area.Y + ItemTop(index) - _scroll.Offset, Bounds.W, ItemHeight(index));
-            showNotes(MoreAbout(_rows[index], DetailWidth()), InfoButton(row));
+            openDetails(_rows[index]);
         }
         else if (part == Part.View)
         {
@@ -768,8 +792,18 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
     public override void DoubleClick(int x, int y)
     {
         var (index, part) = PartAt(x, y);
-        if (part == Part.Row && index < _rows.Length && _rows[index].OutputPath is { } path)
-            showOutput(path);
+        if (part == Part.Row && index < _rows.Length)
+            openDetails(_rows[index]);
+    }
+
+    /// <summary>What can be done to the game, at the pointer, which it selects.</summary>
+    public override void RightClick(int x, int y)
+    {
+        var (index, part) = PartAt(x, y);
+        if (index < 0 || index >= _rows.Length || part is Part.View or Part.TickAll or Part.ScrollBar)
+            return;
+        _selected = index;
+        gameMenu(_rows[index], new Rect(x, y, 0, 0));
     }
 
     public override bool Wheel(int delta)
@@ -802,8 +836,8 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
             case Win32.VK_SPACE when _selected >= 0 && _selected < _rows.Length && !_busy && _job is null:
                 toggle(_rows[_selected]);
                 return true;
-            case Win32.VK_RETURN when _selected >= 0 && _selected < _rows.Length && _rows[_selected].OutputPath is { } path:
-                showOutput(path);
+            case Win32.VK_RETURN when _selected >= 0 && _selected < _rows.Length:
+                openDetails(_rows[_selected]);
                 return true;
         }
         return false;

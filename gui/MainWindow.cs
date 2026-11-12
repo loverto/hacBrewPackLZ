@@ -50,7 +50,7 @@ internal sealed class MainWindow : AppWindow
         CreateTopLevel(AppInfo.Name, 1020, 680, null);
 
         _list = Add(new TitleList(row => _session.Toggle(row), all => _session.SelectAll(all), row => _session.Remove(row), issue => _session.Remove(issue), Explorer.Show,
-            ShowNotes, view => _session.SetView(view)));
+            OpenDetails, GameMenu, view => _session.SetView(view)));
         _addFiles = Add(new Button("Add files", ButtonStyle.Secondary, AddFiles, Glyph.Add));
         _addFolder = Add(new Button("Add folder", ButtonStyle.Secondary, AddFolder, Glyph.Folder));
         _search = Add(new Button("Search a location", ButtonStyle.Secondary, OpenSearch, Glyph.Search));
@@ -58,16 +58,17 @@ internal sealed class MainWindow : AppWindow
         _options = Add(new Button("Options", ButtonStyle.Ghost, OpenOptions, Glyph.Settings));
         _more = Add(new Button("", ButtonStyle.Ghost, OpenMore, Glyph.More));
         _chooseKeys = Add(new Button("Choose keys", ButtonStyle.Secondary, ChooseKeys));
-        _details = Add(new Button("Details", ButtonStyle.Ghost, ToggleDetails, Glyph.Log));
+        // What happened as the last job went. Details is a game's own page now, as in every version.
+        _details = Add(new Button("Log", ButtonStyle.Ghost, ToggleDetails, Glyph.Log));
         _analyze = Add(new Button("Analyze", ButtonStyle.Secondary, () => _session.Analyze()));
-        _compress = Add(new Button("Compress", ButtonStyle.Primary, PressCompress));
+        _compress = Add(new Button("Compress", ButtonStyle.Primary, PressCompress) { Menu = TickedMenu });
         _send = Add(new Button("Send to Switch", ButtonStyle.Secondary, SendToSwitch, Glyph.Send));
         _stop = Add(new Button("Stop", ButtonStyle.Secondary, () => _session.Stop()));
         _showOutput = Add(new Button("Show in folder", ButtonStyle.Ghost, ShowLastOutput, Glyph.FolderOpen));
         _backToList = Add(new Button("Back to the list", ButtonStyle.Secondary, () => _session.BackToList(), Glyph.Back));
         _progress = Add(new ProgressLine());
         _log = Add(new LogView { Visible = false });
-        _back = Add(new Button("", ButtonStyle.Ghost, ClosePage, Glyph.Back) { Visible = false });
+        _back = Add(new Button("", ButtonStyle.Ghost, Back, Glyph.Back) { Visible = false });
         if (!session.Settings.Welcomed)
             _page = new WelcomePage(this, session);
         else if (session.Settings.AskAboutProblems)
@@ -114,8 +115,18 @@ internal sealed class MainWindow : AppWindow
             _page.RemoveWidgets();
         }
         _page = page;
+        FadeIn();
         Relayout();
         Invalidate();
+    }
+
+
+    /// <summary>Back from a page: where it says, as from Look inside to the game's Details, or else to the list.</summary>
+    private void Back()
+    {
+        if (_page?.GoBack() == true)
+            return;
+        ClosePage();
     }
 
     /// <summary>Back to the list, keeping whatever the page had been given.</summary>
@@ -127,6 +138,7 @@ internal sealed class MainWindow : AppWindow
         _page = null;
         page.Leaving();
         page.RemoveWidgets();
+        FadeIn();
         Relayout();
         Invalidate();
     }
@@ -144,8 +156,6 @@ internal sealed class MainWindow : AppWindow
     }
 
     protected override void OnThemeChanged() => _log.ApplyTheme();
-
-    private static bool CanExtract(SessionSnapshot state) => state.Rows.Any(r => r.Selected && !r.IsFolder && !r.IsDone(BatchMode.Extract));
 
     /// <summary>What the big button does: compress while anything ticked is left to do, and then send it to the Switch.</summary>
     private bool Compressing => _session.Settings.Get("--nocompress") != "1";
@@ -202,7 +212,7 @@ internal sealed class MainWindow : AppWindow
         {
             if (key == Win32.VK_ESCAPE && _page.CanGoBack)
             {
-                ClosePage();
+                Back();
                 return true;
             }
             return _page.OnKey(key);
@@ -454,7 +464,7 @@ internal sealed class MainWindow : AppWindow
     /// <summary>The bar's buttons from its right end, returning where the leftmost one starts.</summary>
     private int PlaceBarButtons(bool compact)
     {
-        _details.Text = compact ? "" : "Details";
+        _details.Text = compact ? "" : "Log";
         _showOutput.Text = compact ? "" : "Show in folder";
         _send.Text = compact ? "" : "Send to Switch";
         int x = _bar.Right - S(16);
@@ -570,7 +580,12 @@ internal sealed class MainWindow : AppWindow
             var made = s.Rows.Where(r => r.State == RowState.Done).ToList();
             if (made.Count == 0)
                 return (s.Summary ?? job.Headline("→").what, job.Outcome == UiLevel.Error ? p.Bad : p.Warn, Fonts.Strong,
-                    "Back on the list, what wasn't done is still to do." + (job.Failed > 0 ? " Details says what happened." : ""));
+                    job.Kind == SessionActivity.Verifying ? "What was found is beside each game, and in the log."
+                        : "Back on the list, what wasn't done is still to do." + (job.Failed > 0 ? " The log says what happened." : ""));
+            // A check changes nothing, so all there is to say is what it found.
+            if (job.Kind == SessionActivity.Verifying)
+                return (s.Summary ?? job.Headline("→").what, job.Outcome == UiLevel.Success ? p.Good : p.Bad, Fonts.Strong,
+                    job.Failed > 0 ? "What was found is beside each game, and in the log." : "Back on the list, every game is as it was.");
             if (job.Kind == SessionActivity.Extracting)
                 return (s.Summary ?? job.Headline("→").what, p.Good, Fonts.Strong, "Show in folder opens where the files are.");
             string sizes = $"{ProgressReporter.Format(made.Sum(r => r.InputBytes))} → {ProgressReporter.Format(made.Sum(r => r.OutputBytes))}";
@@ -697,10 +712,56 @@ internal sealed class MainWindow : AppWindow
         return ($"Sending {Path.GetFileName(file)}", p.Text, Fonts.Strong, string.Join("  ·  ", parts));
     }
 
-    /// <summary>What there is to know about a title, below its info button.</summary>
-    private void ShowNotes(string[] lines, Rect button)
+    /// <summary>A game's own page: everything about it, and what can be done to it.</summary>
+    private void OpenDetails(TitleRow row) => OpenPage(new DetailsPage(this, _session, row.Key));
+
+    /// <summary>What can be done to one game, where it was right clicked: what its Details page has, a click sooner.</summary>
+    private void GameMenu(TitleRow row, Rect at)
     {
-        _ = new NotePopup(this, button, lines);
+        bool free = !_state.IsBusy || _state.Activity == SessionActivity.Measuring;
+        var items = new List<(string, char, Action)> { ("Details", Glyph.Info, () => OpenDetails(row)) };
+        if (!row.IsFolder)
+            items.Add(("Look inside", Glyph.Search, () => LookInside(row)));
+        if (free)
+        {
+            if (!row.IsDone(BatchMode.Convert) && !(Compressing && row.IsCompressed))
+                items.Add((Compressing ? "Compress this game" : "Repack this game", Glyph.Download, () => _session.Compress(row.Key)));
+            if (!row.IsFolder)
+            {
+                items.Add(("Extract this game", Glyph.Folder, () => _session.Extract(row.Key)));
+                items.Add(("Check this game for damage", Glyph.Check, () => _session.Check(row.Key)));
+            }
+        }
+        if (row.OutputPath is { } output)
+            items.Add(("Show in folder", Glyph.FolderOpen, () => Explorer.Show(output)));
+        if (free)
+            items.Add(("Remove from the list", Glyph.Close, () => _session.Remove(row)));
+        _ = new PopupList(this, at, items.ToArray());
+    }
+
+    /// <summary>Straight into a game, by way of its Details, which Back then goes to.</summary>
+    private void LookInside(TitleRow row)
+    {
+        var details = new DetailsPage(this, _session, row.Key);
+        OpenPage(details);
+        details.OpenInsideWhenOpen();
+    }
+
+    /// <summary>The arrow on Compress: the other things to do to all the ticked games.</summary>
+    private void TickedMenu(Rect button)
+    {
+        int ticked = _state.Rows.Count(r => r.Selected);
+        if (ticked == 0 || _state.IsBusy && _state.Activity != SessionActivity.Measuring)
+            return;
+        string games = ticked == 1 ? "the ticked game" : $"the {ticked} ticked games";
+        var items = new (string, char, Action)[]
+        {
+            ($"Extract {games}", Glyph.Folder, () => _session.Extract()),
+            ($"Check {games} for damage", Glyph.Check, () => _session.Check()),
+            (ticked == 1 ? "Analyze it again" : "Analyze them again", Glyph.Search, () => _session.AnalyzeAgain()),
+            (ticked == 1 ? "Remove it from the list" : "Remove them from the list", Glyph.Close, () => _session.RemoveTicked()),
+        };
+        _ = new PopupList(this, button with { X = button.Right - S(280), W = S(280) }, items);
     }
 
     private void AddFiles()
@@ -743,18 +804,18 @@ internal sealed class MainWindow : AppWindow
             option => option == OptionCatalog.CheckForUpdates ? _state.UpdateNote : null));
     }
 
+    /// <summary>The app's own things, as the Switch's Help page has them, and clearing the list. What's done to games is on them, and on the
+    /// arrow beside Compress for the ticked ones.</summary>
     private void OpenMore()
     {
-        // Compressing and sending each have a button of their own, so extracting, while it can be done, is what comes first here, as on the home screen.
         var items = new List<(string, char, Action)>();
-        if (!_state.IsBusy && CanExtract(_state))
-            items.Add(("Extract to folders", Glyph.Folder, () => _session.Extract()));
-        items.Add(("Check an NSP…", Glyph.Check, OpenVerify));
-        if (_state.Rows.Length + _state.Issues.Length > 0)
+        if (_state.Rows.Length + _state.Issues.Length > 0 && !_state.IsBusy)
             items.Add(("Clear the list", Glyph.Close, () => _session.RemoveAll()));
         items.Add(("Help", Glyph.Info, () => OpenPage(new HelpPage(this, _session.ReportText))));
+        items.Add(("Report a problem", Glyph.Send, () => OpenPage(new ReportPage(this, _session.ReportText))));
+        items.Add(("Check for a new version", Glyph.Download, () => _session.CheckForUpdates()));
         items.Add(("About", Glyph.Info, ShowAbout));
-        var anchor = _more.Bounds with { X = _more.Bounds.Right - S(210), W = S(210) };
+        var anchor = _more.Bounds with { X = _more.Bounds.Right - S(230), W = S(230) };
         _ = new PopupList(this, anchor, items.ToArray());
     }
 
@@ -773,14 +834,6 @@ internal sealed class MainWindow : AppWindow
 
     /// <summary>Shares every game on the list. The status line along the bottom says how it's going.</summary>
     private void SendToSwitch() => _session.SendToSwitch();
-
-    /// <summary>Reads an NSP back and checks every hash, block and table. All there is to ask is which one, as on Android.</summary>
-    private void OpenVerify()
-    {
-        var files = FileDialogs.OpenFiles(Handle, "Choose an NSP to check", "NSP files", "*.nsp", multiple: false);
-        if (files.Count > 0)
-            _session.Verify(files[0]);
-    }
 
     private void ShowAbout() => OpenPage(new AboutPage(this));
 
