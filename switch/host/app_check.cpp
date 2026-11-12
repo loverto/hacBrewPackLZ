@@ -482,7 +482,7 @@ void Checker::backToList(Person& person, App& app) {
         App::Snapshot s = app.snapshot();
         if (s.screen == "Main" && s.dialog.empty() && s.menu.empty())
             return;
-        person.press(s.screen == "Results" ? ButtonA : ButtonB);
+        person.press(ButtonB);
         person.waitUntilIdle();
     }
 }
@@ -516,8 +516,8 @@ std::string Checker::step(Person& person, App& app, std::mt19937& random) {
     switch (pick(12)) {
         case 0:
         case 1: {
-            static const char* const options[] = {"Compression", "Game files and folders", "Hide games that are done", "Minimum saving", "Hide games under 1 MB", "Analysis"};
-            std::string option = options[pick(6)];
+            static const char* const options[] = {"Compression", "Game files and folders", "Minimum saving", "Hide games under 1 MB", "Analysis"};
+            std::string option = options[pick(5)];
             int tab = s.tab;
             // Some only come with compressing.
             try {
@@ -671,7 +671,18 @@ void Checker::checkInstallFromOverview() {
     if (onGame.overviewFocus >= 0 && onGame.overviewFocus < (int)onGame.overviewStops.size()) {
         App::Snapshot::Stop from = onGame.overviewStops[(size_t)onGame.overviewFocus];
         int nearest = -1, distance = 0;
+        int dir = from.tab == 0 ? 1 : -1;
+        // What's beside it in the same row on its own card first, as the two buttons at the bottom are.
         for (int i = 0; i < (int)onGame.overviewStops.size(); i++) {
+            const App::Snapshot::Stop& stop = onGame.overviewStops[(size_t)i];
+            bool sameRow = stop.y < from.y + from.h && from.y < stop.y + stop.h;
+            int ahead = (stop.x + stop.w / 2 - (from.x + from.w / 2)) * dir;
+            if (stop.tab == from.tab && sameRow && ahead > 0 && (nearest < 0 || ahead < distance)) {
+                nearest = i;
+                distance = ahead;
+            }
+        }
+        for (int i = 0; nearest < 0 && i < (int)onGame.overviewStops.size(); i++) {
             const App::Snapshot::Stop& stop = onGame.overviewStops[(size_t)i];
             int away = stop.y + stop.h / 2 - (from.y + from.h / 2);
             away = away < 0 ? -away : away;
@@ -682,7 +693,8 @@ void Checker::checkInstallFromOverview() {
         }
         person.press(from.tab == 0 ? ButtonRight : ButtonLeft);
         App::Snapshot across = app.snapshot();
-        report("down goes onto the game under the first line, and right from it straight across", !from.game.empty() && nearest >= 0 && across.overviewFocus == nearest,
+        // The cards don't list games any more: down goes on down the card, and right from there straight across, all the same.
+        report("down goes on down the card, and right from there straight across", nearest >= 0 && across.overviewFocus == nearest,
                format("from \"%s\", on %d, nearest %d", from.game.c_str(), across.overviewFocus, nearest));
     }
     // Up and down go through what's on a card, and left and right to the other card.

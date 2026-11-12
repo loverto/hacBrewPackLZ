@@ -29,11 +29,11 @@ void App::showToast(const std::string& text) {
 void App::showAbout() {
     auto dialog = std::make_unique<Dialog>();
     dialog->title = format("hacBrewPackLZ %s", AppVersion);
-    dialog->paragraphs.push_back("Stores games compressed, in the form the firmware itself reads, so they take up less room and play the same.");
+    dialog->paragraphs.push_back("Stores games compressed, in a form the Switch itself reads, so they take up less room and play the same.");
     dialog->paragraphs.push_back("Keys: " + (_keysPath.empty() ? std::string("not found") : _keysPath));
     if (_log)
         dialog->paragraphs.push_back("What it does is written to " + _logPath);
-    dialog->paragraphs.push_back("Free software under the GNU General Public License, version 2. USB drives are read with libusbhsfs, NTFS-3G and lwext4, under the same licence.");
+    dialog->paragraphs.push_back("Free software under the GNU General Public License, version 2. USB drives are read with libusbhsfs, NTFS-3G and lwext4, under the same licence. Bytes and text inside games are shown in Inconsolata, under the SIL Open Font License 1.1.");
     dialog->choices = {{"OK", nullptr}};
     dialog->cancelChoice = 0;
     _dialog = std::move(dialog);
@@ -53,6 +53,7 @@ void App::toggleRow(int index) {
         return;
     row.ticked = !row.ticked;
     row.byHand = true;
+    row.tickedAt = _time;
     _dirty = true;
 }
 
@@ -271,6 +272,8 @@ void App::setView(View view) {
     const std::string& key = _viewAnchor[tab];
     double onScreen = _anchorOnScreen[tab];
     _view[tab] = view;
+    _settings.view[tab] = (int)view;
+    _viewsChanged = true;
 
     // The same game if this view has it too, where it was on the screen, with the rest of the view around it. Otherwise the view starts at
     // its top: where a game that isn't in it was says nothing about where anything in it is, and the end of it, which the game after it
@@ -322,6 +325,8 @@ std::string App::whereGameFilesAre() const {
         places.push_back("the USB drive");
     if (_settings.fromPcNetwork || _settings.fromPcCable)
         places.push_back("PCs sharing their games");
+    if (_settings.fromGameCard && _console)
+        places.push_back("the game card");
     if (places.empty())
         return "nowhere";
     std::string listed;
@@ -424,6 +429,7 @@ App::Overview App::workOutOverviewLocked() {
         bool savesNsps = tab == TabFiles && !installsGameFiles();
         bool canInstall = savesNsps && _console && _settings.compress && _platform.firmwareReadsCompression();
         int all = 0, toDo = 0, ticked = 0, done = 0, unknown = 0, notSure = 0, wontStart = 0, developer = 0;
+        std::vector<std::string> developerKeys;
         i64 saved = 0, now = 0, known = 0, freed = 0;
         bool atLeast = false;
         std::vector<const Row*> savers;
@@ -461,8 +467,10 @@ App::Overview App::workOutOverviewLocked() {
             if (row.hasEstimate && row.notSure && row.blocked.empty())
                 notSure++;
             // So does what its developer compressed that's worth compressing again, as it's left unticked: its updates then need its original.
-            if (!row.ticked && row.blocked.empty() && row.hasEstimate && row.estimate.byMakers && !row.estimate.alreadyCompressed && !row.notSure && _settings.compress)
+            if (!row.ticked && row.blocked.empty() && row.hasEstimate && row.estimate.byMakers && !row.estimate.alreadyCompressed && !row.notSure && _settings.compress) {
                 developer++;
+                developerKeys.push_back(row.key);
+            }
             if (!row.ticked || !row.blocked.empty())
                 continue;
             ticked++;
@@ -514,9 +522,11 @@ App::Overview App::workOutOverviewLocked() {
         }
         // What its developer compressed, worth compressing again but not ticked, first of what's at the bottom, as it's to do: A opens the list,
         // where each says why it isn't ticked.
-        if (developer > 0)
+        if (developer > 0) {
             add(OverviewLine::Developer, developer == 1 ? std::string("1 compressed by its developer, not ticked")
-                                                        : format("%d compressed by their developer, not ticked", developer));
+                                                        : format("%d compressed by their developer, not ticked", developer))
+                .keys = developerKeys;
+        }
         // Copies an older version left saying they need their update come first of what's at the bottom, as those games don't start at all.
         if (wontStart > 0)
             add(OverviewLine::WontStart, format("%d won't start as %s", wontStart, wontStart == 1 ? "it is" : "they are"));
@@ -588,6 +598,12 @@ App::Overview App::workOutOverviewLocked() {
 }
 
 void App::openOverviewLine(const OverviewLine& line) {
+    // The games a line is about, where it's a few that would be hard to find on a long list: the pointer goes to the first of them, whose
+    // own line says why it's there.
+    if (line.kind == OverviewLine::Developer && !line.keys.empty()) {
+        openOverviewGame(line.tab, line.keys[0]);
+        return;
+    }
     showList(line.tab, line.kind == OverviewLine::Done || line.kind == OverviewLine::ToInstall ? View::Done : View::ToDo);
 }
 
@@ -738,15 +754,6 @@ void App::showHidden() {
     forgetFileScan();
 }
 
-void App::setHideDone(bool hide) {
-    _settings.hideCompressed = hide;
-    saveSettings();
-    sys::Lock lock(_mutex);
-    _view[TabInstalled] = _view[TabFiles] = hide ? View::ToDo : View::Everything;
-    _focus[TabInstalled] = _focus[TabFiles] = 0;
-    _dirty = true;
-}
-
 /// The list of game files shows what's known of under where it now looks straight away, and looks through it all again.
 void App::lookElsewhere() {
     forgetFileScan();
@@ -769,6 +776,17 @@ void App::toggleSource(bool& source) {
     quietenWorker();
     source = !source;
     saveSettings();
+    lookElsewhere();
+}
+
+/// The way a PC on both is read changes for what's read next: connections made the other way are let go, and its games are listed again the
+/// new way.
+void App::toggleWifiFirst() {
+    quietenWorker();
+    _settings.wifiFirst = !_settings.wifiFirst;
+    saveSettings();
+    remote::setWifiFirst(_settings.wifiFirst);
+    remote::forgetLinks();
     lookElsewhere();
 }
 
@@ -865,6 +883,20 @@ void App::stopAnalyzing() {
     _autoAnalyze[_tab] = false;
     _sink->stop = true;
 }
+
+void App::lookAgain() {
+    quietenWorker();
+    _scanned[TabInstalled] = !_console;
+    forgetFileScan();
+    showToast("Looking for games again");
+}
+
+void App::stopMeasuring() {
+    _autoAnalyze[TabInstalled] = _autoAnalyze[TabFiles] = false;
+    _sink->stop = true;
+}
+
+void App::goOnMeasuring() { _autoAnalyze[TabInstalled] = _autoAnalyze[TabFiles] = true; }
 
 bool App::stopAsked() const { return _sink->stop; }
 
@@ -1283,7 +1315,7 @@ void App::askToCompress(bool toConsole) {
     }
 
     if (onConsole > 0 && _settings.compress && !_platform.firmwareReadsCompression()) {
-        showMessage("This firmware is too old", "Games stored this way need firmware 12.0.0 or newer. Saving an NSP still works: you can choose that in the settings.");
+        showMessage("This system version is too old", "Compressed games need system version 12.0.0 or newer. Saving an NSP still works: you can choose that in the settings.");
         return;
     }
 
@@ -1515,28 +1547,56 @@ void App::askToRemove(bool allTicked) {
 /// The copies an older version left saying they need their update: why they don't start, and that fixing them changes nothing else.
 void App::askToFixMarks() {
     std::vector<std::string> keys, names;
+    int asksSystem = 0;
+    u32 asked = 0;
     {
         sys::Lock lock(_mutex);
         for (auto& row : _rows) {
             if (row.tab == TabInstalled && row.markedIncomplete && row.blocked.empty() && row.state != RowState::Working) {
                 keys.push_back(row.key);
                 names.push_back(row.name);
+                if (row.asksSystem) {
+                    asksSystem++;
+                    asked = std::max(asked, row.asksSystem);
+                }
             }
         }
     }
     if (keys.empty())
         return;
     bool one = keys.size() == 1;
+    int marked = (int)keys.size() - asksSystem;
     auto dialog = std::make_unique<Dialog>();
     dialog->title = one ? names[0] + " won't start as it is" : format("%d games won't start as they are", (int)keys.size());
-    dialog->paragraphs.push_back(one ? "Version 1.4.3 or older made this copy from a game that's only whole with its update, and left it saying so. The copy is whole, but "
-                                       "the console goes by what it says: it asks for an update and won't start it."
-                                     : "Version 1.4.3 or older made these copies from games that are only whole with their update, and left them saying so. The copies "
-                                       "are whole, but the console goes by what they say: it asks for an update and won't start them.");
+    std::string console = versionName(_platform.systemVersion());
+    if (asksSystem > 0) {
+        // Said for one, and for several each say what they ask for in their own row, so it's the newest the dialog names.
+        dialog->paragraphs.push_back(
+            one ? format("This copy asks for system version %s, and this console has %s, so the console asks for a system update and won't start it. The "
+                         "installer the game came from had let it start on this console, and making the copy took the version from the game's files again.",
+                         versionName(asked).c_str(), console.c_str())
+                : asksSystem == (int)keys.size()
+                ? format("These copies ask for a newer system version than this console's %s, up to %s, so the console asks for a system update and won't "
+                         "start them. The installer each game came from had let it start on this console, and making the copy took the version from the "
+                         "game's files again.", console.c_str(), versionName(asked).c_str())
+                : format("%d of these copies ask for a newer system version than this console's %s, up to %s, so the console asks for a system update. "
+                         "The installer each came from had let it start on this console, and making the copy took the version from the game's files again.",
+                         asksSystem, console.c_str(), versionName(asked).c_str()));
+    }
+    if (marked > 0) {
+        dialog->paragraphs.push_back(
+            one ? std::string("Version 1.4.3 or older made this copy from a game that's only whole with its update, and left it saying so. The copy is whole, but "
+                              "the console goes by what it says: it asks for an update and won't start it.")
+                : marked == (int)keys.size()
+                ? std::string("Version 1.4.3 or older made these copies from games that are only whole with their update, and left them saying so. The copies "
+                              "are whole, but the console goes by what they say: it asks for an update and won't start them.")
+                : format("Version 1.4.3 or older made %d of them from games that are only whole with their update, and left them saying so: the console "
+                         "asks for an update and won't start them.", marked));
+    }
     if (!one)
         dialog->paragraphs.push_back(someNames(names, 6) + ".");
-    dialog->paragraphs.push_back(one ? "Fixing it takes that off the console's record of the game, in a moment. Nothing else changes."
-                                     : "Fixing them takes that off the console's record of each game, in a moment. Nothing else changes.");
+    dialog->paragraphs.push_back(one ? "Fixing it puts that right on the console's record of the game, in a moment. Nothing else changes."
+                                     : "Fixing them puts that right on the console's record of each game, in a moment. Nothing else changes.");
     dialog->choices.push_back({"Not now", nullptr});
     dialog->choices.push_back({one ? "Fix it" : "Fix them", [this, keys] {
         // As with what the overview's buttons do, the list it's done on is the one behind it.
@@ -1569,6 +1629,8 @@ struct App::MenuFacts {
     std::string removeTicked;
     std::string aboutName;
     std::vector<std::string> about;
+    /// It can be opened, for its details and to look inside, which say what About this game did and more.
+    bool canLook = false;
 };
 
 App::MenuFacts App::menuFacts() {
@@ -1601,6 +1663,7 @@ App::MenuFacts App::menuFacts() {
         else if (focused.updateOverCopy && focused.state != RowState::Done)
             facts.about.insert(facts.about.begin(), UpdateToMakePartAbout);
         facts.aboutName = focused.name;
+        facts.canLook = canLookInside(focused);
         if (focused.state != RowState::Working)
             facts.removeThis = focused.tab == TabInstalled ? (_console ? "Uninstall this game" : "") : !focused.extracted.empty() ? "Delete this folder" : "Delete this file";
     }
@@ -1611,7 +1674,9 @@ App::MenuFacts App::menuFacts() {
     return facts;
 }
 
-void App::openMenu(int page) {
+void App::openMenu(int page, int root) {
+    if (root < 0)
+        root = page;
     MenuFacts facts = menuFacts();
     auto menu = std::make_unique<Menu>();
     auto add = [&](const std::string& label, std::function<void()> action) {
@@ -1627,7 +1692,7 @@ void App::openMenu(int page) {
         item.change = std::move(change);
         menu->items.push_back(std::move(item));
     };
-    auto addPage = [&](const std::string& label, int to) { add(label + " ...", [this, to] { openMenu(to); }); };
+    auto addPage = [&](const std::string& label, int to) { add(label + " ...", [this, to, root] { openMenu(to, root); }); };
 
     switch (page) {
         case MenuSources: {
@@ -1638,6 +1703,11 @@ void App::openMenu(int page) {
             source("USB drives", &Settings::fromUsb);
             source("PCs on the network", &Settings::fromPcNetwork);
             source("A PC on the USB cable", &Settings::fromPcCable);
+            if (_console)
+                source("The game card", &Settings::fromGameCard);
+            // Only worth asking while both are looked in: a PC on both is then only listed once, the way this says.
+            if (_settings.fromPcNetwork && _settings.fromPcCable)
+                addSetting("A PC on both", [this]() -> std::string { return _settings.wifiFirst ? "Wi-Fi first" : "USB cable first"; }, [this](int) { toggleWifiFirst(); });
             add(_settings.filesFolder.empty() ? "Only look in one folder" : "Look in one folder: " + _settings.filesFolder, [this] { chooseFilesFolder(); });
             // Looking everywhere leaves some folders out, to be quick and easy on the SD card, and a game kept in one would otherwise just
             // never show up, with nothing to say why.
@@ -1654,8 +1724,13 @@ void App::openMenu(int page) {
             break;
         }
         case MenuThisGame:
-            if (!facts.about.empty()) {
-                add(format("About this game (%d)", (int)facts.about.size()), [this, about = facts.about, name = facts.aboutName] {
+            // Details, whatever the game: its own page where it can be opened, and what's noted about it where it can't (an extracted game,
+            // which is a folder already, and an update file over an installed game), so "its details" always means the same place.
+            if (facts.canLook) {
+                add("Details", [this] { openInside(true); });
+                add("Look inside", [this] { openInside(false); });
+            } else if (!facts.about.empty()) {
+                add("Details", [this, about = facts.about, name = facts.aboutName] {
                     _menu.reset();
                     showMessage(name, joined(about, "\n\n"));
                 });
@@ -1680,8 +1755,84 @@ void App::openMenu(int page) {
             if (!facts.removeTicked.empty())
                 add(format("%s (%d)", facts.removeTicked.c_str(), facts.ticked), [this] { askToRemove(true); });
             break;
+        case MenuInside: {
+            // What Details and Look inside can do, as their buttons say, and what there's no room for along the bottom.
+            bool opened = false, asBytes = false, deeper = false, saving = false;
+            std::string action;
+            {
+                sys::Lock lock(_mutex);
+                if (_inside) {
+                    opened = _inside->ready && _inside->problem.empty();
+                    asBytes = _inside->asBytes;
+                    deeper = _inside->folder != 0 || _inside->foundFrom >= 0;
+                    saving = _inside->saving;
+                }
+                action = detailsActionLocked();
+            }
+            if (_screen == Screen::Details) {
+                if (opened)
+                    add("Look inside", [this] { goInside(); });
+                if (!action.empty()) {
+                    add(action + " this game", [this] {
+                        closeInside();
+                        onlyTheSelected([this] { pressCompress(); });
+                    });
+                }
+                // Extracting and checking it, as This game has them, so a game's own page has all that can be done to it, as in every version.
+                if (facts.anyFile) {
+                    add("Extract this game", [this] {
+                        closeInside();
+                        onlyTheSelected([this] { doWhenFree([this] { beginExtract(); }); });
+                    });
+                    add("Check this game for damage", [this] {
+                        closeInside();
+                        onlyTheSelected([this] { doWhenFree([this] { beginCheck(); }); });
+                    });
+                }
+            } else if (opened && !saving) {
+                add("Save it to the SD card", [this] {
+                    sys::Lock lock(_mutex);
+                    saveInsideFocusedLocked();
+                });
+                add("Find a file by name", [this] { findInside(); });
+                add(asBytes ? "Show files as what they are" : "Show files as bytes", [this] {
+                    sys::Lock lock(_mutex);
+                    toggleInsideBytesLocked();
+                });
+                if (deeper) {
+                    add("Back to the top", [this] {
+                        sys::Lock lock(_mutex);
+                        insideToTopLocked();
+                    });
+                }
+                add("Details", [this] {
+                    sys::Lock lock(_mutex);
+                    if (_inside) {
+                        _inside->fromDetails = true;
+                        _screen = Screen::Details;
+                        _dirty = true;
+                    }
+                });
+            }
+            addPage("Help", MenuHelp);
+            break;
+        }
+        case MenuResults:
+            // What's worth doing about what just happened: telling about it when something went wrong, and the help.
+            add("Report a problem", [this] { reportProblem(); });
+            addPage("Help", MenuHelp);
+            break;
         case MenuHelp:
             add("Report a problem", [this] { reportProblem(); });
+            // What there is to know about this app, and getting its newest version, are here, where people look for them.
+            add("Check for a new version", [this] {
+                _menu.reset();
+                startUpdateCheck(true);
+            });
+            add(format("About hacBrewPackLZ %s", AppVersion), [this] {
+                _menu.reset();
+                showAbout();
+            });
             for (size_t i = 0; i < HelpTopicCount; i++)
                 add(HelpTopics[i].title, [this, i] { showHelpTopic(i); });
             break;
@@ -1694,9 +1845,27 @@ void App::openMenu(int page) {
             break;
         }
         default:
-            // The overview isn't a list, so all there is to choose from it is what applies everywhere.
+            // The overview isn't a list, so all there is to choose from it is what applies everywhere: where games are looked for, looking
+            // again for what's been plugged in or shared since, the measuring that goes on by itself, help and the settings.
             if (_overview) {
                 addPage("Where to look", MenuSources);
+                add("Look again", [this] {
+                    _menu.reset();
+                    lookAgain();
+                });
+                bool measuring = _analystRunning && _analystMeasuring;
+                bool stopped = _settings.thorough && _settings.compress && !_autoAnalyze[TabInstalled] && !_autoAnalyze[TabFiles];
+                if (measuring) {
+                    add("Stop measuring", [this] {
+                        _menu.reset();
+                        stopMeasuring();
+                    });
+                } else if (stopped) {
+                    add("Go on measuring", [this] {
+                        _menu.reset();
+                        goOnMeasuring();
+                    });
+                }
                 addPage("Help", MenuHelp);
                 add("Settings ...", [this] { openSettings(); });
                 break;
@@ -1723,6 +1892,7 @@ void App::openMenu(int page) {
             break;
     }
     menu->page = page;
+    menu->root = root;
     // It opens where it is, rather than coming from wherever it was last time.
     _glideList = -1;
     _menu = std::move(menu);
@@ -1925,7 +2095,7 @@ App::OptionItem App::checkWrittenOption(const char* section) {
 }
 
 App::OptionItem App::autoUpdateOption(const char* section) {
-    return OptionItem{section, "Automatic updates", "Each time it opens, it looks for a newer version and installs it, if the console is online. Whatever it gets has to carry the right signature.", onOff(_settings.autoUpdate),
+    return OptionItem{section, "Keep this app up to date", "Each time it opens, it looks for a newer version and installs it, if the console is online. Whatever it gets has to carry the right signature.", onOff(_settings.autoUpdate),
                       [this](int) {
                           _settings.autoUpdate = !_settings.autoUpdate;
                           saveSettings();
@@ -1979,17 +2149,15 @@ void App::buildOptions() {
             sys::Lock lock(_mutex);
             _dirty = true;
         });
-    add(section, "Hide games under 1 MB", "Leaves out games that small with no update or DLC, which is what forwarders are.", onOff(_settings.hideSmall), [this](int) {
+    add(section, "Hide games under 1 MB", "Leaves out games that small with no update or DLC, like shortcuts to homebrew apps on the HOME Menu.", onOff(_settings.hideSmall), [this](int) {
         _settings.hideSmall = !_settings.hideSmall;
         saveSettings();
         sys::Lock lock(_mutex);
         _dirty = true;
     });
-    add(section, "Hide games that are done", "Starts each list on what's still to do, leaving off what there's nothing left to do with: installed games once they're compressed, and game files once their game is installed compressed, or once they're compressed if they're saved as NSPs. Done, at the top of each list, shows them whenever you want: left and right go between the views.",
-        onOff(_settings.hideCompressed), [this](int) { setHideDone(!_settings.hideCompressed); });
 
     section = "Compression";
-    add(section, "Compression", "Off, games are repacked just as they are, with an update made part of the game and no ticket needed. That's quicker, and a game only comes out smaller if it had an update.", onOff(_settings.compress), [this](int) {
+    add(section, "Compression", "Off, games are repacked just as they are, with an update made part of the game. That's quicker, and a game only comes out smaller if it had an update.", onOff(_settings.compress), [this](int) {
         _settings.compress = !_settings.compress;
         compressionChanged();
         // What only goes with compressing comes and goes with it.
@@ -2040,7 +2208,7 @@ void App::buildOptions() {
             openLog();
         }
     });
-    add(section, "Check for updates now", "Looks for a newer version on GitLab, and installs it if there is one.", [this] {
+    add(section, "Check for a new version", "Looks for a newer version on GitLab, and installs it if there is one.", [this] {
         sys::Lock lock(_mutex);
         return _updateState;
     }, [this](int) { startUpdateCheck(true); }, true);
@@ -2053,7 +2221,7 @@ void App::buildOptions() {
     add(section, "About", "The version, where the keys came from, and where the log is.", [] { return std::string(); }, [this](int) { showAbout(); }, true);
 
     // What most people will never need to change is out of the way until it's asked for.
-    static const char* const Rarely[] = {"Keep a log", "Hide games under 1 MB", "Compression", "Compression level", "Once a file is installed", "Check what's written", "Run the processor faster", "Automatic updates", "Send problem reports", "Check for updates now", "Welcome screen", "About"};
+    static const char* const Rarely[] = {"Keep a log", "Hide games under 1 MB", "Compression", "Compression level", "Once a file is installed", "Check what's written", "Run the processor faster", "Keep this app up to date", "Send problem reports", "Check for a new version", "Welcome screen", "About"};
     if (!_settings.moreSettings) {
         _options.erase(std::remove_if(_options.begin(), _options.end(), [](const OptionItem& item) {
             return std::any_of(std::begin(Rarely), std::end(Rarely), [&](const char* label) { return item.label == label; });
@@ -2066,7 +2234,7 @@ void App::buildOptions() {
             return std::any_of(std::begin(OnlyWhenCompressing), std::end(OnlyWhenCompressing), [&](const char* label) { return item.label == label; });
         }), _options.end());
     }
-    _options.push_back(OptionItem{"", _settings.moreSettings ? "Fewer settings" : "More settings", "Compression level, checking what's written, updates and the rest of what rarely needs changing.", [] { return std::string(); }, [this](int) {
+    _options.push_back(OptionItem{"", _settings.moreSettings ? "Fewer settings" : "More settings", "Compression level, checking what's written, keeping this app up to date and the rest of what rarely needs changing.", [] { return std::string(); }, [this](int) {
         _settings.moreSettings = !_settings.moreSettings;
         saveSettings();
         _rebuildOptions = true;
@@ -2078,7 +2246,7 @@ void App::buildWelcome() {
     _welcome.clear();
     const char* section = "When compressing";
     _welcome.push_back(installedGamesOption(section));
-    _welcome.push_back(gameFilesOption(section, "Installing puts the game on the console, ready to play, compressed as it goes in. Saving leaves an NSP in the NSP folder."));
+    _welcome.push_back(gameFilesOption(section, "Installing puts the game on the console, ready to play, compressed as it's installed. Saving leaves an NSP in the NSP folder."));
     _welcome.push_back(nspFolderOption(section));
     _welcome.push_back(checkWrittenOption(section));
     _welcome.push_back(minimumSavingOption("Which games are worth it"));

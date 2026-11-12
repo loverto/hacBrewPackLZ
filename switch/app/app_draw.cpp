@@ -61,6 +61,12 @@ size_t nextCharacter(const std::string& text, size_t position) {
     return position;
 }
 
+/// One colour over another, as an opaque colour, so shapes drawn in it can overlap without a seam.
+Color mixColor(Color base, Color over, int alpha) {
+    auto mix = [&](u8 a, u8 b) { return (u8)((a * (255 - alpha) + b * alpha + 127) / 255); };
+    return Color{mix(base.r, over.r), mix(base.g, over.g), mix(base.b, over.b), 255};
+}
+
 /// What goes on a tile when a game has no icon to show: the first letter of its first two words.
 std::string initialsOf(const std::string& name) {
     std::string initials;
@@ -115,12 +121,26 @@ int App::descriptionLines(const std::vector<OptionItem>& items, float width) {
 }
 
 void App::draw(Canvas& c) {
+    struct Timed {
+        double& out;
+        double started;
+        ~Timed() { out = (sys::now() - started) * 1000; }
+    } timed{_lastDrawMs, sys::now()};
     const Theme& t = _dark ? DarkTheme : LightTheme;
     c.clearClip();
     _cut.clear();
+    _fitCut.clear();
+    setCutLog(&_fitCut);
     _lettersForIcons.clear();
-    if (drawOverMenuBehind(c))
+    if (drawOverDialogBehind(c))
         return;
+    // Whatever asks for another frame while what's behind a question is drawn is still moving, and isn't kept.
+    bool wanted = _dirty.exchange(false);
+    if (drawOverMenuBehind(c)) {
+        if (wanted)
+            _dirty = true;
+        return;
+    }
     c.clear(t.background);
     _hits.clear();
     switch (_screen) {
@@ -145,14 +165,23 @@ void App::draw(Canvas& c) {
         case Screen::Settings:
             drawSettings(c);
             break;
+        case Screen::Details:
+            drawDetails(c);
+            break;
+        case Screen::Inside:
+            drawInside(c);
+            break;
+    }
+    // A new screen fades in from the background, briefly.
+    if (_screenSince >= 0 && _time - _screenSince < FadeTime) {
+        c.fill(Rect{0, 0, ScreenW, ScreenH}, t.background.withAlpha((int)(255 * (1 - easeOut((_time - _screenSince) / FadeTime)))));
+        _dirty = true;
     }
     if (!_toast.empty())
         drawToast(c);
     if (_menu) {
         drawMenuBehind(c);
-        _menuBehind.resize((size_t)c.width() * c.height());
-        for (int y = 0; y < c.height(); y++)
-            memcpy(_menuBehind.data() + (size_t)y * c.width(), c.row(y), (size_t)c.width() * sizeof(u32));
+        c.keep(_menuBehind);
         _menuBehindPage = _menu->page;
         _menuBehindItems = (int)_menu->items.size();
         _menuBehindStatus.clear();
@@ -161,8 +190,41 @@ void App::draw(Canvas& c) {
         std::vector<u32>().swap(_menuBehind);
     }
     if (_dialog)
-        drawDialog(c);
+        drawDialogOver(c, wanted);
+    else if (!_dialogBehind.empty())
+        std::vector<u32>().swap(_dialogBehind);
+    if (wanted)
+        _dirty = true;
 }
+
+/// While a question rises, what's behind it stays as it was, darkened, and only the question is drawn: drawing it all again for every frame
+/// of that is far more work than the question, and is what made questions drop frames on the console. Only for that moment, so nothing
+/// behind is ever left out of date for longer. False if there's nothing kept for it.
+bool App::drawOverDialogBehind(Canvas& c) {
+    if (!_dialog || _dialogBehindFor != _dialog->serial || !dialogRising() || _dialogBehind.size() != (size_t)c.width() * c.height())
+        return false;
+    c.restore(_dialogBehind);
+    drawDialog(c);
+    return true;
+}
+
+void App::drawDialogOver(Canvas& c, bool behindMoving) {
+    const Theme& t = _dark ? DarkTheme : LightTheme;
+    // The screen darkens at once, as it does under the menu, and only the question moves.
+    c.fill(Rect{0, 0, ScreenW, ScreenH}, t.scrim);
+    // Something moving under it, such as a list still sliding, goes on being drawn.
+    behindMoving = behindMoving || _dirty || _tabShown != position() || _focusShown != _focus[_tab] || _scrollShown != _scroll[_tab];
+    if (dialogRising() && !behindMoving) {
+        c.keep(_dialogBehind);
+        _dialogBehindFor = _dialog->serial;
+    } else if (!_dialogBehind.empty()) {
+        std::vector<u32>().swap(_dialogBehind);
+        _dialogBehindFor = 0;
+    }
+    drawDialog(c);
+}
+
+bool App::dialogRising() const { return _dialogSince >= 0 && _time - _dialogSince < RiseTime; }
 
 /// With the + menu open, everything behind it stays as it was until it closes, but for the line at the bottom saying what's going on.
 /// False if there's nothing kept from before to draw it over.
@@ -170,10 +232,7 @@ bool App::drawOverMenuBehind(Canvas& c) {
     if (!_menu || _menuBehindPage != _menu->page || _menuBehindItems != (int)_menu->items.size() || _menuBehind.empty())
         return false;
     const Theme& t = _dark ? DarkTheme : LightTheme;
-    auto restore = [&] {
-        for (int y = 0; y < c.height(); y++)
-            memcpy(c.row(y), _menuBehind.data() + (size_t)y * c.width(), (size_t)c.width() * sizeof(u32));
-    };
+    auto restore = [&] { c.restore(_menuBehind); };
     if (_screen == Screen::Main) {
         sys::Lock lock(_mutex);
         std::string status = format("%d %d %d %d %d %d %d ", (int)_jobKind.load(), _analystRunning ? 1 : 0, _analystMeasuring ? 1 : 0, _analysisIndex, _jobIndex, _jobCount,
@@ -197,7 +256,7 @@ bool App::drawOverMenuBehind(Canvas& c) {
     restore();
     drawMenu(c);
     if (_dialog)
-        drawDialog(c);
+        drawDialogOver(c, false);
     return true;
 }
 
@@ -206,10 +265,16 @@ void App::drawToast(Canvas& c) {
     constexpr float Size = 17;
     constexpr int PadX = 22, Height = 42;
     int width = (int)_font.measure(_toast, Size) + PadX * 2;
-    Rect pill{(ScreenW - width) / 2, FooterY - Height - 12, width, Height};
-    c.shadow(pill, 14, 14, Color{0, 0, 0, 70});
-    c.fillRound(pill, Height / 2, t.raised);
-    c.textCenter(_font, ScreenW / 2.0f, pill.y + 27.0f, _toast, Size, t.text);
+    double shown = easeOut((_time - _toastSince) / FadeTime);
+    if (_toastUntil > 0)
+        shown = std::min(shown, std::max(0.0, (_toastUntil - _time) / 0.2));
+    if (shown < 1)
+        _dirty = true;
+    int alpha = (int)(255 * shown);
+    Rect pill{(ScreenW - width) / 2, FooterY - Height - 12 + (int)((1 - shown) * 8), width, Height};
+    c.shadow(pill, 14, 14, Color{0, 0, 0, (u8)(70 * shown)});
+    c.fillRound(pill, Height / 2, t.raised.withAlpha(alpha));
+    c.textCenter(_font, ScreenW / 2.0f, pill.y + 27.0f, _toast, Size, t.text.withAlpha(alpha));
 }
 
 void App::drawButtonGlyph(Canvas& c, float cx, float cy, const char* name, float radius, Color fill, Color ink) {
@@ -305,6 +370,33 @@ void App::drawBar(Canvas& c, Rect r, double fraction, Color fill) {
     }
 }
 
+/// One green, stronger the more a game saves: brighter on the dark theme and deeper on the light one, so either way the games that save most
+/// stand out most from the track, and the order reads by lightness alone, for everyone.
+Color App::shareColor(double share) const {
+    static const Color QuietDark{39, 116, 72}, StrongDark{52, 199, 120};
+    static const Color QuietLight{132, 194, 150}, StrongLight{24, 150, 82};
+    // Most games come to between 40% and 90% of their size: a saving of 10% or less is the quietest, and one of 60% or more the strongest.
+    double saved = 1 - std::min(std::max(share, 0.0), 1.0);
+    double strength = std::min(std::max((saved - 0.10) / 0.50, 0.0), 1.0);
+    int alpha = (int)(strength * 255 + 0.5);
+    return _dark ? mixColor(QuietDark, StrongDark, alpha) : mixColor(QuietLight, StrongLight, alpha);
+}
+
+void App::drawShareBar(Canvas& c, Rect r, double share, bool faint) {
+    const Theme& t = _dark ? DarkTheme : LightTheme;
+    c.fillRound(r, r.h / 2, t.raised);
+    // What it saves is the coloured part, so the games that gain most stand out most, in green.
+    double saved = 1 - std::min(std::max(share, 0.0), 1.0);
+    if (saved <= 0)
+        return;
+    Color color = shareColor(share);
+    if (faint)
+        color = color.withAlpha(120);
+    Rect part = r;
+    part.w = std::min(r.w, std::max(r.h, (int)(r.w * saved + 0.5)));
+    c.fillRound(part, r.h / 2, color);
+}
+
 // -------------------------------------------------------------------------------------------------------------------
 // The list
 
@@ -351,27 +443,39 @@ void App::drawMeterBar(Canvas& c, Rect bar, i64 free, i64 total, i64 frees) {
 void App::drawTopBar(Canvas& c) {
     const Theme& t = _dark ? DarkTheme : LightTheme;
 
-    constexpr float TabSize = 19;
-    constexpr float TabGap = 30;
+    // The lists, as one round control of a few choices, the way the views of each list are under it, only bigger: the one shown is filled in,
+    // and slides from one to the next. L and R, which go through them, are either side of it, and each can be tapped.
+    constexpr float TabSize = 18;
+    constexpr int PillH = 44, Inset = 4, Pad = 20, Middle = TopBarH / 2;
     constexpr int Positions = TabCount + 1;
     const char* names[Positions] = {"Overview", "Installed games", "Game files"};
-    float xs[Positions], widths[Positions];
-    float x = Margin + 42;
+    int xs[Positions], widths[Positions];
     int here = position();
+    int total = Inset * 2;
+    // Each as wide as it is in bold, so none moves as the one shown changes.
     for (int i = 0; i < Positions; i++) {
-        widths[i] = _font.measure(names[i], TabSize, i == here);
-        xs[i] = x;
-        x += widths[i] + TabGap;
+        widths[i] = (int)_font.measure(names[i], TabSize, true) + Pad * 2;
+        total += widths[i];
     }
-    drawButtonGlyph(c, xs[0] - 28, 37, "L", 0, t.raised, t.dim);
-    drawButtonGlyph(c, x - TabGap + 28, 37, "R", 0, t.raised, t.dim);
+    // No box around them, unlike the views under them: the lists are places to go, and the views a control on the list that's shown. The
+    // one shown is filled in the same round way, so the two read as one family, a level apart.
+    Rect pill{Margin + 36, Middle - PillH / 2, total, PillH};
+    int x = pill.x + Inset;
     for (int i = 0; i < Positions; i++) {
-        c.text(_font, xs[i], 44, names[i], TabSize, here == i ? t.text : t.dim, here == i);
-        _hits.push_back(Hit{Rect{(int)xs[i] - 8, 0, (int)widths[i] + 16, TopBarH}, [this, i] { goToPosition(i); }});
+        xs[i] = x;
+        x += widths[i];
     }
     int from = std::min((int)_tabShown, Positions - 1), to = std::min(from + 1, Positions - 1);
     float part = (float)_tabShown - from;
-    c.fillRound(Rect{(int)(xs[from] + (xs[to] - xs[from]) * part), 56, (int)(widths[from] + (widths[to] - widths[from]) * part), 3}, 1, t.accent);
+    Rect shown{(int)(xs[from] + (xs[to] - xs[from]) * part), pill.y + Inset, (int)(widths[from] + (widths[to] - widths[from]) * part), PillH - Inset * 2};
+    // On the screen's own background, the light theme's white would hardly show, so it's filled a shade darker there.
+    c.fillRound(shown, shown.h / 2, _dark ? t.segmentOn : t.segmentBack);
+    for (int i = 0; i < Positions; i++) {
+        c.textCenter(_font, xs[i] + widths[i] / 2.0f, Middle + 6.5f, names[i], TabSize, here == i ? t.text : t.dim, here == i);
+        _hits.push_back(Hit{Rect{xs[i], 0, widths[i], TopBarH}, [this, i] { goToPosition(i); }});
+    }
+    drawButtonGlyph(c, pill.x - 22.0f, (float)Middle, "L", 0, t.raised, t.dim);
+    drawButtonGlyph(c, pill.right() + 22.0f, (float)Middle, "R", 0, t.raised, t.dim);
 
     // The overview shows these large, with what can be freed, so they'd only say it twice there.
     if (_overview)
@@ -410,9 +514,9 @@ void App::drawColumns(Canvas& c, const std::vector<Row*>& rows) {
 
     c.fill(Rect{0, ListTop - 1, ScreenW, 1}, t.line);
 
-    // The views of the list, with how many games each has, as one control over the game column: the one shown is filled in, unlike the
-    // lists' names above, which are underlined, so the two don't read as the same thing. Left and right on the D-pad, which go through
-    // them, are shown after it, as R is after the lists. Each can be tapped too.
+    // The views of the list, with how many games each has, as one control over the game column, the same kind as the lists' above, only
+    // smaller, as it's one level down. Left and right on the D-pad, which go through them, are shown after it, as R is after the lists. Each
+    // can be tapped too.
     constexpr float ViewSize = 16;
     constexpr int PillH = 36, Inset = 4, Pad = 18;
     auto views = viewsOffered();
@@ -430,12 +534,34 @@ void App::drawColumns(Canvas& c, const std::vector<Row*>& rows) {
     Rect pill{IconX, (int)(Middle - PillH / 2.0f), total, PillH};
     c.fillRound(pill, PillH / 2, t.segmentBack);
     c.strokeRound(pill, PillH / 2, 1, t.line);
+    // The one shown, filled in, sliding to it from the one before, as the lists' does above.
+    std::vector<int> starts;
+    int target = 0;
+    for (size_t i = 0, at = pill.x + Inset; i < views.size(); at += widths[i], i++) {
+        starts.push_back(at);
+        if (views[i] == _view[_tab])
+            target = (int)i;
+    }
+    double& slid = _viewShown[_tab];
+    if (slid < 0 || slid > (double)views.size() - 1)
+        slid = target;
+    slid += (target - slid) * _glideStep;
+    if (std::abs(slid - target) < 0.004)
+        slid = target;
+    else
+        _dirty = true;
+    if (!views.empty()) {
+        int from = std::min((int)slid, (int)views.size() - 1), to = std::min(from + 1, (int)views.size() - 1);
+        double part = slid - from;
+        Rect on{(int)(starts[(size_t)from] + (starts[(size_t)to] - starts[(size_t)from]) * part), pill.y + Inset,
+                (int)(widths[(size_t)from] + (widths[(size_t)to] - widths[(size_t)from]) * part), PillH - Inset * 2};
+        c.fillRound(on, on.h / 2, t.segmentOn);
+    }
     int x = pill.x + Inset;
     for (size_t i = 0; i < views.size(); i++) {
         bool shown = views[i] == _view[_tab];
         Rect segment{x, pill.y + Inset, widths[i], PillH - Inset * 2};
-        if (shown)
-            c.fillRound(segment, segment.h / 2, t.segmentOn);
+        (void)segment;
         c.textCenter(_font, x + widths[i] / 2.0f, Middle + 6, labels[i], ViewSize, shown ? t.text : t.dim, shown);
         View view = views[i];
         _hits.push_back(Hit{Rect{x, TopBarH, widths[i], ColumnsH}, [this, view] { setView(view); }});
@@ -459,9 +585,12 @@ void App::drawColumns(Canvas& c, const std::vector<Row*>& rows) {
     };
     // Where what's saved is an estimate, it's what each is sure to save, and the column says so.
     bool atLeast = std::any_of(rows.begin(), rows.end(), [](const Row* r) { return r->hasEstimate && r->state != RowState::Done && r->estimate.atLeast(); });
+    // On Done, nothing is still to come: there's what each takes, and what compressing it freed.
+    bool done = _view[_tab] == View::Done;
     column(NowRight, "Now", _settings.sort == 1);
-    column(AfterRight, "After", false);
-    column(SavedRight, atLeast ? "Saves at least" : "Saved", _settings.sort == 0);
+    if (!done || _doneStyle == 0)
+        column(AfterRight, "After", false);
+    column(done && _doneStyle == 1 ? BarRight : SavedRight, done ? "Freed" : atLeast ? "Saves at least" : "Saved", _settings.sort == 0);
 }
 
 App::ShownRow App::shownLocked(const Row& row) const {
@@ -481,7 +610,7 @@ App::ShownRow App::shownLocked(const Row& row) const {
     shown.second = row.detail;
     shown.secondKind = ShownRow::Plain;
     if (blocked) {
-        shown.second = row.blocked;
+        shown.second = row.blocked == UpdateNoNewer ? UpdateNoNewerShort : row.blocked;
         shown.secondKind = ShownRow::Faint;
     } else if (row.state == RowState::Failed) {
         // In a few plain words, which the failure as it's said, under About this game, doesn't always manage.
@@ -529,6 +658,7 @@ App::ShownRow App::shownLocked(const Row& row) const {
         shown.second = format("A %s file, %s installed as it is", formatSize(row.estimate.packedBytes).c_str(), formatSize(row.estimate.inputBytes).c_str()) + whichFile;
     }
 
+    shown.whichFile = whichFile;
     // A packed file being installed is as big as what it takes installed as it is, which is what it's compared with.
     shown.now = formatSize(row.hasEstimate && row.estimate.packedBytes > 0 ? row.estimate.inputBytes : row.now);
     if (row.state == RowState::Working) {
@@ -555,15 +685,17 @@ App::ShownRow App::shownLocked(const Row& row) const {
         // What it's sure to save, and what it comes to with that, so the two add up. One that would come out larger says by how much, below
         // zero and in red, when that's a fact about it (sureToGrow).
         bool grows = row.estimate.sureToGrow(_settings.compress) && !row.estimate.olderCopy && !row.estimate.byMakers;
-        // Sure to gain under half a percent, as the figure shown would say, is nothing to gain, as its line says: a figure of a few kilobytes
-        // is only the margin of error.
-        bool tiny = _settings.compress && row.estimate.sureSavedFraction() < NothingToGain;
-        if ((row.estimate.sureSavedBytes() > 0 && !tiny) || grows) {
+        // Whatever it's sure to save is said, however little: the minimum saving is what says whether that's worth it.
+        if (row.estimate.sureSavedBytes() > 0 || grows) {
             shown.after = formatSize(row.estimate.mostBytes());
             shown.saved = formatSize(row.estimate.sureSavedBytes());
-            // Under 1%, to a tenth, as a whole number would say 0% beside what it saves.
-            double fraction = row.estimate.sureSavedFraction();
-            shown.share = fraction > -0.01 && fraction < 0.01 ? format("%.1f%%", fraction * 100) : format("%.0f%%", fraction * 100);
+            // What it comes to, as a share of what it is now. Within 1% of all of it, to a tenth, as a whole number would say 100% beside
+            // what it saves.
+            double after = 1 - row.estimate.sureSavedFraction();
+            // What it saves, as the bar under it shows, to a tenth when it's under 1%, as a whole number would say 0% beside a figure.
+            double saves = 1 - after;
+            shown.share = saves < 0 ? format("+%.0f%%", -saves * 100) : saves < 0.01 ? format("\xE2\x88\x92%.1f%%", saves * 100)
+                                                                            : format("\xE2\x88\x92%.0f%%", saves * 100);
         } else if (_settings.compress && !row.estimate.measured) {
             // A first look can't say a game saves nothing, as for one its developer compressed, made again here: it may save more, which
             // reading it in full finds out.
@@ -583,14 +715,50 @@ App::ShownRow App::shownLocked(const Row& row) const {
     return shown;
 }
 
+/// On Done, each game says what's become of it, rather than what compressing it would do: that it saves nothing worth it goes without saying
+/// there, as that's why it's on Done. Its second line is its own, its version and where it is, unless something about it stands apart, and
+/// the Saved column, called Freed there, has what compressing it freed.
+App::ShownRow App::shownInViewLocked(const Row& row) const {
+    ShownRow shown = shownLocked(row);
+    if (_view[row.tab] != View::Done || row.state == RowState::Working || shown.status == "Ready to install")
+        return shown;
+    bool compressed = isCompressed(row);
+    bool apart = !row.blocked.empty() || row.state == RowState::Failed || row.updateOverCopy;
+    bool byMakers = compressed && row.hasEstimate && row.estimate.byMakers;
+    bool older = row.hasEstimate && row.estimate.olderCopy;
+    if (!apart) {
+        if (byMakers) {
+            shown.second = "Compressed by its developer" + shown.whichFile;
+            shown.secondKind = ShownRow::Good;
+        } else if (older) {
+            shown.second = "Compressed by an older version" + shown.whichFile;
+            shown.secondKind = ShownRow::Good;
+        } else {
+            shown.second = row.detail;
+            shown.secondKind = ShownRow::Plain;
+        }
+    }
+    i64 freed = std::max<i64>(row.freed, row.hasEstimate ? row.estimate.freedBytes : 0);
+    shown.share.clear();
+    shown.nothing = false;
+    shown.notSure = false;
+    shown.saved = freed > 0 && (compressed || older) ? formatSize(freed) : "";
+    shown.freed = !shown.saved.empty();
+    shown.status = compressed ? "(tick)" : "";
+    return shown;
+}
+
 void App::drawRow(Canvas& c, const Row& row, int y) {
     const Theme& t = _dark ? DarkTheme : LightTheme;
     bool blocked = !row.blocked.empty();
 
-    drawTick(c, TickX, y + RowH / 2.0f, 13, row.ticked && !blocked, !blocked);
+    float pop = row.tickedAt >= 0 ? (float)easeOut((_time - row.tickedAt) / PopTime) : 1.0f;
+    if (pop < 1)
+        _dirty = true;
+    drawTick(c, TickX, y + RowH / 2.0f, 13 * (0.7f + 0.3f * pop), row.ticked && !blocked, !blocked);
     drawTile(c, row.icon, row.tile, row.name, IconX, y + (RowH - IconSize) / 2, IconSize, 10);
 
-    ShownRow shown = shownLocked(row);
+    ShownRow shown = shownInViewLocked(row);
     bool compressed = isCompressed(row);
     Color main = blocked ? t.faint : row.ticked || compressed ? t.text : t.dim;
     // Everything in a row is placed from its middle, so it stays in the middle whatever height rows are.
@@ -602,6 +770,30 @@ void App::drawRow(Canvas& c, const Row& row, int y) {
 
     float number = mid + 6;
     c.textRight(_font, NowRight, number, shown.now, 16.5f, main);
+
+    // On Done: what compressing it freed, and its tick when it's compressed, and nothing about what it would save.
+    if (_view[row.tab] == View::Done && row.state != RowState::Working && shown.status != "Ready to install") {
+        if (_doneStyle == 1) {
+            // Tried out: what it takes, on one scale for the list, and what compressing freed, lighter, where it used to reach.
+            i64 freed = shown.freed ? std::max<i64>(row.freed, row.hasEstimate ? row.estimate.freedBytes : 0) : 0;
+            int x0 = NowRight + 28, width = BarRight - 118 - x0;
+            int takes = std::max(8, (int)(width * (double)row.now / (double)_doneMost));
+            int was = std::max(takes, (int)(width * (double)(row.now + freed) / (double)_doneMost));
+            if (freed > 0)
+                c.fillRound(Rect{x0, (int)mid - 4, was, 8}, 4, t.accent.withAlpha(80));
+            c.fillRound(Rect{x0, (int)mid - 4, takes, 8}, 4, compressed ? t.accent : t.used);
+            if (freed > 0)
+                c.textRight(_font, (float)BarRight, number, "\xE2\x88\x92" + formatSize(freed), 16.5f, t.accent, true);
+            return;
+        }
+        if (!shown.after.empty())
+            c.textRight(_font, AfterRight, number, shown.after, 16.5f, main);
+        if (shown.freed)
+            c.textRight(_font, SavedRight, number, shown.saved, 16.5f, t.accent, true);
+        if (compressed)
+            drawTick(c, BarRight - 13.0f, y + RowH / 2.0f, 13, true, true);
+        return;
+    }
 
     if (row.state == RowState::Working) {
         drawSpinner(c, AfterRight - 8.0f, y + RowH / 2.0f, 9);
@@ -618,8 +810,16 @@ void App::drawRow(Canvas& c, const Row& row, int y) {
         Color strong = grows ? t.bad : !row.ticked ? t.dim : wanted ? t.accent : t.warn;
         c.textRight(_font, AfterRight, number, shown.after, 16.5f, main);
         c.textRight(_font, SavedRight, number, shown.saved, 16.5f, strong, true);
-        c.textRight(_font, BarRight, mid - 4, shown.share, 16.5f, strong, true);
-        drawBar(c, Rect{BarX, (int)(mid + 6), BarRight - BarX, 6}, row.estimate.sureSavedFraction(), strong);
+        // What the game comes to: the figure in the colour of the sizes, and the bar with what goes in the colour of what's saved.
+        c.textRight(_font, BarRight, mid - 4, shown.share, 16.5f, grows ? t.bad : main);
+        double target = 1 - row.estimate.sureSavedFraction();
+        if (row.barShown < 0 || std::abs(row.barShown - target) < 0.002) {
+            row.barShown = target;
+        } else {
+            row.barShown += (target - row.barShown) * _glideStep;
+            _dirty = true;
+        }
+        drawShareBar(c, Rect{BarX, (int)(mid + 6), BarRight - BarX, 6}, row.barShown, !row.ticked);
     } else if (!shown.after.empty() && !shown.nothing) {
         c.textRight(_font, AfterRight, number, shown.after, 16.5f, t.faint);
         c.textRight(_font, SavedRight, number, shown.saved, 16.5f, t.faint);
@@ -659,6 +859,10 @@ void App::drawMain(Canvas& c) {
         return;
     }
     auto rows = visibleRowsLocked(_tab);
+    // The end of Done's scale: the most any game on it takes, or took before compressing.
+    _doneMost = 1;
+    for (auto* row : rows)
+        _doneMost = std::max<i64>(_doneMost, row->now + std::max<i64>(row->freed, row->hasEstimate ? row->estimate.freedBytes : 0));
     drawColumns(c, rows);
 
     int count = (int)rows.size();
@@ -717,7 +921,7 @@ std::shared_ptr<Image> App::smallIcon(const std::shared_ptr<Image>& icon, int si
 // and the lines at its bottom.
 constexpr int OverviewMeterTop = TopBarH + 85, OverviewMeterGap = 40, OverviewMeterH = 12;
 constexpr int OverviewCardW = 590, OverviewCardGap = 20, OverviewBottom = FooterY - 14;
-constexpr int CardPad = 24, CardInset = 12, MainLineH = 70, SecondLineH = 42, GameRowH = 44;
+constexpr int CardPad = 24, CardInset = 12, MainLineH = 70, SecondLineH = 42, SummaryH = 96;
 constexpr int ButtonH = 48, ActW = 300, ButtonGap = 16, OtherW = 226;
 /// How far below the middle of a card the button goes that a reason has above it.
 constexpr int ButtonBelowMiddle = 30;
@@ -753,27 +957,42 @@ App::OverviewLayout App::overviewLayout(const Overview& overview) const {
         int primary = primaryLine(card);
         int left = area.x + CardPad, width = area.w - CardPad * 2;
         if (hasMain && card.lines[0].kind == OverviewLine::ToDo) {
-            int summary = MainLineH;
-            layout.summaries[tab] = Rect{body.x, body.y, body.w, summary};
-            int y = body.y + summary + 4;
+            // What's to do, its figures and its bar; then what's good to know, each a line the pointer stops on; then the buttons, at the
+            // bottom, the one that does it wider than the one that opens the list to choose, together as wide as the card. Each is in the
+            // same place on both cards.
+            layout.summaries[tab] = Rect{left, area.y + 50, width, SummaryH};
+            int buttons = area.bottom() - 18 - ButtonH;
+            int notes = area.y + 50 + SummaryH + 12;
+            layout.secondTop[tab] = notes;
+            int fit = std::max(0, (buttons - 10 - notes) / SecondLineH);
+            for (int i = 0; i < seconds && i < fit; i++)
+                add(OverviewStop::Line, tab, 1 + i, -1, "", Rect{body.x, notes + i * SecondLineH, body.w, SecondLineH});
             if (primary >= 0) {
-                add(OverviewStop::Act, tab, primary, -1, "", Rect{left, y, ActW, ButtonH});
-                add(OverviewStop::Choose, tab, 0, -1, "", Rect{left + ActW + ButtonGap, y, width - ActW - ButtonGap, ButtonH});
+                int act = (width - ButtonGap) * 60 / 100;
+                add(OverviewStop::Act, tab, primary, -1, "", Rect{left, buttons, act, ButtonH});
+                add(OverviewStop::Choose, tab, 0, -1, "", Rect{left + act + ButtonGap, buttons, width - act - ButtonGap, ButtonH});
             } else {
-                add(OverviewStop::Choose, tab, 0, -1, "", Rect{left, y, ActW, ButtonH});
+                add(OverviewStop::Choose, tab, 0, -1, "", Rect{left, buttons, width, ButtonH});
             }
-            y += ButtonH + 8;
-            for (size_t i = 0; i < card.biggest.size() && y + GameRowH <= body.bottom(); i++, y += GameRowH)
-                add(OverviewStop::Game, tab, 0, (int)i, card.biggest[i].key, Rect{body.x, y, body.w, GameRowH});
-        } else if (hasMain && card.lines[0].sources) {
+            continue;
+        }
+        // A card's one button goes where the other card's buttons are, at the bottom, as wide as the card, and its lines above it.
+        int buttons = area.bottom() - 18 - ButtonH;
+        bool button = (hasMain && card.lines[0].sources) || (!hasMain && primary >= 0);
+        if (button) {
+            secondTop = buttons - 10 - seconds * SecondLineH;
+            layout.secondTop[tab] = secondTop;
+            layout.bodies[tab].h = std::max(0, (seconds > 0 ? secondTop - 6 : buttons - 10) - body.y);
+        }
+        if (hasMain && card.lines[0].sources) {
             // No game files at all: the reason, and under it the button that says where they're looked for.
-            add(OverviewStop::Sources, tab, 0, -1, "", Rect{area.x + (area.w - OtherW) / 2, body.y + body.h / 2 + ButtonBelowMiddle, OtherW, ButtonH});
+            add(OverviewStop::Sources, tab, 0, -1, "", Rect{left, buttons, width, ButtonH});
         } else if (hasMain) {
             // Nothing to count: the reason fills the card.
             add(OverviewStop::Line, tab, 0, -1, "", body);
         } else if (primary >= 0) {
             // Everything here is done, but what's compressed can still be installed, which is what the button does.
-            add(OverviewStop::Act, tab, primary, -1, "", Rect{area.x + (area.w - ActW) / 2, body.y + body.h / 2 + ButtonBelowMiddle, ActW, ButtonH});
+            add(OverviewStop::Act, tab, primary, -1, "", Rect{left, buttons, width, ButtonH});
         }
         for (int i = 0; i < seconds; i++)
             add(OverviewStop::Line, tab, (hasMain ? 1 : 0) + i, -1, "", Rect{body.x, secondTop + i * SecondLineH, body.w, SecondLineH});
@@ -947,25 +1166,38 @@ void App::drawOverviewCard(Canvas& c, int tab, const OverviewCard& card, const O
     bool hasMain = !card.lines.empty() && OverviewLine::atTop(card.lines[0].kind);
     int seconds = (int)card.lines.size() - (hasMain ? 1 : 0);
     if (hasMain && card.lines[0].kind == OverviewLine::ToDo) {
+        // What's to do, what the games are now and come to, what that frees, and as a bar, what they save, as each row has it.
         const OverviewLine& line = card.lines[0];
         Rect r = layout.summaries[tab];
-        float room = r.w - 20 - (line.share > 0.005 ? 170.0f : 20.0f);
-        c.textFit(_font, r.x + 20.0f, r.y + 28.0f, line.text, 19, room, t.text);
+        c.textFit(_font, (float)r.x, r.y + 28.0f, line.text, 21, (float)r.w, t.text, true);
+        std::string saves;
+        if (line.saved > 0)
+            saves = std::string(tab == TabInstalled && replacesInstalled() ? "frees " : "saves ") + (line.atLeast ? "at least " : "") + formatSize(line.saved);
+        float savesW = saves.empty() ? 0 : _font.measure(saves, 16, true);
         if (!line.sub.empty())
-            c.textFit(_font, r.x + 20.0f, r.y + 51.0f, line.sub, 15, room, t.dim);
+            c.textFit(_font, (float)r.x, r.y + 56.0f, line.sub, 16, r.w - savesW - (saves.empty() ? 0 : 16.0f), t.dim);
+        if (!saves.empty())
+            c.textRight(_font, (float)r.right(), r.y + 56.0f, saves, 16, t.accent, true);
         if (line.share > 0.005) {
-            int barRight = r.right() - 20;
-            c.textRight(_font, (float)barRight, r.y + 30.0f, format(line.atLeast ? "at least %.0f%%" : "%.0f%%", line.share * 100), 17, t.accent, true);
-            drawBar(c, Rect{barRight - 120, r.y + 40, 120, 6}, line.share, t.accent);
+            std::string share = format("\xE2\x88\x92%.0f%%", line.share * 100);
+            float shareW = _font.measure(share, 16);
+            double& shown = _cardShareShown[tab];
+            double target = 1 - line.share;
+            if (shown < 0 || std::abs(shown - target) < 0.002) {
+                shown = target;
+            } else {
+                shown += (target - shown) * _glideStep;
+                _dirty = true;
+            }
+            drawShareBar(c, Rect{r.x, r.y + 74, (int)(r.w - shareW - 14), 8}, shown);
+            c.textRight(_font, (float)r.right(), r.y + 83.0f, share, 16, t.text);
         }
     } else if (hasMain && card.lines[0].sources) {
-        // The reason, close above the button that says where to look.
-        int button = body.y + body.h / 2 + ButtonBelowMiddle;
-        drawOverviewReason(c, Rect{body.x, button - 130, body.w, 120}, card.lines[0]);
+        // The reason, in the middle of what's above the button that says where to look.
+        drawOverviewReason(c, body, card.lines[0]);
     } else if (!hasMain && seconds > 0) {
         // Everything on the list is done, or only waits to be installed, which the button under it does.
-        bool button = primaryLine(card) >= 0;
-        float center = body.x + body.w / 2.0f, mid = body.y + body.h / 2.0f - (button ? 40 : 0);
+        float center = body.x + body.w / 2.0f, mid = body.y + body.h / 2.0f;
         drawTick(c, center, mid - 22, 22, true, true);
         // A game that won't start isn't done with, whatever compressing has left, which the line under it says.
         bool wontStart = std::any_of(card.lines.begin(), card.lines.end(), [](const OverviewLine& line) { return line.kind == OverviewLine::WontStart; });
@@ -990,17 +1222,6 @@ void App::drawOverviewCard(Canvas& c, int tab, const OverviewCard& card, const O
             case OverviewStop::Sources:
                 drawOverviewButton(c, r, "Where to look", false, lead, focused);
                 break;
-            case OverviewStop::Game: {
-                // One of the games what's ticked counts, among those saving the most.
-                focusAt(r, focused);
-                const OverviewGame& game = card.biggest[(size_t)stop.game];
-                drawTile(c, smallIcon(game.icon, 36), game.tile, game.name, r.x + 20, r.y + 4, 36, 8);
-                float nameX = r.x + 70.0f;
-                c.textFit(_font, nameX, r.y + 28.0f, game.name, 16, (r.right() - 46 - 110) - nameX, t.text);
-                c.textRight(_font, (float)(r.right() - 46), r.y + 28.0f, formatSize(game.saved), 16, t.dim);
-                chevron(r, focused);
-                break;
-            }
             default:
                 if (OverviewLine::atTop(line.kind)) {
                     // Nothing to count: the reason fills the card, and A on it opens the list all the same.
@@ -1404,7 +1625,7 @@ void App::drawWelcome(Canvas& c) {
     constexpr int SectionH = 30;
 
     c.text(_font, Left, 70, "Welcome to hacBrewPackLZ", 31, t.text, true);
-    float y = c.textWrapped(_font, Left, 110, "It stores games compressed, in the form the firmware itself reads, so they take up less room and play just the same. Tick games with A and press X. The + button has everything else.", 17, Width, 25, t.dim);
+    float y = c.textWrapped(_font, Left, 110, "It stores games compressed, in a form the Switch itself reads, so they take up less room and play just the same. Tick games with A and press X. The + button has everything else.", 17, Width, 25, t.dim);
     y = c.textWrapped(_font, Left, y + 4, "Games stored this way need sigpatches to start, and updates need making part of them here.", 17, Width, 25, t.warn);
 
     // Where each one goes, with a heading wherever a section starts. The rows are as tall as there's room for, up to the usual 46, all the
@@ -1778,8 +1999,8 @@ void App::drawResults(Canvas& c) {
             c.fillRound(Rect{(int)(Right - keyW) - 22, TopBarH + 39, 12, 12}, 3, t.accent);
             c.textRight(_font, (float)Right, TopBarH + 50.0f, key, 14, t.dim);
         }
-        c.textFit(_font, Left, TopBarH + 82.0f, _resultsDetail, 16, ScreenW - Left * 2, t.dim);
-        int barY = TopBarH + 105;
+        float detailEnd = drawExplanation(c, Left, TopBarH + 82.0f, _resultsDetail, 16, ScreenW - Left * 2.0f, 22, t.dim, 2);
+        int barY = (int)detailEnd + 1;
         for (auto& place : places) {
             float baseline = barY + 11.0f;
             c.text(_font, Left, baseline, place.label, 17, t.text);
@@ -1800,9 +2021,18 @@ void App::drawResults(Canvas& c) {
         }
         top = places.empty() ? TopBarH + 112 : barY - 40 + 12 + 35;
     } else {
-        // Nothing was freed to show: what happened, said in full.
-        c.textFit(_font, Left, TopBarH + 52.0f, _resultsDetail, 22, ScreenW - Left * 2, t.text, true);
-        top = TopBarH + 84;
+        // Nothing was freed to show: what happened, said in full, over as many lines as it takes.
+        auto lines = wrapText(_font, _resultsDetail, 21, ScreenW - Left * 2.0f);
+        if (lines.size() > 3) {
+            _cut.push_back(_resultsDetail);
+            lines.resize(3);
+        }
+        float y = TopBarH + 52.0f;
+        for (auto& line : lines) {
+            c.text(_font, Left, y, line, 21, t.text, true);
+            y += 28;
+        }
+        top = (int)y + 4;
     }
 
     Rect card{Margin, top, ScreenW - Margin * 2, FooterY - 20 - top};
@@ -1886,8 +2116,8 @@ void App::drawResults(Canvas& c) {
                 c.textFit(_font, textX, y + 48.0f, formatSize(result.before) + "  \xE2\x86\x92  " + formatSize(result.after), 14.5f, textW, t.dim);
             }
             if (saved > 0) {
-                // How much smaller, as a bar like the lists have, and what that saved.
-                drawBar(c, Rect{card.right() - 24 - 290, y + 26, 160, 6}, (double)saved / (double)std::max<i64>(result.before, 1), t.accent);
+                // What it came to, as a bar like the lists have, and what that saved.
+                drawShareBar(c, Rect{card.right() - 24 - 290, y + 26, 160, 6}, (double)(result.before - saved) / (double)std::max<i64>(result.before, 1));
                 c.textRight(_font, (float)(card.right() - 24), y + 36.0f, formatSize(saved), 17, t.accent, true);
             } else {
                 Color color = failed ? t.bad : result.state == RowState::Done ? t.accent : t.dim;
@@ -1907,7 +2137,7 @@ void App::drawResults(Canvas& c) {
     if (anyFailed)
         c.textFit(_font, Margin, 686, _log ? "What went wrong is also in " + _logPath : std::string("To keep a log of what went wrong, turn it on in More settings"), 15, 900, t.dim);
     // Not "Done", which is a view on the list too, where what this compressed now is.
-    drawHints(c, {{"A", "Back to the list", [this] { _screen = Screen::Main; }}});
+    drawHints(c, {{"+", "Menu", [this] { openMenu(MenuResults); }}, {"B", "Back to the list", [this] { _screen = Screen::Main; }}});
 }
 
 void App::drawNoKeys(Canvas& c) {
@@ -1943,7 +2173,9 @@ void App::drawDialog(Canvas& c) {
     const Theme& t = _dark ? DarkTheme : LightTheme;
     // Only what's on top can be touched.
     _hits.clear();
-    c.fill(Rect{0, 0, ScreenW, ScreenH}, t.scrim);
+    double risen = _dialogSince >= 0 ? easeOut((_time - _dialogSince) / RiseTime) : 1;
+    if (risen < 1)
+        _dirty = true;
 
     Dialog& dialog = *_dialog;
     // A web address goes beside the words as a QR code, white whatever the theme, as that's what phones read best.
@@ -1979,7 +2211,7 @@ void App::drawDialog(Canvas& c) {
     height += qr ? std::max(textHeight, QrBox + 30) : textHeight;
     height += 16 + ButtonH + Pad - 8;
 
-    Rect card{(ScreenW - Width) / 2, std::max((ScreenH - height) / 2, 8), Width, height};
+    Rect card{(ScreenW - Width) / 2, std::max((ScreenH - height) / 2, 8) + (int)((1 - risen) * 24), Width, height};
     c.shadow(card, 18, 26, Color{0, 0, 0, 90});
     c.fillRound(card, 18, t.card);
 
@@ -2042,7 +2274,10 @@ void App::drawMenu(Canvas& c) {
     Menu& menu = *_menu;
     constexpr int Width = 520, ItemH = 50, Pad = 10;
     int height = (int)menu.items.size() * ItemH + Pad * 2;
-    Rect card{(ScreenW - Width) / 2, (ScreenH - height) / 2, Width, height};
+    double risen = _menuSince >= 0 ? easeOut((_time - _menuSince) / RiseTime) : 1;
+    if (risen < 1)
+        _dirty = true;
+    Rect card{(ScreenW - Width) / 2, (ScreenH - height) / 2 + (int)((1 - risen) * 24), Width, height};
     c.fillRound(card, 16, t.card);
     {
         Rect selection{card.x + Pad, card.y + Pad + (int)glide(10 + menu.page, menu.focus * ItemH), Width - Pad * 2, ItemH};
@@ -2077,6 +2312,736 @@ void App::drawMenu(Canvas& c) {
                 action();
         }});
     }
+}
+
+// -------------------------------------------------------------------------------------------------------------------
+// Details and Look inside
+
+namespace {
+
+/// Each kind of file in a colour of its own, which is what lets a long folder be read at a glance: its tile's, and its mark's.
+struct KindLook {
+    Color back, ink;
+};
+
+KindLook kindLook(const std::string& kind, bool dark) {
+    struct Look {
+        const char* kind;
+        Color darkBack, darkInk, lightBack, lightInk;
+    };
+    static const Look Looks[] = {
+        {"Folder", {58, 74, 92}, {207, 224, 242}, {221, 232, 245}, {44, 92, 150}},
+        {"Text", {60, 74, 63}, {205, 232, 210}, {222, 240, 226}, {40, 120, 62}},
+        {"Picture", {79, 63, 92}, {229, 211, 242}, {236, 226, 245}, {110, 64, 150}},
+        {"Texture", {79, 63, 92}, {229, 211, 242}, {236, 226, 245}, {110, 64, 150}},
+        {"Sound", {92, 74, 51}, {242, 224, 196}, {247, 236, 218}, {150, 96, 20}},
+        {"Video", {92, 58, 66}, {242, 208, 216}, {247, 224, 228}, {160, 50, 70}},
+        {"Archive", {77, 59, 59}, {242, 208, 208}, {245, 226, 226}, {150, 60, 60}},
+        {"Font", {52, 80, 80}, {200, 240, 236}, {220, 242, 240}, {20, 120, 110}},
+        {"Model", {66, 66, 92}, {214, 214, 246}, {228, 228, 247}, {70, 70, 160}},
+        {"Program", {74, 70, 52}, {240, 232, 196}, {244, 240, 220}, {120, 100, 20}},
+    };
+    for (auto& look : Looks) {
+        if (kind == look.kind)
+            return dark ? KindLook{look.darkBack, look.darkInk} : KindLook{look.lightBack, look.lightInk};
+    }
+    return dark ? KindLook{{61, 64, 68}, {201, 205, 210}} : KindLook{{232, 234, 237}, {90, 96, 104}};
+}
+
+/// The mark for a kind, drawn on a 24-unit grid into a tile, at three quarters of the tile's size.
+void drawKindMark(Canvas& c, const std::string& kind, int x, int y, int tile, Color ink) {
+    float scale = tile * 0.6f / 24, inset = tile * 0.2f;
+    float thick = std::max(1.5f, tile / 17.0f);
+    auto path = [&](std::initializer_list<std::pair<float, float>> points, bool closed) {
+        std::vector<std::pair<float, float>> at;
+        for (auto& p : points)
+            at.emplace_back(x + inset + p.first * scale, y + inset + p.second * scale);
+        for (size_t i = 0; i + 1 < at.size(); i++)
+            c.line(at[i].first, at[i].second, at[i + 1].first, at[i + 1].second, thick, ink);
+        if (closed && at.size() > 2)
+            c.line(at.back().first, at.back().second, at[0].first, at[0].second, thick, ink);
+    };
+    if (kind == "Folder") {
+        path({{3, 6}, {9, 6}, {11, 8}, {21, 8}, {21, 19}, {3, 19}}, true);
+    } else if (kind == "Text") {
+        path({{6, 3}, {15, 3}, {19, 7}, {19, 21}, {6, 21}}, true);
+        path({{9, 12}, {16, 12}}, false);
+        path({{9, 16}, {16, 16}}, false);
+    } else if (kind == "Picture" || kind == "Texture") {
+        path({{4, 4}, {20, 4}, {20, 20}, {4, 20}}, true);
+        path({{4, 16}, {9, 11}, {13, 15}, {16, 12}, {20, 16}}, false);
+    } else if (kind == "Sound") {
+        path({{4, 10}, {8, 10}, {13, 6}, {13, 18}, {8, 14}, {4, 14}}, true);
+        path({{16, 9}, {17.5f, 12}, {16, 15}}, false);
+    } else if (kind == "Video") {
+        path({{3, 6}, {16, 6}, {16, 18}, {3, 18}}, true);
+        path({{16, 10}, {21, 7}, {21, 17}, {16, 14}}, false);
+    } else if (kind == "Archive") {
+        path({{4, 7}, {12, 3}, {20, 7}, {20, 17}, {12, 21}, {4, 17}}, true);
+        path({{4, 7}, {12, 11}, {20, 7}}, false);
+        path({{12, 11}, {12, 21}}, false);
+    } else if (kind == "Font") {
+        path({{6, 20}, {12, 4}, {18, 20}}, false);
+        path({{8.5f, 14}, {15.5f, 14}}, false);
+    } else if (kind == "Model") {
+        path({{12, 3}, {21, 12}, {12, 21}, {3, 12}}, true);
+    } else if (kind == "Program") {
+        path({{8, 8}, {4, 12}, {8, 16}}, false);
+        path({{16, 8}, {20, 12}, {16, 16}}, false);
+        path({{13.5f, 6}, {10.5f, 18}}, false);
+    } else {
+        path({{6, 3}, {15, 3}, {19, 7}, {19, 21}, {6, 21}}, true);
+    }
+}
+
+void drawKindTile(Canvas& c, const std::string& kind, int x, int y, int size, bool dark) {
+    KindLook look = kindLook(kind, dark);
+    c.fillRound(Rect{x, y, size, size}, size / 4, look.back);
+    drawKindMark(c, kind, x, y, size, look.ink);
+}
+
+/// The game's icon, small, or its letters on its colour when it has none.
+void drawGameMark(Canvas& c, Font& font, const std::shared_ptr<Image>& icon, Color tile, const std::string& name, Rect r, int radius) {
+    if (icon && icon->w == r.w && icon->h == r.h) {
+        c.image(*icon, r.x, r.y, radius);
+        return;
+    }
+    c.fillRound(r, radius, tile);
+    float size = r.w * 0.38f;
+    c.textCenter(font, r.x + r.w / 2.0f, r.y + r.h / 2.0f + size * 0.36f, initialsOf(name), size, Color{255, 255, 255}, true);
+}
+
+/// A ">" between the places on the way back.
+void drawChevron(Canvas& c, float x, float mid, Color color) {
+    c.line(x, mid - 5, x + 5, mid, 1.8f, color);
+    c.line(x + 5, mid, x, mid + 5, 1.8f, color);
+}
+
+/// Text with every character the same width, which code and bytes need to line up: drawn a character at a time, as the font's aren't.
+/// Wide characters, as Chinese, Japanese and Korean ones are, take two. Whatever goes past the right is left out.
+void monoText(Canvas& c, Font& font, float x, float baseline, const std::string& text, float size, float cell, Color color, float right) {
+    for (size_t i = 0; i < text.size() && x + cell <= right + 0.5f;) {
+        size_t next = nextCharacter(text, i);
+        unsigned char lead = (unsigned char)text[i];
+        float width = cell * (lead >= 0xE3 && lead <= 0xEF ? 2 : 1);
+        // Each in the middle of its place, so a narrow letter doesn't leave a gap after it, and a wide one a little smaller, so it doesn't
+        // run into the next.
+        if (text[i] != ' ') {
+            std::string one = text.substr(i, next - i);
+            float glyph = size, w = font.measure(one, size);
+            if (w > width - 1) {
+                glyph = std::max(size * 0.72f, size * (width - 1) / w);
+                w = font.measure(one, glyph);
+            }
+            c.text(font, x + (width - w) / 2, baseline, one, glyph, color);
+        }
+        x += width;
+        i = next;
+    }
+}
+
+/// How wide each character's place is, in Inconsolata, where every character is as wide as the others.
+float monoCell(Font& mono, float size) { return mono.measure("0", size); }
+
+/// Behind a picture, so what's see-through in it shows as that.
+void drawCheckerboard(Canvas& c, Rect r, Color a, Color b) {
+    constexpr int Square = 10;
+    for (int y = r.y; y < r.bottom(); y += Square) {
+        for (int x = r.x; x < r.right(); x += Square)
+            c.fill(Rect{x, y, std::min(Square, r.right() - x), std::min(Square, r.bottom() - y)}, (((x - r.x) / Square + (y - r.y) / Square) & 1) ? a : b);
+    }
+}
+
+/// A line of bytes as they are: where it starts, each byte, and what they'd read as.
+void hexLine(const Bytes& raw, size_t at, size_t per, std::string& where, std::string& bytes, std::string& shown) {
+    where = format("%08X", (unsigned)at);
+    bytes.clear();
+    shown.clear();
+    for (size_t i = 0; i < per; i++) {
+        if (at + i < raw.size()) {
+            bytes += format("%02X ", raw[at + i]);
+            u8 c = raw[at + i];
+            shown += c >= 0x20 && c < 0x7F ? (char)c : '.';
+        } else {
+            bytes += "   ";
+        }
+        if (i + 1 == per / 2)
+            bytes += ' ';
+    }
+}
+
+/// How a kind is called when there are several of it.
+std::string kindPlural(const std::string& kind, int count) {
+    static const std::pair<const char*, const char*> Words[] = {
+        {"Text", "Text files"}, {"Picture", "Pictures"}, {"Texture", "Textures"}, {"Sound", "Sounds"}, {"Video", "Videos"},
+        {"Archive", "Archives"}, {"Font", "Fonts"}, {"Model", "Models"}, {"Program", "Program files"}, {"Data", "Other files"},
+    };
+    for (auto& word : Words) {
+        if (kind == word.first)
+            return count == 1 && kind != "Data" ? (kind == "Text" ? std::string("Text file") : kind == "Program" ? std::string("Program file") : kind)
+                                                : std::string(word.second);
+    }
+    return kind;
+}
+
+}  // namespace
+
+void App::drawDetails(Canvas& c) {
+    const Theme& t = _dark ? DarkTheme : LightTheme;
+    sys::Lock lock(_mutex);
+    if (!_inside)
+        return;
+    Inside& in = *_inside;
+    static const char* const ListNames[] = {"Installed games", "Game files"};
+    constexpr int Top = 96, Bottom = FooterY - 16;
+
+    // The way back: B, and where it was opened from.
+    drawButtonGlyph(c, Margin + 13.0f, 36, "B", 13, t.raised, t.dim);
+    float x = c.text(_font, Margin + 38.0f, 43, ListNames[std::min(std::max(in.tab, 0), 1)], 19, t.dim);
+    drawChevron(c, x + 12, 37, t.faint);
+    c.text(_font, x + 29, 43, "Details", 19, t.text);
+    c.fill(Rect{0, TopBarH, ScreenW, 1}, t.line);
+
+    // On the left, one card as tall as the facts beside it: the game's icon on its own colour, its name and publisher, and at the bottom the
+    // one figure that decides. Nothing in it is cut short: what's long wraps, and a figure too wide gets smaller.
+    constexpr int LeftW = 360, Inner = LeftW - 40;
+    Rect left{Margin, Top, LeftW, Bottom - Top};
+    c.fillRound(left, 16, t.card);
+    Rect art{left.x, left.y, left.w, 224};
+    Color tint = mixColor(t.card, in.tile, _dark ? 130 : 95);
+    c.fillRound(art, 16, tint);
+    c.fill(Rect{art.x, art.bottom() - 16, art.w, 16}, tint);
+    Rect icon{art.x + (art.w - 176) / 2, art.y + 24, 176, 176};
+    c.shadow(icon, 14, 16, Color{0, 0, 0, 90});
+    drawGameMark(c, _font, in.iconBig, in.tile, in.name, icon, 14);
+    float baseline = art.bottom() + 40.0f;
+    float nameSize = 22;
+    auto nameLines = wrapText(_font, in.name, nameSize, Inner);
+    if (nameLines.size() > 3) {
+        nameSize = 18.5f;
+        nameLines = wrapText(_font, in.name, nameSize, Inner);
+    }
+    for (size_t i = 0; i < nameLines.size() && i < 3; i++) {
+        std::string line = nameLines[i];
+        if (i == 2 && nameLines.size() > 3)
+            line = fitText(_font, line + " " + nameLines[3], nameSize, Inner, true);
+        c.text(_font, left.x + 20.0f, baseline, line, nameSize, t.text, true);
+        baseline += nameSize * 1.3f;
+    }
+    if (!in.publisher.empty()) {
+        auto lines = wrapText(_font, in.publisher, 15.5f, Inner);
+        for (size_t i = 0; i < lines.size() && i < 2; i++) {
+            c.text(_font, left.x + 20.0f, baseline + 1, lines[i], 15.5f, t.dim);
+            baseline += 21;
+        }
+    }
+
+    if (in.ready) {
+        // From the bottom up: the bar, the line under the figure, the figure, and what it is.
+        bool bar = in.share >= 0;
+        auto label = wrapText(_font, in.stateLabel, 15.5f, Inner);
+        auto sub = in.stateSub.empty() ? std::vector<std::string>() : wrapText(_font, in.stateSub, 15, Inner);
+        float bigSize = 30;
+        while (bigSize > 20 && _font.measure(in.stateBig, bigSize, true) > Inner)
+            bigSize -= 1;
+        float height = 20 + label.size() * 21.0f + bigSize * 1.25f + sub.size() * 20.0f + (bar ? 34 : 0) + 18;
+        float y = left.bottom() - height;
+        c.fill(Rect{left.x + 20, (int)y, Inner, 1}, t.line);
+        y += 20;
+        for (auto& line : label) {
+            y += 21;
+            c.text(_font, left.x + 20.0f, y - 5, line, 15.5f, t.dim);
+        }
+        y += bigSize * 1.25f;
+        c.text(_font, left.x + 20.0f, y - bigSize * 0.25f, fitText(_font, in.stateBig, bigSize, Inner, true), bigSize, bar ? t.accent : t.text, true);
+        for (auto& line : sub) {
+            y += 20;
+            c.text(_font, left.x + 20.0f, y - 3, line, 15, t.dim);
+        }
+        if (bar) {
+            // What it comes to, beside a bar of what it is now.
+            double share = std::min(std::max(in.share, 0.0), 1.0);
+            std::string word = format("%s %.0f%%", in.shareWord.c_str(), (1 - share) * 100);
+            float wordW = _font.measure(word, 15.5f);
+            Rect track{left.x + 20, (int)y + 16, (int)(Inner - wordW - 14), 10};
+            drawShareBar(c, track, share);
+            c.text(_font, track.right() + 14.0f, track.y + 10.0f, word, 15.5f, t.dim);
+        }
+    }
+
+    // On the right, the facts, in four places that are always the same, then what's good to know about it.
+    Rect panel{Margin + LeftW + 32, Top, ScreenW - Margin - (Margin + LeftW + 32), Bottom - Top};
+    c.fillRound(panel, 16, t.card);
+    if (!in.ready) {
+        drawSpinner(c, panel.x + panel.w / 2.0f, panel.y + panel.h / 2.0f - 20, 15);
+        c.textCenter(_font, panel.x + panel.w / 2.0f, panel.y + panel.h / 2.0f + 28, "Opening it", 18, t.dim);
+    } else {
+        constexpr int Pad = 28, Gap = 36;
+        const int colW = (panel.w - Pad * 2 - Gap) / 2;
+        int labelW = 100;
+        for (auto& section : in.sections) {
+            for (auto& line : section.lines)
+                labelW = std::max(labelW, (int)_font.measure(line.label, 16.5f) + 18);
+        }
+        const int LabelW = std::min(labelW, 150);
+        const int valueW = colW - LabelW;
+        auto lineHeight = [&](const DetailsLine& line, std::vector<std::string>& value, std::vector<std::string>& note) {
+            value = wrapText(_font, line.value, 17, (float)valueW);
+            note = line.note.empty() ? std::vector<std::string>() : wrapText(_font, line.note, 14, (float)valueW);
+            return (int)value.size() * 23 + (int)note.size() * 19 + 10;
+        };
+        auto sectionHeight = [&](const DetailsSection& section) {
+            int h = 44;
+            std::vector<std::string> value, note;
+            for (auto& line : section.lines)
+                h += lineHeight(line, value, note);
+            return h;
+        };
+        int scroll = (int)glideTowards(in.detailsShown, in.detailsTop);
+        c.setClip(Rect{panel.x, panel.y + 4, panel.w, panel.h - 8});
+        auto drawSection = [&](const DetailsSection& section, int sx, int sy) {
+            std::string title = section.title;
+            for (char& ch : title)
+                ch = (char)toupper((unsigned char)ch);
+            c.text(_font, (float)sx, sy + 30.0f, title, 13.5f, t.accent, true);
+            int y = sy + 44;
+            for (auto& line : section.lines) {
+                std::vector<std::string> value, note;
+                int h = lineHeight(line, value, note);
+                c.textFit(_font, (float)sx, y + 17.0f, line.label, 16.5f, LabelW - 8, t.dim);
+                float ly = y + 17.0f;
+                for (auto& part : value) {
+                    c.text(_font, (float)(sx + LabelW), ly, part, 17, line.good ? t.accent : line.bad && note.empty() ? t.bad : t.text, line.good);
+                    ly += 23;
+                }
+                for (auto& part : note) {
+                    c.text(_font, (float)(sx + LabelW), ly - 4, part, 14, line.bad ? t.bad : t.dim);
+                    ly += 19;
+                }
+                y += h;
+            }
+        };
+        int y = panel.y + 8 - scroll;
+        for (size_t row = 0; row < 2; row++) {
+            size_t first = row * 2;
+            int height = 0;
+            for (size_t i = first; i < first + 2 && i < in.sections.size(); i++) {
+                drawSection(in.sections[i], panel.x + Pad + (int)(i - first) * (colW + Gap), y);
+                height = std::max(height, sectionHeight(in.sections[i]));
+            }
+            y += height;
+            if (row == 0) {
+                c.fill(Rect{panel.x + Pad, y + 4, panel.w - Pad * 2, 1}, t.line);
+                y += 10;
+            }
+        }
+        if (!in.notes.empty()) {
+            c.fill(Rect{panel.x + Pad, y + 4, panel.w - Pad * 2, 1}, t.line);
+            y += 10;
+            c.text(_font, (float)(panel.x + Pad), y + 30.0f, "GOOD TO KNOW", 13.5f, t.accent, true);
+            y += 44;
+            for (auto& note : in.notes) {
+                auto lines = wrapText(_font, note, 15.5f, (float)(panel.w - Pad * 2 - 18));
+                c.fillCircle(panel.x + Pad + 3.0f, y + 11.0f, 2.5f, t.dim);
+                for (auto& line : lines) {
+                    c.text(_font, (float)(panel.x + Pad + 18), y + 16.0f, line, 15.5f, t.text);
+                    y += 22;
+                }
+                y += 8;
+            }
+        }
+        c.clearClip();
+        // What goes past the bottom is there to go down to, which a bar along the side says.
+        int content = y + scroll - (panel.y + 8);
+        in.detailsMost = std::max(0, content - (panel.h - 16));
+        in.detailsTop = std::min(in.detailsTop, in.detailsMost);
+        if (in.detailsMost > 0) {
+            int track = panel.h - 32;
+            int thumb = std::max(30, track * (panel.h - 16) / std::max(content, 1));
+            int at = (int)((track - thumb) * (double)scroll / in.detailsMost);
+            c.fillRound(Rect{panel.right() - 10, panel.y + 16 + at, 4, thumb}, 2, t.faint);
+        }
+    }
+
+    c.fill(Rect{0, FooterY, ScreenW, 1}, t.line);
+    bool opened = in.ready && in.problem.empty();
+    std::string action = detailsActionLocked();
+    std::vector<Hint> hints;
+    if (!in.ready) {
+        // While it opens, all there is to do is stop it.
+        drawHints(c, {{"B", "Stop", [this] { closeInside(); }}});
+        return;
+    }
+    hints.push_back({"A", "Look inside", [this] { goInside(); }, opened});
+    if (!action.empty()) {
+        hints.push_back({"X", action, [this] {
+            closeInside();
+            onlyTheSelected([this] { pressCompress(); });
+        }});
+    }
+    hints.push_back({"+", "Menu", [this] { openMenu(MenuInside); }});
+    hints.push_back({"B", "Back", [this] { closeInside(); }});
+    drawHints(c, hints);
+}
+
+void App::drawInside(Canvas& c) {
+    const Theme& t = _dark ? DarkTheme : LightTheme;
+    sys::Lock lock(_mutex);
+    if (!_inside)
+        return;
+    Inside& in = *_inside;
+    if (in.full && in.ready) {
+        drawInsideFull(c);
+        return;
+    }
+    constexpr int Top = 88, Bottom = FooterY - 16;
+    const std::vector<int>* shown = in.ready ? &insideShownLocked() : nullptr;
+    int count = shown ? (int)shown->size() : 0;
+    int focused = count > 0 ? (*shown)[(size_t)std::min(in.focus, count - 1)] : -1;
+
+    // The top: the game, then each folder down to this one, which is the way back. Too long for the room, the folders nearest the top give
+    // way first.
+    drawGameMark(c, _font, in.iconSmall, in.tile, in.name, Rect{Margin, 18, 36, 36}, 8);
+    std::vector<std::string> trail{in.name};
+    if (in.ready && !in.nodes.empty()) {
+        if (in.foundFrom >= 0) {
+            trail.push_back("Found: \xE2\x80\x9C" + in.finding + "\xE2\x80\x9D");
+        } else {
+            std::vector<std::string> folders;
+            for (int i = in.folder; i > 0; i = in.nodes[(size_t)i].parent)
+                folders.insert(folders.begin(), in.nodes[(size_t)i].name);
+            trail.insert(trail.end(), folders.begin(), folders.end());
+        }
+    }
+    std::string total;
+    if (in.ready && in.problem.empty()) {
+        if (in.foundFrom >= 0)
+            total = count == 1 ? std::string("1 found") : withCommas(count) + " found";
+        else if (in.folder == 0)
+            total = withCommas(in.files) + (in.files == 1 ? " file" : " files") + Dot + formatSize(in.bytes);
+        else
+            total = itemsWord(in.nodes[(size_t)in.folder].items) + Dot + formatSize(in.nodes[(size_t)in.folder].size);
+    }
+    constexpr float TrailSize = 18;
+    float right = ScreenW - Margin - (total.empty() ? 0 : _font.measure(total, 15) + 28);
+    auto trailWidth = [&] {
+        float w = 0;
+        for (size_t i = 0; i < trail.size(); i++)
+            w += _font.measure(trail[i], TrailSize, i == trail.size() - 1) + (i > 0 ? 30 : 0);
+        return w;
+    };
+    float x = Margin + 50.0f;
+    while (trail.size() > 2 && x + trailWidth() > right) {
+        if (trail[1] == "\xE2\x80\xA6")
+            trail.erase(trail.begin() + 2);
+        else
+            trail[1] = "\xE2\x80\xA6";
+        if (trail.size() > 2 && trail[1] == "\xE2\x80\xA6" && x + trailWidth() > right && trail.size() == 3)
+            break;
+    }
+    for (size_t i = 0; i < trail.size(); i++) {
+        bool last = i == trail.size() - 1;
+        if (i > 0) {
+            drawChevron(c, x + 12, 37, t.faint);
+            x += 30;
+        }
+        std::string piece = fitText(_font, trail[i], TrailSize, std::max(40.0f, right - x), last);
+        x = c.text(_font, x, 43, piece, TrailSize, last ? t.text : t.dim, last);
+    }
+    if (!total.empty())
+        c.textRight(_font, ScreenW - Margin, 42, total, 15, t.dim);
+    c.fill(Rect{0, TopBarH, ScreenW, 1}, t.line);
+
+    // On the left, what's in this folder.
+    Rect list{Margin, Top, 640, Bottom - Top};
+    c.fillRound(list, 16, t.card);
+    const int sizeRight = list.right() - 22, kindX = sizeRight - 96 - 118, nameX = list.x + 66;
+    if (!in.ready) {
+        drawSpinner(c, list.x + list.w / 2.0f, list.y + list.h / 2.0f - 20, 15);
+        c.textCenter(_font, list.x + list.w / 2.0f, list.y + list.h / 2.0f + 28, "Opening it", 18, t.dim);
+    } else if (!in.problem.empty()) {
+        float y = list.y + list.h / 2.0f - 40;
+        c.textCenter(_font, list.x + list.w / 2.0f, y, "It couldn't be opened", 22, t.text, true);
+        std::string why = plainReason(in.problem);
+        drawExplanation(c, list.x + 40.0f, y + 36, why.rfind("Something went wrong", 0) == 0 ? in.problem : why, 16.5f, list.w - 80.0f, 24, t.dim, 4);
+    } else {
+        c.text(_font, list.x + 22.0f, list.y + 29.0f, "Name", 14, t.dim);
+        c.text(_font, (float)kindX, list.y + 29.0f, "Kind", 14, t.dim);
+        c.textRight(_font, (float)sizeRight, list.y + 29.0f, "Size", 14, t.dim);
+        const int view = InsideListBottom - InsideListTop;
+        double top = in.focus * (double)InsideItemH;
+        if (in.focus != in.lastFocus) {
+            in.lastFocus = in.focus;
+            if (top < in.scroll)
+                in.scroll = top;
+            if (top + InsideItemH > in.scroll + view)
+                in.scroll = top + InsideItemH - view;
+        }
+        in.scroll = std::max(0.0, std::min(in.scroll, std::max(0.0, (double)count * InsideItemH - view)));
+        c.setClip(Rect{list.x, InsideListTop, list.w, view});
+        int scrolled = (int)glideTowards(in.scrollShown, in.scroll);
+        // A folder gone into slides in from the right, and one gone back up to from the left.
+        int dx = 0;
+        if (in.slideSince >= 0 && _time - in.slideSince < RiseTime) {
+            dx = (int)(in.slideFrom * (1 - easeOut((_time - in.slideSince) / RiseTime)) * 40);
+            _dirty = true;
+        }
+        if (count > 0) {
+            Rect selection{list.x + 8 + dx, InsideListTop + (int)glide(6, top) - scrolled, list.w - 16, InsideItemH};
+            c.fillRound(selection, 10, t.focus);
+            c.strokeRound(selection, 10, 2, t.accent);
+        }
+        for (int i = 0; i < count; i++) {
+            int y = InsideListTop + i * InsideItemH - scrolled;
+            if (y + InsideItemH < InsideListTop || y > InsideListBottom)
+                continue;
+            const InsideNode& node = in.nodes[(size_t)(*shown)[(size_t)i]];
+            std::string kind = node.folder ? std::string("Folder") : node.kind;
+            drawKindTile(c, kind, list.x + 22 + dx, y + 8, 30, _dark);
+            c.textFit(_font, (float)(nameX + dx), y + 30.0f, node.name, 18, (float)(kindX - 16 - nameX), t.text);
+            c.textFit(_font, (float)(kindX + dx), y + 29.0f, node.folder ? itemsWord(node.items) : node.kind, 15, 108, t.dim);
+            c.textRight(_font, (float)(sizeRight + dx), y + 29.0f, formatSize(node.size), 16, t.dim);
+            int topEdge = std::max(y, InsideListTop), bottomEdge = std::min(y + InsideItemH, InsideListBottom);
+            if (bottomEdge > topEdge) {
+                _hits.push_back(Hit{Rect{list.x, topEdge, list.w, bottomEdge - topEdge}, [this, i] {
+                    sys::Lock lock(_mutex);
+                    if (!_inside || !_inside->ready)
+                        return;
+                    _inside->focus = i;
+                    const std::vector<int>& now = insideShownLocked();
+                    if (i < (int)now.size()) {
+                        _insideWant = now[(size_t)i];
+                        _insideWake.wakeAll();
+                    }
+                    _dirty = true;
+                }});
+            }
+        }
+        c.clearClip();
+        if (count == 0)
+            c.textCenter(_font, list.x + list.w / 2.0f, list.y + list.h / 2.0f, "Nothing in here", 18, t.dim);
+        else if (count * InsideItemH > view) {
+            int track = view - 8;
+            int thumb = std::max(30, track * view / (count * InsideItemH));
+            int at = (int)((track - thumb) * (double)scrolled / std::max(1.0, (double)count * InsideItemH - view));
+            c.fillRound(Rect{list.right() - 7, InsideListTop + 4 + at, 4, thumb}, 2, t.faint);
+        }
+    }
+
+    // On the right, what's under the pointer, the way its kind is shown.
+    Rect preview{list.right() + 20, Top, ScreenW - Margin - (list.right() + 20), Bottom - Top};
+    c.fillRound(preview, 16, t.card);
+    if (focused >= 0) {
+        bool ready = in.previewOf == focused && in.previewReady;
+        // Moving on, what was shown stays a moment while the next is read, so going down a folder doesn't flash a spinner at each step.
+        bool stale = !ready && in.previewReady && in.previewOf >= 0 && in.previewOf < (int)in.nodes.size() && _time - in.wantSince < 0.35;
+        const InsideNode& node = in.nodes[(size_t)(stale ? in.previewOf : focused)];
+        c.textFit(_font, preview.x + 20.0f, preview.y + 36.0f, node.name, 19, preview.w - 40.0f, t.text, true);
+        Rect area{preview.x + 20, preview.y + 90, preview.w - 40, preview.bottom() - 18 - (preview.y + 90)};
+        if (!ready && !stale) {
+            drawSpinner(c, area.x + area.w / 2.0f, area.y + area.h / 2.0f - 10, 13);
+        } else {
+            // What's said about it, in a few words, on a second row when they don't fit on one.
+            float chipX = preview.x + 20.0f;
+            int chipY = preview.y + 52;
+            for (auto& chip : in.chips) {
+                float w = std::min(_font.measure(chip, 14) + 20, preview.w - 40.0f);
+                if (chipX + w > preview.right() - 20 && chipX > preview.x + 20.0f) {
+                    chipX = preview.x + 20.0f;
+                    chipY += 32;
+                }
+                c.fillRound(Rect{(int)chipX, chipY, (int)w, 26}, 8, t.raised);
+                c.text(_font, chipX + 10, chipY + 18.0f, fitText(_font, chip, 14, w - 20), 14, t.dim);
+                chipX += w + 8;
+            }
+            area.y = chipY + 38;
+            area.h = preview.bottom() - 18 - area.y;
+            constexpr float Mono = 15, LineH = 21;
+            float cell = monoCell(_mono, Mono);
+            if (in.picture && !in.picture->empty() && !node.folder) {
+                drawCheckerboard(c, area, t.raised, t.card);
+                c.image(*in.picture, area.x + (area.w - in.picture->w) / 2, area.y + (area.h - in.picture->h) / 2, 4);
+            } else if (!in.lines.empty() || in.rawShown) {
+                c.fillRound(area, 10, t.background);
+                c.setClip(Rect{area.x, area.y, area.w - 8, area.h});
+                float y = area.y + 26.0f;
+                if (in.rawShown) {
+                    std::string where, bytes, text;
+                    for (int i = 0; i < InsidePreviewLines && (size_t)i * 8 < in.raw.size(); i++) {
+                        hexLine(in.raw, (size_t)i * 8, 8, where, bytes, text);
+                        float lx = area.x + 14.0f;
+                        monoText(c, _mono, lx, y, where, Mono, cell, t.faint, area.right() - 8.0f);
+                        monoText(c, _mono, lx + cell * 10, y, bytes, Mono, cell, t.text, area.right() - 8.0f);
+                        monoText(c, _mono, lx + cell * 36, y, text, Mono, cell, t.dim, area.right() - 8.0f);
+                        y += LineH;
+                    }
+                } else {
+                    int digits = std::max(3, (int)std::to_string(std::max(in.totalLines, 1)).size());
+                    for (int i = 0; i < InsidePreviewLines && i < (int)in.lines.size(); i++) {
+                        std::string number = std::to_string(i + 1);
+                        float numberRight = area.x + 14.0f + cell * digits;
+                        monoText(c, _mono, numberRight - cell * number.size(), y, number, Mono, cell, t.faint, numberRight);
+                        monoText(c, _mono, numberRight + 14, y, in.lines[(size_t)i], Mono, cell, t.text, area.right() - 12.0f);
+                        y += LineH;
+                    }
+                }
+                c.clearClip();
+            } else if (node.folder) {
+                // A folder: its picture, when it has one straight inside it, and what it's made of, the most first.
+                float y = (float)area.y;
+                if (in.picture && !in.picture->empty()) {
+                    Rect at{area.x + (area.w - in.picture->w) / 2, area.y + 4, in.picture->w, in.picture->h};
+                    c.shadow(at, 12, 14, Color{0, 0, 0, 80});
+                    c.image(*in.picture, at.x, at.y, 12);
+                    y += at.h + 30;
+                }
+                i64 most = in.breakdown.empty() ? 1 : std::max<i64>(1, in.breakdown[0].bytes);
+                for (size_t i = 0; i < in.breakdown.size() && y + 46 <= area.bottom(); i++) {
+                    const Inside::KindCount& kind = in.breakdown[i];
+                    drawKindTile(c, kind.kind, area.x, (int)y + 2, 28, _dark);
+                    c.text(_font, area.x + 42.0f, y + 21, kindPlural(kind.kind, kind.files), 16.5f, t.text);
+                    c.text(_font, area.x + 250.0f, y + 21, kind.files == 1 ? std::string("1 file") : withCommas(kind.files) + " files", 14.5f, t.dim);
+                    c.textRight(_font, (float)area.right(), y + 21, formatSize(kind.bytes), 16, t.text);
+                    // Its share of the folder, as a line under it, so the biggest stand out.
+                    KindLook look = kindLook(kind.kind, _dark);
+                    int barW = (int)((area.w - 42) * (double)kind.bytes / most);
+                    c.fillRound(Rect{area.x + 42, (int)y + 30, area.w - 42, 4}, 2, t.raised);
+                    c.fillRound(Rect{area.x + 42, (int)y + 30, std::max(4, barW), 4}, 2, look.ink.withAlpha(170));
+                    y += 46;
+                }
+            } else {
+                // Nothing in it to show, or not shown: it says why, in the chips, and that's all there is.
+                c.textCenter(_font, area.x + area.w / 2.0f, area.y + area.h / 2.0f, node.size == 0 ? "It's empty" : "Nothing to show", 17, t.dim);
+            }
+        }
+    }
+
+    // Along the bottom, where what's under the pointer is, and what can be done with it.
+    c.fill(Rect{0, FooterY, ScreenW, 1}, t.line);
+    constexpr float Line1 = 671, Line2 = 695;
+    std::vector<Hint> hints;
+    if (!in.ready) {
+        c.text(_font, Margin, Line1, "Opening " + fitText(_font, in.name, 17, 380, true), 17, t.text, true);
+        c.text(_font, Margin, Line2, "B stops it", 14.5f, t.dim);
+        hints.push_back({"B", "Stop", [this] { closeInside(); }});
+    } else if (in.saving) {
+        double done = in.savingBytes > 0 ? (double)in.savedBytes / in.savingBytes : 0;
+        c.text(_font, Margin, Line1, in.savingFiles <= 1 ? std::string("Saving it to the SD card") : format("Saving %lld of %lld files", (long long)std::min(in.savedFiles + 1, in.savingFiles), (long long)in.savingFiles), 17, t.text, true);
+        drawBar(c, Rect{Margin, (int)Line2 - 10, 300, 5}, done, t.accent);
+        c.text(_font, Margin + 312, Line2 - 3, format("%s of %s", formatSize(in.savedBytes).c_str(), formatSize(in.savingBytes).c_str()), 14.5f, t.dim);
+        hints.push_back({"B", "Stop saving", [this] { _insideSaveStop = true; }});
+    } else {
+        if (focused >= 0) {
+            const InsideNode& node = in.nodes[(size_t)focused];
+            c.textFit(_font, Margin, Line1, node.name, 17, 430, t.text, true);
+            std::string where;
+            for (int i = node.parent; i > 0; i = in.nodes[(size_t)i].parent)
+                where = in.nodes[(size_t)i].name + (where.empty() ? "" : " \xE2\x80\xBA " + where);
+            c.textFit(_font, Margin, Line2, where.empty() ? in.name : where, 14.5f, 430, t.dim);
+        }
+        bool canOpen = focused >= 0 && (in.nodes[(size_t)focused].folder ||
+                                         (in.previewOf == focused && in.previewReady && (!in.lines.empty() || in.rawShown || in.pictureFull)));
+        hints.push_back({"A", "Open", [this] {
+            InputState none{};
+            updateInside(ButtonA, none, 0);
+        }, canOpen});
+        hints.push_back({"X", "Save to the SD card", [this] {
+            sys::Lock lock(_mutex);
+            saveInsideFocusedLocked();
+        }, focused >= 0});
+        hints.push_back({"Y", "Find", [this] { findInside(); }, in.ready && in.problem.empty()});
+        hints.push_back({"+", "Menu", [this] { openMenu(MenuInside); }});
+        hints.push_back({"B", "Back", [this] {
+            InputState none{};
+            updateInside(ButtonB, none, 0);
+        }});
+    }
+    drawHints(c, hints);
+}
+
+/// What's under the pointer on the whole screen: every line of it, its bytes, or its picture as big as it goes. With the lock held.
+void App::drawInsideFull(Canvas& c) {
+    const Theme& t = _dark ? DarkTheme : LightTheme;
+    Inside& in = *_inside;
+    const std::vector<int>& shown = insideShownLocked();
+    if (shown.empty())
+        return;
+    const InsideNode& node = in.nodes[(size_t)shown[(size_t)std::min(in.focus, (int)shown.size() - 1)]];
+    int total = in.fullLines();
+    int last = std::min(in.fullTop + InsideFullLines, total);
+
+    drawGameMark(c, _font, in.iconSmall, in.tile, in.name, Rect{Margin, 18, 36, 36}, 8);
+    std::string where;
+    for (int i = node.parent; i > 0; i = in.nodes[(size_t)i].parent)
+        where = in.nodes[(size_t)i].name + (where.empty() ? "" : " \xE2\x80\xBA " + where);
+    float x = Margin + 50.0f;
+    if (!where.empty()) {
+        x = c.text(_font, x, 43, fitText(_font, where, 18, 560), 18, t.dim);
+        drawChevron(c, x + 12, 37, t.faint);
+        x += 30;
+    }
+    c.text(_font, x, 43, fitText(_font, node.name, 18, ScreenW - Margin - 260 - x, true), 18, t.text, true);
+    std::string place = in.pictureFull && !in.rawShown && in.lines.empty()
+                            ? format("%d × %d", in.pictureFull->w, in.pictureFull->h)
+                        : in.rawShown ? format("Bytes %s\xE2\x80\x93%s of %s", withCommas((long long)in.fullTop * 16 + 1).c_str(),
+                                               withCommas(std::min((long long)last * 16, (long long)in.raw.size())).c_str(), withCommas((long long)in.raw.size()).c_str())
+                                      : format("Lines %s\xE2\x80\x93%s of %s", withCommas(in.fullTop + 1).c_str(), withCommas(last).c_str(), withCommas(total).c_str());
+    c.textRight(_font, ScreenW - Margin, 42, place, 15, t.dim);
+    c.fill(Rect{0, TopBarH, ScreenW, 1}, t.line);
+
+    Rect area{Margin, 88, ScreenW - Margin * 2, FooterY - 16 - 88};
+    constexpr float Mono = 15, LineH = 21;
+    float cell = monoCell(_mono, Mono);
+    if (in.pictureFull && !in.rawShown && in.lines.empty()) {
+        drawCheckerboard(c, area, t.raised, t.card);
+        c.image(*in.pictureFull, area.x + (area.w - in.pictureFull->w) / 2, area.y + (area.h - in.pictureFull->h) / 2, 4);
+    } else {
+        c.fillRound(area, 12, t.background);
+        c.setClip(Rect{area.x, area.y, area.w - 14, area.h});
+        float y = area.y + 27.0f;
+        if (in.rawShown) {
+            // In the middle, as a column of bytes is far narrower than the screen.
+            std::string offset, bytes, text;
+            float lx = area.x + std::max(18.0f, (area.w - cell * 78) / 2);
+            for (int i = in.fullTop; i < last; i++) {
+                hexLine(in.raw, (size_t)i * 16, 16, offset, bytes, text);
+                monoText(c, _mono, lx, y, offset, Mono, cell, t.faint, area.right() - 14.0f);
+                monoText(c, _mono, lx + cell * 11, y, bytes, Mono, cell, t.text, area.right() - 14.0f);
+                monoText(c, _mono, lx + cell * 62, y, text, Mono, cell, t.dim, area.right() - 14.0f);
+                y += LineH;
+            }
+        } else {
+            int digits = std::max(3, (int)std::to_string(std::max(in.totalLines, 1)).size());
+            for (int i = in.fullTop; i < last; i++) {
+                std::string number = std::to_string(i + 1);
+                float numberRight = area.x + 18.0f + cell * digits;
+                monoText(c, _mono, numberRight - cell * number.size(), y, number, Mono, cell, t.faint, numberRight);
+                monoText(c, _mono, numberRight + 16, y, in.lines[(size_t)i], Mono, cell, t.text, area.right() - 16.0f);
+                y += LineH;
+            }
+        }
+        c.clearClip();
+        if (total > InsideFullLines) {
+            int track = area.h - 16;
+            int thumb = std::max(30, track * InsideFullLines / total);
+            int at = (int)((track - thumb) * (double)in.fullTop / std::max(1, total - InsideFullLines));
+            c.fillRound(Rect{area.right() - 9, area.y + 8 + at, 4, thumb}, 2, t.faint);
+        }
+    }
+
+    c.fill(Rect{0, FooterY, ScreenW, 1}, t.line);
+    constexpr float Line1 = 671, Line2 = 695;
+    c.textFit(_font, Margin, Line1, node.name, 17, 560, t.text, true);
+    std::string help = in.lines.empty() && !in.rawShown ? std::string("As big as it fits on the screen")
+                     : in.totalLines > (int)in.lines.size() && !in.rawShown ? format("The first %s lines of it, up and down to go through them, L and R a page at a time", withCommas((long long)in.lines.size()).c_str())
+                     : std::string("Up and down to go through it, L and R a page at a time");
+    c.textFit(_font, Margin, Line2, help, 14.5f, 640, t.dim);
+    drawHints(c, {{"B", "Back", [this] {
+        sys::Lock lock(_mutex);
+        if (_inside)
+            _inside->full = false;
+        _dirty = true;
+    }}});
 }
 
 }  // namespace hbp

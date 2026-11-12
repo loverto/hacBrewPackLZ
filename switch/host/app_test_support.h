@@ -9,6 +9,7 @@
 #include <atomic>
 #include <cstdio>
 #include <map>
+#include <set>
 
 #include "../app/app.h"
 
@@ -193,10 +194,11 @@ public:
         return decodeJpegWithWindows(jpeg, out);
     }
 
+    bool decodeJpeg(const Bytes& jpeg, Image& out) override { return decodeJpegWithWindows(jpeg, out); }
     bool prefersDark() override { return dark; }
     std::string dataFolder() override { return _folder + "/data"; }
     std::string backupFolder() override { return _folder + "/config"; }
-    std::string outputFolder() override { return _folder + "/output"; }
+    std::string outputFolder() override { return output.empty() ? _folder + "/output" : output; }
     std::vector<Drive> drives() override {
         std::vector<Drive> list{{"SD card", _folder + "/sd", false}};
         if (usb)
@@ -226,6 +228,7 @@ public:
     bool isCharging() override { return false; }
     bool memoryIsLimited() override { return limited; }
     bool firmwareReadsCompression() override { return newFirmware; }
+    u32 systemVersion() override { return system; }
     std::string aboutSystem() override { return "A PC"; }
     bool isOnline() override { return online; }
     Bytes download(const std::string& url, size_t limit, const std::function<bool()>&) override {
@@ -262,6 +265,8 @@ public:
     long postCode = 200;
     std::string postReply = "{\"status\":\"received\",\"id\":1}";
     std::string typed;
+    /// Where the app's own output goes, when a test wants it somewhere the list of game files looks, as it is on the console's SD card.
+    std::string output;
     bool keyboardCancelled = false;
     int keyboardOpened = 0;
     /// What the console's play history says was played, oldest first.
@@ -277,6 +282,8 @@ public:
     int battery = 80;
     bool limited = false;
     bool newFirmware = true;
+    /// Newer than any game asks for, unless a test says otherwise: 31.0.0.
+    u32 system = 31u << 26;
 
 private:
     std::string _folder;
@@ -305,11 +312,41 @@ public:
             given.held |= ButtonR;
             _leftOverview = true;
         }
+        _frameMs = -1;
+        double updating = sys::now();
         _app.update(given, 1 / 60.0);
+        updating = (sys::now() - updating) * 1000;
+        if (updating > _worstUpdate) {
+            _worstUpdate = updating;
+            _worstUpdateScreen = _app.snapshot().screen + (_app.snapshot().menu.empty() ? "" : " + menu") + (_app.snapshot().dialog.empty() ? "" : " + question");
+        }
         if (_app.needsDrawing()) {
             Canvas canvas(_pixels.data(), 1280, 720, 1280);
             _app.draw(canvas);
+            _frameMs = _app.lastDrawMs();
+            if (_app.lastDrawMs() > _worstDraw) {
+                _worstDraw = _app.lastDrawMs();
+                _worstScreen = _app.snapshot().screen + (_app.snapshot().menu.empty() ? "" : " + menu") + (_app.snapshot().dialog.empty() ? "" : " + question");
+            }
         }
+    }
+
+    /// With HBP_TEST_FRAME_TIMES, what each frame took to draw after pressing a button, in order, while what it brings up moves in: what
+    /// drops frames on the console, several times slower, is a frame here that's a large part of 16.7 ms. Otherwise a plain press.
+    void pressTimed(u32 button, const std::string& name) {
+        if (!getenv("HBP_TEST_FRAME_TIMES")) {
+            press(button);
+            return;
+        }
+        InputState down;
+        down.held = button;
+        std::string times;
+        for (int i = 0; i < 14; i++) {
+            frame(i == 0 ? down : InputState());
+            times += _frameMs < 0 ? " -" : format(" %.2f", _frameMs);
+        }
+        printf("FRAMES %s:%s\n", name.c_str(), times.c_str());
+        settle(20);
     }
 
     void settle(int frames = 45) {
@@ -317,7 +354,17 @@ public:
             frame();
     }
 
+    /// The results of a job go back with B, as everything does. The tests written while A went back there too press A there, which is taken
+    /// as the B they mean; that A does nothing there now is checked on its own, with pressAsIs.
     void press(u32 button) {
+        // A question or the menu over the results still takes A.
+        App::Snapshot now = _app.snapshot();
+        if (button == ButtonA && now.screen == "Results" && now.dialog.empty() && now.menu.empty())
+            button = ButtonB;
+        pressAsIs(button);
+    }
+
+    void pressAsIs(u32 button) {
         InputState down;
         down.held = button;
         frame(down);
@@ -365,6 +412,28 @@ public:
         for (auto& game : snapshot.lettersForIcons)
             letters += (letters.empty() ? "" : ", ") + game;
         report("every game with an icon shows it on " + name, snapshot.lettersForIcons.empty(), letters);
+        // The slowest frame since the last picture, to find what drops frames on the console, which is several times slower.
+        if (getenv("HBP_TEST_FRAME_TIMES")) {
+            // And what each frame of it takes once its text is ready, as when something on it moves: the same frame drawn again.
+            double total = 0;
+            for (int i = 0; i < 20; i++) {
+                Canvas again(_pixels.data(), 1280, 720, 1280);
+                _app.draw(again);
+                total += _app.lastDrawMs();
+            }
+            printf("FRAME %s: worst %.2f ms (%s), again %.2f ms, update worst %.2f ms (%s)\n", name.c_str(), _worstDraw, _worstScreen.c_str(), total / 20,
+                   _worstUpdate, _worstUpdateScreen.c_str());
+        }
+        _worstDraw = 0;
+        _worstScreen.clear();
+        _worstUpdate = 0;
+        _worstUpdateScreen.clear();
+        // What was shortened to fit, said so it can be gone through: names, figures and labels with an ellipsis.
+        std::set<std::string> seen;
+        for (auto& text : snapshot.fitCut) {
+            if (seen.insert(text).second)
+                printf("CUT %s: %s\n", name.c_str(), text.c_str());
+        }
     }
 
 private:
@@ -372,6 +441,10 @@ private:
     std::string _shots;
     std::vector<u32> _pixels;
     bool _leftOverview = false;
+    double _worstDraw = 0, _worstUpdate = 0;
+    /// What the last frame took to draw, or -1 if it wasn't drawn.
+    double _frameMs = -1;
+    std::string _worstScreen, _worstUpdateScreen;
 };
 
 inline bool startsWith(const std::string& text, const std::string& start) { return text.compare(0, start.size(), start) == 0; }

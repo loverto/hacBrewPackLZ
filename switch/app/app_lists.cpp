@@ -45,8 +45,65 @@ std::vector<std::string> App::pcRoots() {
     return roots;
 }
 
+bool App::isCardPath(const std::string& path) { return path.compare(0, 9, "gamecard:") == 0; }
+
+namespace {
+
+/// A game card's game, read through the console, as the game file the list has it as: its path is the card's, which is how a job finds the
+/// file it was listed from.
+class CardArchive : public InstalledArchive {
+public:
+    CardArchive(ConsoleApi& console, const InstalledGame& game, const std::string& path) : InstalledArchive(console, game) { _path = path; }
+};
+
+}  // namespace
+
+std::string App::cardPath(u64 application) { return format("gamecard:%016llx", (unsigned long long)application); }
+
+InstalledGame App::cardGame(u64 application) {
+    InstalledGame game = _console->describe(application);
+    game.metas.erase(std::remove_if(game.metas.begin(), game.metas.end(), [](const InstalledMeta& meta) { return meta.storage != Storage::GameCard; }), game.metas.end());
+    return game;
+}
+
+std::vector<std::pair<std::string, i64>> App::gameCardFiles() {
+    std::vector<std::pair<std::string, i64>> files;
+    // With one folder chosen, that's all that's looked in.
+    if (!_console || !_settings.fromGameCard || !_settings.filesFolder.empty())
+        return files;
+    try {
+        for (u64 application : _console->cardApplications()) {
+            InstalledGame game = cardGame(application);
+            i64 bytes = 0;
+            for (auto& meta : game.metas) {
+                for (auto& content : meta.contents)
+                    bytes += content.size;
+            }
+            if (bytes > 0)
+                files.emplace_back(cardPath(application), bytes);
+        }
+    } catch (const ToolError& e) {
+        logLine(std::string("The game card couldn't be read: ") + e.what());
+    }
+    return files;
+}
+
+ArchivePtr App::archiveFor(const std::string& path) {
+    if (!isCardPath(path))
+        return std::make_shared<FileArchive>(path);
+    if (!_console)
+        throw ToolError("There's no console to read the game card through");
+    InstalledGame game = cardGame(strtoull(path.c_str() + strlen("gamecard:"), nullptr, 16));
+    bool readable = std::any_of(game.metas.begin(), game.metas.end(), [](const InstalledMeta& meta) { return !meta.contents.empty(); });
+    if (!readable)
+        throw ToolError("The game card couldn't be read. Is it still in?");
+    return std::make_shared<CardArchive>(*_console, game, path);
+}
+
 /// Where a game file is, to say so on the list when it looks in more than one place.
 std::string App::whereIs(const std::string& path) {
+    if (isCardPath(path))
+        return "On the game card";
     if (remote::isRemote(path)) {
         std::string id = path.substr(3, path.find('/') == std::string::npos ? std::string::npos : path.find('/') - 3);
         return id == "USB" ? "On the PC on the cable" : "On " + id;
@@ -204,6 +261,7 @@ void App::applyContents(Row& row, const InstalledGame& game) {
     row.blocked = game.blocked;
     row.updateOverCopy = game.updateOverCopy;
     row.markedIncomplete = game.markedIncomplete;
+    row.asksSystem = game.asksSystem;
     row.fingerprint = fingerprintOf(game);
     row.ready = true;
 
@@ -234,7 +292,7 @@ void App::applyContents(Row& row, const InstalledGame& game) {
     if (row.blocked.empty() && !hasBase)
         row.blocked = "Its base game isn't installed, so it can't be rebuilt";
     if (row.blocked.empty() && row.storage == Storage::GameCard)
-        row.blocked = "It's on a game card";
+        row.blocked = "It's on the game card: install it from Game files";
 }
 
 /// Why a game asks for an update before it starts is something the console keeps to itself, so the log says, once each time the app opens:
@@ -444,6 +502,8 @@ App::FoundGames App::lookForGames(const std::vector<std::string>& roots) {
         _pcsLookedIn = std::move(pcs);
     }
     std::vector<std::string> skip = _platform.foldersToSkip();
+    // What Look inside saved from inside games is never a game, however much of one is there.
+    skip.push_back(filesFromGamesFolder());
     // Folders chosen to look in are looked through all the way down, as that's where the games were said to be.
     std::vector<std::string> apps = _settings.filesFolder.empty() ? _platform.appFolders() : std::vector<std::string>();
     auto deepInAnApp = [&](const std::string& path) {
@@ -473,8 +533,9 @@ App::FoundGames App::lookForGames(const std::vector<std::string>& roots) {
         logLine(format("Looking through %d folders, starting with %s", (int)level.size(), level[0].c_str()));
         folders += (int)level.size();
         std::vector<std::string> next;
-        // Going through folders as fast as it can has been seen to bring down custom firmware's fs.mitm module, and the console with it.
-        constexpr int AtOnce = 2;
+        // A few folders at once, as each one listed is mostly waiting for the card. It was two after custom firmware's fs.mitm was seen to fall
+        // over, from requests turned down for short path buffers, which are full-size since.
+        constexpr int AtOnce = 4;
         parallelFor(AtOnce, (int)level.size(), [&](int index, int) {
             checkScanStop();
             const std::string& folder = level[(size_t)index];
@@ -581,7 +642,7 @@ App::IndexedFile App::readIndexEntry(const std::string& path, i64 size, bool ext
             entry.titles.push_back(std::move(title));
         } else {
             TitleSet set(_keyset);
-            set.add(std::make_shared<FileArchive>(path));
+            set.add(archiveFor(path));
             for (auto& summary : set.summarize()) {
                 IndexedTitle title;
                 title.id = summary.titleId;
@@ -722,6 +783,8 @@ void App::scanFiles() {
         sys::Lock lock(_mutex);
         _found = std::move(fresh);
     }
+    // A game card that's in is looked at each time, as it can be taken out and another put in at any time.
+    std::vector<std::pair<std::string, i64>> cardFiles = gameCardFiles();
 
     struct ToRead {
         std::string path;
@@ -744,9 +807,11 @@ void App::scanFiles() {
             consider(file, false);
         for (auto& game : _found.extracted)
             consider(game, true);
-        // What's gone from where it was isn't anything to know about any more.
+        for (auto& card : cardFiles)
+            consider(card, false);
+        // What's gone from where it was isn't anything to know about any more, a game card taken out included.
         for (auto it = _fileIndex.begin(); it != _fileIndex.end();) {
-            if (isWithinAny(it->first, roots) && !there.count(it->first)) {
+            if ((isWithinAny(it->first, roots) || isCardPath(it->first)) && !there.count(it->first)) {
                 it = _fileIndex.erase(it);
                 _fileIndexChanged = true;
             } else {
@@ -984,7 +1049,7 @@ std::vector<App::Row> App::rowsFromIndexLocked(const std::vector<std::string>& p
         }
         rows.push_back(rowForGame(main, update.title ? &update : nullptr, chosenDlcs, std::move(notes), compressed));
     }
-    // An update file on its own, for a game that's installed and older: it goes in made part of what's installed, compressed with it.
+    // An update file on its own, for a game that's installed and older: it's installed made part of what's installed, compressed with it.
     // That's whatever's installed, compressed or not, and the original game's file isn't needed.
     if (_console) {
         std::map<u64, IndexedCopy> newest;
@@ -1038,7 +1103,7 @@ App::Row App::rowForUpdate(const IndexedCopy& update, const Row& installed) {
     row.solidBytes = title.solidBytes;
     row.fingerprint = format("%lld+%s", (long long)title.bytes, installed.fingerprint.c_str());
     row.name = !title.name.empty() ? title.name : installed.name;
-    row.detail = joined({format("Update v%u for the installed game", title.version), fileNameOf(*update.path), whereIs(*update.path)}, Dot);
+    row.detail = joined({format("Update v%u for the installed game", title.version), whereIs(*update.path), fileNameOf(*update.path)}, Dot);
     row.tile = tileColor(row.name);
     // What the game would take up with the update installed beside it, as it normally would be.
     row.now = installed.now + title.bytes;
@@ -1047,14 +1112,17 @@ App::Row App::rowForUpdate(const IndexedCopy& update, const Row& installed) {
     row.gameVersion = title.version;
     row.version = !title.displayVersion.empty() ? title.displayVersion : installed.version;
     row.icon = title.icon ? title.icon : installed.icon;
-    row.notes.push_back("This is an update for the game that's installed. It goes in made part of the game, compressed, in place of what's installed, which doesn't take the original game's file.");
+    row.notes.push_back("This is an update for the game that's installed. Installing it makes it part of the game, compressed, in place of what's there now, without the original game's file.");
     return row;
 }
 
-/// Which of copies just as new to use, by where it is: the SD card, then a USB drive, then a PC on the cable, then one over the network.
+/// Which of copies just as new to use, by where it is: the SD card, then a USB drive, then the game card, then a PC on the cable, then one
+/// over the network, or the other way round with Wi-Fi first.
 int App::placeRank(const std::string& path) {
+    if (isCardPath(path))
+        return 2;
     if (remote::isRemote(path))
-        return startsWithNoCase(path, "pc:USB/") ? 2 : 3;
+        return startsWithNoCase(path, "pc:USB/") != remote::wifiFirst() ? 3 : 4;
     for (auto& drive : _drives) {
         if (startsWithNoCase(path, drive.root))
             return drive.isUsb ? 1 : 0;
@@ -1111,7 +1179,7 @@ bool App::chooseCopy(const std::vector<IndexedCopy>& all, const std::vector<Inde
             notes.push_back(format("Another compressed copy, v%u, is in '%s'", compressed[i].title->version, fileNameOf(*compressed[i].path).c_str()));
         if (!originals.empty()) {
             std::string from = "'" + fileNameOf(*main.path) + "'" + (update.title ? " and '" + fileNameOf(*update.path) + "'" : std::string());
-            notes.insert(notes.begin(), "Compressed from " + from + ", which are here too");
+            notes.insert(notes.begin(), "Compressed from " + from + (update.title ? ", which are here too" : ", which is here too"));
         }
         main = compressed[0];
         update = IndexedCopy();
@@ -1128,7 +1196,7 @@ App::Row App::rowForExtracted(const std::string& path, const IndexedTitle& title
     row.key = path;
     row.fingerprint = format("%lld", (long long)title.bytes);
     row.name = title.name;
-    row.detail = joined({title.version ? format("v%u", title.version) : "", fileNameOf(path), whereIs(path)}, Dot);
+    row.detail = joined({title.version ? format("v%u", title.version) : "", whereIs(path), fileNameOf(path)}, Dot);
     row.tile = tileColor(row.name);
     row.now = title.bytes;
     row.application = title.id;
@@ -1175,12 +1243,12 @@ App::Row App::rowForGame(const IndexedCopy& main, const IndexedCopy* update, con
     row.name = update && !update->title->name.empty() ? update->title->name : !title.name.empty() ? title.name : isBase ? fileName : dlcName;
     std::string what = !isBase ? format("DLC v%u", title.version)
                      : compressed || title.madeHere ? format("compressed, v%u", title.version)
-                     : update ? format("base v%u + update v%u, repacked as one title", title.version, update->title->version)
+                     : update ? format("base v%u + update v%u", title.version, update->title->version)
                               : format("base v%u", title.version);
     // A row of DLC alone already says it's DLC.
     int dlcCount = (int)dlcs.size() + (isBase ? 0 : 1);
     bool sayDlc = isBase ? dlcCount > 0 : dlcCount > 1;
-    row.detail = joined({what, sayDlc ? format("%d DLC", dlcCount) : "", fileNameOf(*main.path), whereIs(*main.path)}, Dot);
+    row.detail = joined({what, sayDlc ? format("%d DLC", dlcCount) : "", whereIs(*main.path), isCardPath(*main.path) ? std::string() : fileNameOf(*main.path)}, Dot);
     row.tile = tileColor(row.name);
     row.now = bytes;
     row.application = isBase ? title.id : title.linked;
@@ -1224,11 +1292,11 @@ App::OpenedJob App::openJob(const Row& row) {
         std::set<std::string> added;
         for (auto* path : {&row.mainFile, &row.updateFile}) {
             if (!path->empty() && added.insert(*path).second)
-                set->add(std::make_shared<FileArchive>(*path));
+                set->add(archiveFor(*path));
         }
         for (auto& dlc : row.dlcFiles) {
             if (added.insert(dlc).second)
-                set->add(std::make_shared<FileArchive>(dlc));
+                set->add(archiveFor(dlc));
         }
         set->group(true);
         _openSet = set;
@@ -1338,7 +1406,7 @@ void App::judgeLocked(Row& row, const ConvertOptions& options) {
         } else if (row.estimate.savedFraction() < -GrowsForSure) {
             // Only growing that's a fact gets here (sureToGrow): over its size on a first look alone, a game is not sure, above.
             row.belowMinimum = format("Nothing to gain: it would grow by %.0f%%", -row.estimate.savedFraction() * 100);
-        } else if (row.estimate.sureSavedFraction() < NothingToGain) {
+        } else if (row.estimate.sureSavedBytes() <= 0) {
             row.belowMinimum = "Nothing to gain: it's already as small as it gets";
         } else if (!SavingRule::worthCompressing(row.estimate, options)) {
             // What the rule says goes without "it" on a PC, where nothing comes before it.
@@ -1465,7 +1533,7 @@ bool App::installedCompressedLocked(const Row& row) const {
     if (row.extracted.empty() && row.titleId != row.application)
         return false;
     for (auto& installed : _rows) {
-        if (installed.tab == TabInstalled && installed.application == row.application && installed.ready)
+        if (installed.tab == TabInstalled && installed.application == row.application && installed.ready && installed.storage != Storage::GameCard)
             return isCompressed(installed) && (installed.gameVersion >= row.gameVersion || (!row.version.empty() && row.version == installed.version));
     }
     return false;
@@ -1518,7 +1586,7 @@ bool App::installedAsNewLocked(const Row& row) const {
     if (row.extracted.empty() && row.titleId != row.application)
         return false;
     for (auto& installed : _rows) {
-        if (installed.tab == TabInstalled && installed.application == row.application && installed.ready)
+        if (installed.tab == TabInstalled && installed.application == row.application && installed.ready && installed.storage != Storage::GameCard)
             return installed.gameVersion >= row.gameVersion || (!row.version.empty() && row.version == installed.version);
     }
     return false;

@@ -97,6 +97,12 @@ void App::update(const InputState& input, double dt) {
             case Screen::Browse:
                 updateBrowse(pressed, input, dt);
                 break;
+            case Screen::Details:
+                updateDetails(pressed, input, dt);
+                break;
+            case Screen::Inside:
+                updateInside(pressed, input, dt);
+                break;
             case Screen::Welcome:
                 updateWelcome(pressed, input, dt);
                 break;
@@ -108,6 +114,30 @@ void App::update(const InputState& input, double dt) {
 
     if (!_savedTicks.empty() && _screen == Screen::Main && !_dialog && !_menu && !_afterWork && !busy())
         restoreTicks();
+    // What came on the screen since, to move it in.
+    if (_screen != _screenSeen) {
+        _screenSeen = _screen;
+        _screenSince = _time;
+        _dirty = true;
+    }
+    if (_menu.get() != _menuSeen) {
+        if (_menu && !_menuSeen)
+            _menuSince = _time;
+        _menuSeen = _menu.get();
+    }
+    if (_dialog.get() != _dialogSeen) {
+        if (_dialog && !_dialogSeen)
+            _dialogSince = _time;
+        _dialogSeen = _dialog.get();
+    }
+    {
+        // A message can come from Look inside's reader, which sets it with the lock held.
+        sys::Lock lock(_mutex);
+        if (_toast != _toastSeen) {
+            _toastSeen = _toast;
+            _toastSince = _time;
+        }
+    }
     startWhatsDue();
     animate(dt);
     _lastHeld = input.held;
@@ -176,7 +206,7 @@ void App::showWhatsWaiting() {
     // Once each time it's opened as an applet, as that's what has it short of memory, and the way round it isn't anything anyone would guess.
     if (_memoryLimited && !_appletSaid && _screen == Screen::Main) {
         _appletSaid = true;
-        showMessage("Opened as an applet", format("Opened from the album, the app only gets %s of memory to work with. Big games may not fit, and compressing takes longer, as each new copy has to be read back from the card. "
+        showMessage("Opened from the Album", format("From the Album, the app only gets %s of memory to work with. Big games may not fit, and compressing takes longer, as each new copy has to be read back from the card. "
                                                   "For all the memory there is, hold R while starting any game: the homebrew menu opens in its place, and this app opened from there gets about 3 GB.",
                                                   formatSize(sys::workMemory()).c_str()));
     }
@@ -470,10 +500,12 @@ void App::updateResults(u32 pressed, const InputState& input, double dt) {
         _resultTop++;
         _dirty = true;
     }
-    if (pressed & (ButtonA | ButtonB)) {
+    if (pressed & ButtonB) {
         _screen = Screen::Main;
         _dirty = true;
     }
+    if (pressed & ButtonPlus)
+        openMenu(MenuResults);
 }
 
 void App::updateDialog(u32 pressed) {
@@ -522,8 +554,8 @@ void App::updateMenu(u32 pressed, const InputState& input, double dt) {
         _dirty = true;
         if (action)
             action();
-    } else if (pressed & ButtonB && menu.page != MenuMain) {
-        openMenu();
+    } else if (pressed & ButtonB && menu.page != menu.root) {
+        openMenu(menu.root);
     } else if (pressed & (ButtonB | ButtonPlus)) {
         _menu.reset();
         _dirty = true;
@@ -625,6 +657,10 @@ bool App::needsDrawing() {
     // A spinner wants to keep turning, while a job wants the processor for itself.
     double now = sys::now();
     bool busy = this->busy();
+    if (!busy && _inside) {
+        sys::Lock lock(_mutex);
+        busy = insideLoadingLocked();
+    }
     double interval = _screen == Screen::Job || _analystRunning ? 0.25 : 0.1;
     if (_dirty.exchange(false) || (busy && now - _lastWorkDraw >= interval)) {
         _lastWorkDraw = now;
@@ -637,7 +673,7 @@ bool App::needsDrawing() {
 // For the tests
 
 App::Snapshot App::snapshot() {
-    static const char* const screens[] = {"Main", "Job", "Results", "NoKeys", "Browse", "Welcome", "Options"};
+    static const char* const screens[] = {"Main", "Job", "Results", "NoKeys", "Browse", "Welcome", "Options", "Details", "Inside"};
     Snapshot s;
     s.screen = screens[(int)_screen];
     s.tab = _overview ? -1 : _tab;
@@ -662,6 +698,7 @@ App::Snapshot App::snapshot() {
     s.welcomeFocus = _welcomeFocus;
     // What was cut short on the last frame drawn, and games drawn with their letters though they have an icon.
     s.cut = _cut;
+    s.fitCut = _fitCut;
     s.lettersForIcons = _lettersForIcons;
     for (auto& item : _options)
         s.options.push_back(item.label + ": " + item.value());
@@ -677,6 +714,44 @@ App::Snapshot App::snapshot() {
         s.analysisLine = format("%s%s, %d of %d", a.measuring ? "Measuring " : "Analyzing ", a.title.c_str(), a.index, a.count);
     }
     s.updateState = _updateState;
+    if (_inside) {
+        const Inside& in = *_inside;
+        s.insideReady = in.ready;
+        s.insideProblem = in.problem;
+        s.detailsState = in.stateLabel + ": " + in.stateBig;
+        for (auto& section : in.sections) {
+            for (auto& line : section.lines)
+                s.details.push_back(section.title + ": " + line.label + ": " + line.value + (line.note.empty() ? "" : " (" + line.note + ")"));
+        }
+        s.detailsNotes = in.notes;
+        if (in.ready && !in.nodes.empty()) {
+            for (int i = in.folder; i > 0; i = in.nodes[(size_t)i].parent)
+                s.insidePath = in.nodes[(size_t)i].name + (s.insidePath.empty() ? "" : "/" + s.insidePath);
+            if (in.foundFrom >= 0)
+                s.insidePath = "found: " + in.finding;
+            for (int index : insideShownLocked()) {
+                const InsideNode& node = in.nodes[(size_t)index];
+                s.insideEntries.push_back(node.name + " | " + (node.folder ? std::string("Folder") : node.kind) + " | " + formatSize(node.size));
+            }
+        }
+        s.insideFocus = in.focus;
+        // Ready for what's under the pointer, rather than what was before it.
+        if (in.ready && !in.nodes.empty()) {
+            const std::vector<int>& shown = insideShownLocked();
+            s.insidePreviewReady = in.previewReady && !shown.empty() && in.previewOf == shown[(size_t)std::min(in.focus, (int)shown.size() - 1)];
+        }
+        s.previewKind = in.previewKind;
+        s.previewChips = in.chips;
+        for (size_t i = 0; i < in.lines.size() && i < 8; i++)
+            s.previewLines.push_back(in.lines[i]);
+        if (in.picture) {
+            s.pictureW = in.picture->w;
+            s.pictureH = in.picture->h;
+        }
+        s.insideFull = in.full;
+        s.insideSaving = in.saving;
+        s.insideSavedTo = in.savedTo;
+    }
     s.sortedBy = sortDescription();
     s.tickHint = tickActionLabel(nextTickActionLocked());
     s.label = _jobLabel;
@@ -697,6 +772,9 @@ App::Snapshot App::snapshot() {
         view.notes = (int)row->notes.size();
         view.now = row->now;
         view.after = row->hasEstimate ? row->estimate.outputBytes : 0;
+        ShownRow inView = shownInViewLocked(*row);
+        view.second = inView.second;
+        view.saved = inView.saved;
         s.rows.push_back(view);
     }
     static const char* const states[] = {"Ready", "Working", "Done", "Failed"};

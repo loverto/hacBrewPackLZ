@@ -4,6 +4,8 @@
 
 #include <cstdio>
 
+#include "../core/remote.h"
+
 namespace hbp {
 
 using namespace app;
@@ -239,6 +241,8 @@ const std::pair<const char*, bool App::Settings::*> App::SavedFlags[] = {
     {"fromusb", &Settings::fromUsb},
     {"frompcnetwork", &Settings::fromPcNetwork},
     {"frompccable", &Settings::fromPcCable},
+    {"pcwififirst", &Settings::wifiFirst},
+    {"fromgamecard", &Settings::fromGameCard},
     {"hidesmall", &Settings::hideSmall},
     {"hidecompressed", &Settings::hideCompressed},
     {"compress", &Settings::compress},
@@ -286,7 +290,10 @@ void App::loadSettings() {
             _settings.level = std::max(1, std::min(12, (int)value));
         else if (name == "sort")
             _settings.sort = std::max(0, std::min(2, (int)value));
+        else if (name == "viewinstalled" || name == "viewfiles")
+            _settings.view[name == "viewfiles" ? 1 : 0] = std::max(0, std::min(2, (int)value));
     });
+    remote::setWifiFirst(_settings.wifiFirst);
 }
 
 void App::saveSettings() {
@@ -294,6 +301,10 @@ void App::saveSettings() {
     for (auto& flag : SavedFlags)
         text += format("%s=%d\n", flag.first, _settings.*flag.second ? 1 : 0);
     text += format("minimumsaving=%d\nlevel=%d\nsort=%d\n", _settings.minSaving, _settings.level, _settings.sort);
+    if (_settings.view[0] >= 0)
+        text += format("viewinstalled=%d\n", _settings.view[0]);
+    if (_settings.view[1] >= 0)
+        text += format("viewfiles=%d\n", _settings.view[1]);
     for (auto& folder : SavedFolders)
         text += std::string(folder.first) + "=" + _settings.*folder.second + "\n";
     saveTwice("settings.txt", "the settings", text);
@@ -316,6 +327,8 @@ ConvertOptions App::convertOptions() const {
 std::string App::nspFolder() const { return _settings.nspFolder.empty() ? _platform.outputFolder() : _settings.nspFolder; }
 
 std::string App::extractFolder() const { return _settings.extractFolder.empty() ? joinPath(_platform.outputFolder(), "extracted") : _settings.extractFolder; }
+
+std::string App::filesFromGamesFolder() const { return joinPath(_platform.outputFolder(), "Files from games"); }
 
 // -------------------------------------------------------------------------------------------------------------------
 // What's been worked out about each game

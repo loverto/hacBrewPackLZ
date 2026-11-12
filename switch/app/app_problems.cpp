@@ -508,7 +508,7 @@ void App::gameDidntStart(const std::string& name, u64 application, bool crashed)
     auto dialog = std::make_unique<Dialog>();
     dialog->title = "What usually helps";
     dialog->paragraphs.push_back("An official update installed over a compressed game stops it starting until it's made part of it: compressing the game on "
-        "Installed games does that. Compressed games also need firmware 12.0.0 or newer and sigpatches.");
+        "Installed games does that. Compressed games also need sigpatches and system version 12.0.0 or newer.");
     std::string along = crashed ? "with what Atmosph\xC3\xA8re wrote down and no keys." : "with how long it ran and no keys.";
     if (_settings.sendProblems) {
         problemFound("game-didnt-start", title, title + "\n\n" + reportText(), true, fingerprint);

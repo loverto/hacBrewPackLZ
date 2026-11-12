@@ -15,11 +15,13 @@ namespace app {
 // The same topics as docs/help.md, which says more, and which each one's code leads to.
 const HelpTopic HelpTopics[] = {
     {"A game won't start",
-     "Compressed games need firmware 12.0.0 or newer, and sigpatches. Without them, the console says the game is damaged or asks "
+     "Compressed games need sigpatches, and system version 12.0.0 or newer. Without them, the console says the game is damaged or asks "
      "for a system update.\n\nAn official update installed over a compressed game stops it starting, as an update only fits the "
      "original game it was made for. That game is on Installed games, to do: compressing it makes the update part of it.\n\nA game "
      "version 1.4.3 or older made from one that's only whole with its update can ask for an update and not start, though it's whole. "
-     "The overview says so, and Fix there puts it right.\n\nIf it's none of these, report the problem, with the game and the error code.",
+     "The overview says so, and Fix there puts it right.\n\nA copy compressed here by version 1.5.0 test 2 or older, of a game an installer "
+     "such as DBI or sphaira had let start on an older system, can ask for a system update. The overview says so too, and Fix puts that "
+     "right as well.\n\nIf it's none of these, report the problem, with the game and the error code.",
      "a-game-wont-start"},
     {"Updating a compressed game",
      "An update installed over a compressed game stops it starting until it's made part of it, which compressing that game on "
@@ -29,7 +31,7 @@ const HelpTopic HelpTopics[] = {
      "is.\n\nTo stop the console updating games by itself, turn off Auto-Update Software in System Settings, under System.",
      "updating-a-game"},
     {"A key is missing",
-     "\"Not in your keys\" means your keys are older than the game. Update the console's firmware, run Lockpick_RCM again, and use "
+     "\"Not in your keys\" means your keys are older than the game. Update the console's system version, run Lockpick_RCM again, and use "
      "the new prod.keys, at sdmc:/switch/prod.keys. A game that wanted keys is tried again each time this opens.",
      "missing-keys"},
     {"A ticket is missing",
@@ -48,7 +50,8 @@ const HelpTopic HelpTopics[] = {
      "as the PC app's Help says.",
      "sending-games-to-the-switch"},
     {"Where things are",
-     "NSPs this saves go to sdmc:/hacBrewPackLZ, unless Settings says somewhere else. The log is "
+     "NSPs this saves go to sdmc:/hacBrewPackLZ, unless Settings says somewhere else, and what Look inside saves goes in Files from games "
+     "there. The log is "
      "sdmc:/switch/hacBrewPackLZ/log.txt, or log-other.txt beside it while the console won't let that name be made, and a report goes "
      "beside it. Game files leaves out the system's folders and apps' own things deep in switch: Where to look, in the + menu, says which, "
      "and can look through one folder all the way down.",
@@ -104,9 +107,10 @@ std::string plainReason(const std::string& failure) {
         return "The SD card stopped answering. Open the app again.";
     if (has("(2001-0106)") || has("(2001-0105)"))
         return "The SD card was busy. Try again.";
-    // Before anything the firmware's own error, which follows, could be taken for (Replacer::checkConsole, checkNewCopy).
-    if (has("firmware won't read compressed games"))
-        return "This console's firmware can't read compressed games.";
+    // Before anything the firmware's own error, which follows, could be taken for (Replacer::checkConsole, checkNewCopy). The words before 1.6
+    // too, as a report from an older version still says them.
+    if (has("can't start compressed games yet") || has("firmware won't read compressed games"))
+        return "This console can't start compressed games yet.";
     if (has("doesn't read back the same"))
         return "The SD card may be failing. Check it on a PC.";
     if (has("differently from"))
@@ -143,7 +147,7 @@ std::string plainReason(const std::string& failure) {
     if (has("damaged") || has("hash check failed") || has("doesn't match") || has("lies outside") || has("cut short") || has("BKTR") ||
         has("ended earlier than expected"))
         return "The game's file is damaged.";
-    return "Something went wrong. About this game says what.";
+    return "Something went wrong. Its details say what.";
 }
 
 std::string withNextStep(const std::string& failure) {
@@ -152,7 +156,7 @@ std::string withNextStep(const std::string& failure) {
     if (has("isn't a readable NCA3") || has("header_key"))
         next = "Your keys file may not be this console's, or may be damaged: dump it again with Lockpick_RCM.";
     else if (has("not in your keys"))
-        next = "Update the console's firmware, then dump your keys again with Lockpick_RCM.";
+        next = "Update the console's system version, then dump your keys again with Lockpick_RCM.";
     else if (has("needs a title key") || has("personalized ticket"))
         next = "Use a copy of the game that has its ticket, or open this app on the system the game was bought on.";
     // "a part", as a game compressed or repacked says when it doesn't have one an update reads, in this wording or the one before 1.5. An update
@@ -659,8 +663,15 @@ bool App::updatedOverRebuilt(const InstalledGame& game) {
     return base && patched && rebuiltHere(game, *base);
 }
 
-/// Before version 1.5, a copy rebuilt from a game that's only whole with its update kept saying so, as that game does, so the console asks
-/// for an update and won't start it. With an update installed, it has what it asks for: an update over a copy is for judgeUpdateOver.
+/// What a game's record asks of the system, as the console goes by it. Zero if it doesn't say.
+static u32 recordedSystem(const Bytes& record) {
+    return record.size() >= 8 + 0xC && rd16(record.data()) >= 0xC ? rd32(record.data() + 8 + 8) : 0;
+}
+
+/// Two things on a copy's record stop it starting, though the copy is whole. Before version 1.5, a copy rebuilt from a game that's only whole
+/// with its update kept saying so, as that game does, so the console asks for an update. And a copy made in place of a game that an installer
+/// such as DBI had let start on an older system took the system version from the game's files, so the console asks for a system update: that's
+/// what 1.5.0 test 2 and older did. With an update installed, it has what it asks for: an update over a copy is for judgeUpdateOver.
 void App::judgeMark(InstalledGame& game) {
     if (!game.blocked.empty())
         return;
@@ -671,7 +682,27 @@ void App::judgeMark(InstalledGame& game) {
         if (meta.key.type == Cnmt::MetaApplication)
             base = &meta;
     }
-    if (!base || !(base->attributes & Cnmt::AttributeCompacted) || !rebuiltHere(game, *base))
+    if (!base)
+        return;
+    // A copy can only ask for a version the console doesn't have once the console is new enough to read compressed games at all: lowering what
+    // it asks for wouldn't make it start before that.
+    u32 system = _platform.systemVersion();
+    bool compacted = base->attributes & Cnmt::AttributeCompacted;
+    if ((!compacted && system < CompressionMinSystemVersion) || !rebuiltHere(game, *base))
+        return;
+    if (system >= CompressionMinSystemVersion) {
+        try {
+            u32 asks = recordedSystem(_console->getMeta(base->storage, base->key));
+            // By major, minor and micro version, as what follows is the build of a version, which the console doesn't go by.
+            if ((asks >> 16) > (system >> 16)) {
+                game.asksSystem = asks;
+                game.markedIncomplete = true;
+            }
+        } catch (const ToolError& e) {
+            logLine(format("%016llx's record couldn't be read to see what it asks of the system: %s", (unsigned long long)game.applicationId, e.what()));
+        }
+    }
+    if (!compacted)
         return;
     // This tool never writes part of a game, but it's the console's own record that changes, so the copy is looked at to be sure it's whole.
     // Only games that say they need their update get this far, which is a few at most.

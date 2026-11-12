@@ -52,6 +52,37 @@ constexpr int FooterY = ListTop + ListH + 4;
 constexpr int HintY = 680;
 constexpr int PageRows = VisibleRows - 1;
 
+/// Movement on the screen: short, only ever drawn, so whatever's pressed is done at once, and slowing towards its end.
+constexpr double FadeTime = 0.14, RiseTime = 0.16, PopTime = 0.12;
+inline double easeOut(double t) {
+    t = std::min(std::max(t, 0.0), 1.0);
+    return 1 - (1 - t) * (1 - t) * (1 - t);
+}
+
+/// The font for bytes and text inside games, every character as wide as the others (app_mono_font.cpp).
+extern const unsigned char InconsolataRegular[];
+extern const size_t InconsolataRegularSize;
+
+/// A count as people write it, with a comma between each three figures.
+inline std::string withCommas(long long value) {
+    std::string digits = std::to_string(value), out;
+    for (size_t i = 0; i < digits.size(); i++) {
+        if (i > 0 && digits[i - 1] != '-' && (digits.size() - i) % 3 == 0)
+            out += ',';
+        out += digits[i];
+    }
+    return out;
+}
+inline std::string itemsWord(long long items) { return items == 1 ? std::string("1 item") : withCommas(items) + " items"; }
+// Look inside: rows of what's in a folder, lines of text beside them, and on the whole screen, and where a picture has to fit in each.
+constexpr int InsideItemH = 46;
+constexpr int InsideListTop = 132;
+constexpr int InsideListBottom = 618;
+constexpr int InsidePreviewLines = 20;
+constexpr int InsideFullLines = 24;
+constexpr int InsidePictureW = 480, InsidePictureH = 410, InsideFolderPictureH = 200;
+constexpr int InsideFullPictureW = 1176, InsideFullPictureH = 510;
+
 template <typename T, size_t N>
 int choiceIndex(const T (&choices)[N], T value) {
     for (size_t i = 0; i < N; i++) {
@@ -106,6 +137,11 @@ void forEachLine(const std::string& text, Fn fn) {
         fn(text.substr(position, end - position));
         position = end + 1;
     }
+}
+
+/// A system version as a game's record writes it, the way people know it: 0x5C000000 is 23.0.0.
+inline std::string versionName(u32 version) {
+    return format("%u.%u.%u", version >> 26, (version >> 20) & 0x3F, (version >> 16) & 0xF);
 }
 
 /// The parts that aren't empty, with the separator between them.
@@ -170,6 +206,7 @@ constexpr const char* UpdateToMakePart = "Won't start until its update is made p
 constexpr const char* UpdateToMakePartAbout = "An official update went in over this compressed or repacked game. An update is made for the original game, so the game won't start like this. Compressing makes the update part of it, as one compressed game in place of both, without the original game.";
 /// An update that's no newer than the game it went in over has nothing to add to it.
 constexpr const char* UpdateNoNewer = "The update installed over this compressed or repacked game is no newer than what's in it, and stops it starting. Remove the update with the tool you install games with";
+constexpr const char* UpdateNoNewerShort = "Won't start until its update is removed";
 
 inline bool startsWithNoCase(const std::string& text, const std::string& start) { return text.size() >= start.size() && equalsNoCase(text.substr(0, start.size()), start); }
 

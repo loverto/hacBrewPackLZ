@@ -55,6 +55,9 @@ build obj/app_input.obj: cxx $sw/app/app_input.cpp
 build obj/app_draw.obj: cxx $sw/app/app_draw.cpp
 build obj/app_help.obj: cxx $sw/app/app_help.cpp
 build obj/app_problems.obj: cxx $sw/app/app_problems.cpp
+build obj/app_inside.obj: cxx $sw/app/app_inside.cpp
+build obj/app_picture.obj: cxx $sw/app/app_picture.cpp
+build obj/app_mono_font.obj: cxx $sw/app/app_mono_font.cpp
 build obj/app_built.obj: cxx $sw/app/app_built.cpp | always
 build obj/qrcodegen.obj: cc $sw/third_party/qrcodegen/qrcodegen.c
 
@@ -74,7 +77,10 @@ build replace_test.exe: link obj/common.obj obj/crypto.obj obj/source.obj obj/lz
 build app_test.exe: link obj/common.obj obj/crypto.obj obj/source.obj obj/lz4.obj obj/zstd.obj obj/ncz.obj obj/nca.obj obj/nacp.obj $
     obj/ncaout.obj obj/title.obj obj/build.obj obj/console.obj obj/remote.obj obj/host_sys.obj obj/host_remote.obj obj/sim_console.obj $
     obj/canvas.obj obj/app.obj obj/app_saved.obj obj/app_lists.obj obj/app_work.obj obj/app_actions.obj obj/app_input.obj obj/app_draw.obj $
-    obj/app_help.obj obj/app_problems.obj obj/app_built.obj obj/qrcodegen.obj obj/app_test.obj obj/app_check.obj
-  libs = ole32.lib oleaut32.lib windowscodecs.lib
+    obj/app_help.obj obj/app_problems.obj obj/app_inside.obj obj/app_picture.obj obj/app_mono_font.obj obj/app_built.obj obj/qrcodegen.obj obj/app_test.obj $
+    obj/app_check.obj
+  # The tests' code isn't optimized, so each of the screens it looks at keeps a place of its own on the stack, which takes far more than
+  # the usual megabyte.
+  libs = ole32.lib oleaut32.lib windowscodecs.lib /STACK:67108864
 
 default hbptool.exe replace_test.exe app_test.exe

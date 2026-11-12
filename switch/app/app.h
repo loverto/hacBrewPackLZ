@@ -56,6 +56,11 @@ struct GamePlayed {
     long long ended = 0;
 };
 
+/// Pictures inside games (app_picture.cpp): false for anything that isn't one these can show.
+bool decodePng(const Bytes& data, Image& out);
+bool decodeBmp(const Bytes& data, Image& out);
+bool jpegSize(const Bytes& data, int& width, int& height);
+
 class Platform {
 public:
     virtual ~Platform() = default;
@@ -64,6 +69,8 @@ public:
     virtual std::string consoleProblem() = 0;
     virtual void loadFonts(Font& font) = 0;
     virtual bool decodeIcon(const Bytes& jpeg, Image& out) = 0;
+    /// A JPEG of any size, for Look inside: the console's own decoder. PNG and BMP are decoded by the app itself (app_picture.cpp).
+    virtual bool decodeJpeg(const Bytes&, Image&) { return false; }
     virtual bool prefersDark() = 0;
     /// Where settings, the log and temporary data go.
     virtual std::string dataFolder() = 0;
@@ -94,6 +101,8 @@ public:
     virtual bool memoryIsLimited() = 0;
     /// The firmware has to be new enough to read the compression this stores games with.
     virtual bool firmwareReadsCompression() = 0;
+    /// The console's system version, written as a game's record writes the version it needs: 12.0.0 is 0x30000000. Zero if there's no telling.
+    virtual u32 systemVersion() = 0;
     /// A line for the log about what this is running on.
     virtual std::string aboutSystem() = 0;
 
@@ -145,6 +154,8 @@ public:
         std::string detail;
         int notes = 0;
         i64 now = 0, after = 0;
+        /// Its second line and Saved column as the view shown has them.
+        std::string second, saved;
     };
     /// Every game on either list, hidden or not, with what its row says, for the checks that compare one run of the app with another.
     struct FullRow {
@@ -202,6 +213,25 @@ public:
         double overall = 0;
         std::string browsing;
         std::vector<std::string> browseEntries;
+        /// Details and Look inside, as they're shown.
+        bool insideReady = false;
+        std::string insideProblem;
+        std::string detailsState;
+        /// Each fact as "section: label: value (note)".
+        std::vector<std::string> details;
+        std::vector<std::string> detailsNotes;
+        std::string insidePath;
+        /// What's in the folder shown, each as "name | kind | size".
+        std::vector<std::string> insideEntries;
+        int insideFocus = 0;
+        bool insidePreviewReady = false;
+        std::string previewKind;
+        std::vector<std::string> previewChips;
+        std::vector<std::string> previewLines;
+        int pictureW = 0, pictureH = 0;
+        bool insideFull = false;
+        bool insideSaving = false;
+        std::string insideSavedTo;
         std::vector<std::string> options;
         int optionFocus = 0;
         std::vector<std::string> menu;
@@ -210,6 +240,8 @@ public:
         int welcomeFocus = 0;
         /// What explains something but was drawn cut short on the last frame, which should never happen.
         std::vector<std::string> cut;
+        /// Anything else shortened to fit on the last frame, with an ellipsis: names, figures, labels.
+        std::vector<std::string> fitCut;
         /// Games drawn with their letters on the last frame though they have an icon, which should never happen either.
         std::vector<std::string> lettersForIcons;
         std::string updateState;
@@ -257,16 +289,17 @@ public:
         std::vector<Meter> meters;
     };
     Snapshot snapshot();
+    double lastDrawMs() const { return _lastDrawMs; }
 
 private:
     /// Settings is a screen of its own, opened from the + menu, so it's only ever come to on purpose.
-    enum class Screen { Main, Job, Results, NoKeys, Browse, Welcome, Settings };
+    enum class Screen { Main, Job, Results, NoKeys, Browse, Welcome, Settings, Details, Inside };
     enum class RowState { Ready, Working, Done, Failed };
     enum class JobKind { None, Starting, Scanning, Compressing, Extracting, Checking, Removing, Fixing };
     enum class TickAction { All, None, WorthIt };
     /// Which games a list shows. It starts on what's still to do, and the - button goes through the others until the app closes.
     enum class View { ToDo, Done, Everything };
-    enum { MenuMain, MenuThisGame, MenuTicked, MenuList, MenuSources, MenuHelp };
+    enum { MenuMain, MenuThisGame, MenuTicked, MenuList, MenuSources, MenuHelp, MenuResults, MenuInside };
 
     static constexpr int TabInstalled = 0;
     /// Game files and the folders of extracted games, wherever they're looked for: they're all games that aren't installed.
@@ -274,6 +307,9 @@ private:
     static constexpr int TabCount = 2;
 
     struct Row {
+        /// When its tick was last changed by hand, so the tick pops, and its bar as drawn, which glides to new figures.
+        double tickedAt = -1;
+        mutable double barShown = -1;
         std::string key;
         int tab = 0;
         u64 application = 0;
@@ -295,8 +331,12 @@ private:
         /// An installed game that won't start, as a newer official update went in over a copy this rebuilt, until compressing makes them one.
         /// That's always worth doing, whatever it saves.
         bool updateOverCopy = false;
-        /// An installed copy this rebuilt before version 1.5 still says it needs its update, and won't start until that's taken off its record.
+        /// An installed copy this rebuilt says something on its record that stops it starting, which Fix takes off: before version 1.5, that
+        /// it needs its update; or, made in place of a game an installer had let start on an older system, the newer system version its files
+        /// ask for.
         bool markedIncomplete = false;
+        /// What a copy's record asks of the system when that's newer than this console, which is why it won't start. Zero otherwise.
+        u32 asksSystem = 0;
         /// An installed game has DLC installed with it. A game file's DLC is in dlcFiles.
         bool hasDlc = false;
         /// A file this compressed, which repacking with compression off only makes bigger.
@@ -358,12 +398,20 @@ private:
     struct Settings {
         int minSaving = 5;
         bool hideSmall = true;
+        /// Only read now, from settings saved by versions with "Hide games that are done": off, the lists started on Everything, which they
+        /// still do until a view has been chosen (view).
         bool hideCompressed = true;
+        /// The view each list was last on, which it opens on again: To do, Done or Everything, or -1 for none chosen yet.
+        int view[2] = {-1, -1};
         /// Where the list of game files looks: the SD card, USB drives, and PCs running hacbrewpacklz send on the network or the cable.
         bool fromSd = true;
         bool fromUsb = true;
         bool fromPcNetwork = true;
         bool fromPcCable = true;
+        /// A game card that's in, whose games can be installed or saved like game files.
+        bool fromGameCard = true;
+        /// A PC on both the cable and the network is read over the network, rather than the cable, which is faster and steadier.
+        bool wifiFirst = false;
         bool compress = true;
         int level = 9;
         /// What retail games use. Smaller only compresses worse, so it isn't a setting, and one an earlier version saved isn't gone by.
@@ -432,6 +480,14 @@ private:
         /// The code's modules, worked out the first time it's drawn.
         std::vector<u8> qrModules;
         int qrSize = 0;
+        /// Never the same for two questions, so what was kept from behind one is never shown behind another.
+        u64 serial = nextSerial();
+
+    private:
+        static u64 nextSerial() {
+            static std::atomic<u64> made{0};
+            return ++made;
+        }
     };
 
     struct Menu {
@@ -444,8 +500,10 @@ private:
         };
         std::vector<Item> items;
         int focus = 0;
-        /// B goes back from a page to the first one.
+        /// B goes back from a page to the one the menu was opened on, which is what that screen has: the results' own, Look inside's,
+        /// or a list's.
         int page = 0;
+        int root = 0;
     };
     struct MenuFacts;
 
@@ -493,6 +551,103 @@ private:
         double scrollShown = 0;
         std::string useDefaultLabel;
         std::function<void(const std::string&)> choose;
+    };
+
+    /// One thing inside a game, as Look inside lists it: a folder, or a file with where its bytes are.
+    struct InsideNode {
+        std::string name;
+        bool folder = false;
+        /// A file's size, or all that a folder holds.
+        i64 size = 0;
+        int items = 0;
+        int parent = -1;
+        std::vector<int> children;
+        /// Which of the game's parts a file's bytes are in, and where.
+        int part = -1;
+        i64 offset = 0;
+        /// What it is, in a word: Folder, Text, Picture, Sound, Video, Archive, Font, Model, Program or Data.
+        std::string kind;
+    };
+    struct DetailsLine {
+        std::string label, value, note;
+        /// What's good about it, in the accent colour, or what's wrong, in red.
+        bool good = false, bad = false;
+    };
+    struct DetailsSection {
+        std::string title;
+        std::vector<DetailsLine> lines;
+    };
+    /// A game opened to look at: its details, and what it's made of, as folders. What's read from the game is read on a thread of its own, as a
+    /// game on a PC or a game card can take a moment to open, and the screen never waits for it.
+    struct Inside {
+        std::string key;
+        int tab = 0;
+        std::string name, publisher, version;
+        std::shared_ptr<Image> icon;
+        Color tile;
+        /// What's good to know about it, which About this game said before there were details: what stops it, what went wrong, and other
+        /// copies of it.
+        std::vector<std::string> notes;
+        /// The way back from Look inside: to the details it was opened from, or straight to the list.
+        bool fromDetails = false;
+        // Read from the game: everything from here down to the preview is only touched by the reader until ready.
+        bool ready = false;
+        std::string problem;
+        std::string stem;
+        std::shared_ptr<TitleSet> set;
+        std::vector<std::pair<std::string, SourcePtr>> parts;
+        std::vector<InsideNode> nodes;
+        i64 files = 0, bytes = 0;
+        // Details: the one figure on the left, and the facts on the right, which go up and down when there's more than fits.
+        std::string stateLabel, stateBig, stateSub, shareWord;
+        double share = -1;
+        std::vector<DetailsSection> sections;
+        int detailsTop = 0, detailsMost = 0;
+        double detailsShown = 0;
+        // Looking inside: the folder shown, the pointer, and where it was in each folder above.
+        int folder = 0;
+        std::vector<int> focusAbove;
+        int focus = 0, lastFocus = -1;
+        double scroll = 0, scrollShown = 0;
+        /// Found by name: a folder of its own, made up of what was found, shown in place of the one the pointer was in.
+        std::vector<int> found;
+        std::string finding;
+        int foundFrom = -1;
+        // What's under the pointer, beside the list and on the whole screen: its lines as text, its bytes as they are, a picture, or for a
+        // folder, what it's made of. Each kind of file is shown its own way, so more kinds can be shown as they come.
+        int previewOf = -1;
+        bool previewReady = false;
+        std::string previewKind;
+        /// What's said about it in a few words, beside its name: its kind, its size, and how many lines or how big a picture.
+        std::vector<std::string> chips;
+        std::vector<std::string> lines;
+        int totalLines = 0;
+        Bytes raw;
+        bool rawShown = false;
+        /// The picture made to fit beside the list, and the whole screen.
+        std::shared_ptr<Image> picture, pictureFull;
+        /// Its icon as big as the details show it, and as small as the top of Look inside does, from the game's own picture once it's read.
+        std::shared_ptr<Image> iconBig, iconSmall;
+        struct KindCount {
+            std::string kind;
+            int files = 0;
+            i64 bytes = 0;
+        };
+        std::vector<KindCount> breakdown;
+        bool full = false;
+        int fullTop = 0;
+        bool asBytes = false;
+        /// When the pointer last moved on, so what was shown before stays a moment while the next is read, rather than a spinner flashing.
+        double wantSince = 0;
+        /// A folder gone into slides in from the right, and one gone back up to from the left.
+        double slideSince = -1;
+        int slideFrom = 0;
+        // Saving to the SD card, how far it's got.
+        bool saving = false;
+        i64 savedFiles = 0, savingFiles = 0, savedBytes = 0, savingBytes = 0;
+        std::string savedTo;
+        /// How many lines the whole screen goes through: the text's, or the bytes', sixteen a line.
+        int fullLines() const { return rawShown ? (int)((raw.size() + 15) / 16) : (int)lines.size(); }
     };
 
     /// What's known about a title in a game file, or an extracted game, without having to open it to find that out again.
@@ -617,6 +772,15 @@ private:
     std::vector<std::string> fileRoots();
     std::vector<std::string> pcRoots();
     std::string whereIs(const std::string& path);
+    /// A game on the game card is on the list of game files as gamecard:<its ID>, and read through the console's records of the card.
+    static bool isCardPath(const std::string& path);
+    static std::string cardPath(u64 application);
+    /// The game card's games, as files of that size to go on the list.
+    std::vector<std::pair<std::string, i64>> gameCardFiles();
+    /// What's on the game card of a game, without anything of it installed elsewhere.
+    InstalledGame cardGame(u64 application);
+    /// What a game file is opened as: the file, or the game card through the console.
+    ArchivePtr archiveFor(const std::string& path);
     void forgetFileScan();
     void updateFreeSpace();
     std::shared_ptr<Image> listIconFrom(const Bytes& jpeg);
@@ -736,6 +900,7 @@ private:
     int descriptionLines(const std::vector<OptionItem>& items, float width);
     /// What explains something but didn't fit, on the frame being drawn.
     std::vector<std::string> _cut;
+    std::vector<std::string> _fitCut;
     /// Games that have an icon but got their letters instead, on the frame being drawn, which should never happen.
     std::vector<std::string> _lettersForIcons;
     void noteStepLocked(const char* label);
@@ -827,10 +992,17 @@ private:
     void changeSort(int direction);
     void hideFocused();
     void showHidden();
-    void setHideDone(bool hide);
     void lookElsewhere();
     void chooseFilesFolder();
     void toggleSource(bool& source);
+    void toggleWifiFirst();
+    /// A view was changed since the settings were last saved, which they are as the app closes.
+    bool _viewsChanged = false;
+    /// From the overview: both lists looked at again, for what's been plugged in, inserted or shared since.
+    void lookAgain();
+    /// Measuring every game in full, for exact figures, stops for now, or goes on.
+    void stopMeasuring();
+    void goOnMeasuring();
     void analyzeAgain();
     void refreshList();
     void stopAnalyzing();
@@ -852,8 +1024,31 @@ private:
     /// What's selected, or everything that's ticked.
     void askToRemove(bool allTicked);
     MenuFacts menuFacts();
-    void openMenu(int page = MenuMain);
+    /// Opens the + menu on a page. Its first page is the one it's opened on, unless it's a page reached from another (root).
+    void openMenu(int page = MenuMain, int root = -1);
     void browse(const std::string& title, const std::string& start, const std::string& useDefaultLabel, std::function<void(const std::string&)> choose);
+    /// Where Look inside saves what's in games: a folder of its own, apart from where extracted games go, and never looked in for games, so a
+    /// few parts of a game saved from inside it can't be taken for the whole of it, or mixed in with an extraction of it.
+    std::string filesFromGamesFolder() const;
+    /// + -> This game -> Details, or Look inside: the game under the pointer, opened on a thread of its own.
+    void openInside(bool details);
+    void closeInside();
+    void insideReaderFor(const Row& row);
+    void readInside(Inside& inside, const Row& row);
+    void detailsOf(Inside& inside, const Row& row);
+    void previewInside(Inside& inside, int node);
+    void saveInside(int node);
+    void findInside();
+    /// What's shown in the folder on screen: its own, or what a search found.
+    const std::vector<int>& insideShownLocked() const;
+    bool canLookInside(const Row& row) const;
+    /// A to Look inside from the details, and what X does there, as it does on the list: empty when there's nothing for it to do.
+    void goInside();
+    std::string detailsActionLocked() const;
+    /// What - and the + menu do in Look inside: its files shown as bytes or as what they are, saving what's under the pointer, and the top.
+    void toggleInsideBytesLocked();
+    void saveInsideFocusedLocked();
+    void insideToTopLocked();
     /// By value, as what it's given is usually one of the entries it's about to replace.
     void browseTo(std::string path);
     void browseInto(int index);
@@ -1001,6 +1196,11 @@ private:
     void updateWelcome(u32 pressed, const InputState& input, double dt);
     void updateResults(u32 pressed, const InputState& input, double dt);
     void updateBrowse(u32 pressed, const InputState& input, double dt);
+    void updateDetails(u32 pressed, const InputState& input, double dt);
+    void updateInside(u32 pressed, const InputState& input, double dt);
+    /// The buttons with the lock held, and what's left to do once it's let go: closing waits for the reader, and finding for the typing.
+    enum class InsideAfter { Nothing, Close, Find, Menu };
+    InsideAfter updateInsideLocked(u32 pressed, const InputState& input, double dt);
     void updateDialog(u32 pressed);
     void updateMenu(u32 pressed, const InputState& input, double dt);
     bool repeated(u32 held, u32 button, double dt);
@@ -1039,8 +1239,14 @@ private:
         bool nothing = false;
         /// Only a first look stands behind it, which can't say what it saves: Saves says it isn't sure.
         bool notSure = false;
+        /// On Done, Saved is what compressing it freed, under a heading of Freed.
+        bool freed = false;
+        /// Which of two files of the same game it is, said after the second line.
+        std::string whichFile;
     };
     ShownRow shownLocked(const Row& row) const;
+    /// The row as the view it's on shows it, which on Done is what's become of the game rather than what compressing it would do.
+    ShownRow shownInViewLocked(const Row& row) const;
     void drawRow(Canvas& c, const Row& row, int y);
     void drawEmpty(Canvas& c, const std::string& title, const std::string& detail, bool spinner);
     void drawEmptyList(Canvas& c);
@@ -1055,19 +1261,34 @@ private:
     void drawResults(Canvas& c);
     void drawNoKeys(Canvas& c);
     void drawBrowse(Canvas& c);
+    void drawDetails(Canvas& c);
+    void drawInside(Canvas& c);
+    void drawInsideFull(Canvas& c);
     void drawDialog(Canvas& c);
     void drawMenu(Canvas& c);
     void drawMenuBehind(Canvas& c);
     bool drawOverMenuBehind(Canvas& c);
+    bool drawOverDialogBehind(Canvas& c);
+    /// A question over what's been drawn so far, which is darkened and kept first while it rises, unless something in it is still moving.
+    void drawDialogOver(Canvas& c, bool behindMoving);
+    bool dialogRising() const;
     void drawToast(Canvas& c);
     void drawTick(Canvas& c, float cx, float cy, float radius, bool ticked, bool enabled);
     void drawTile(Canvas& c, const std::shared_ptr<Image>& icon, Color tile, const std::string& name, int x, int y, int size, int radius);
     void drawSpinner(Canvas& c, float cx, float cy, float radius);
     void drawBar(Canvas& c, Rect r, double fraction, Color fill);
+    /// What compressing a game saves, as a share of what it is now, from the left on a quiet track, in one green that's stronger the more it
+    /// saves (shareColor, given what it comes to). Faint for a game that isn't ticked.
+    void drawShareBar(Canvas& c, Rect r, double share, bool faint = false);
+    Color shareColor(double share) const;
+    /// Details or Look inside still reading something, which keeps a spinner turning.
+    bool insideLoadingLocked() const;
 
     Platform& _platform;
     ConsoleApi* _console = nullptr;
     Font _font;
+    /// Bytes and text inside games: Inconsolata, with the system's fonts behind it for the characters it hasn't got.
+    Font _mono;
     Keyset _keyset;
     std::string _keysPath;
     std::string _keysProblem;
@@ -1360,6 +1581,9 @@ private:
     int _menuBehindPage = -1;
     int _menuBehindItems = -1;
     std::string _menuBehindStatus;
+    /// What's behind a question while it rises, likewise, for the one with this serial.
+    std::vector<u32> _dialogBehind;
+    u64 _dialogBehindFor = 0;
     int _glideList = -1;
     double _glideShown = 0;
     double _glideStep = 1;
@@ -1377,11 +1601,38 @@ private:
     std::unique_ptr<Dialog> _dialog;
     std::unique_ptr<Menu> _menu;
     std::unique_ptr<Browser> _browser;
+    std::unique_ptr<Inside> _inside;
+    /// Reads what Details and Look inside show, one request at a time, the newest one first: the game, then what's under the pointer, or a
+    /// file or folder to save.
+    std::unique_ptr<sys::Thread> _insideThread;
+    sys::CondVar _insideWake;
+    std::atomic<bool> _insideStop{false};
+    /// What the reader is to show next, and what it's reading for that now, which it gives up on over a network when it's no longer wanted.
+    std::atomic<int> _insideWant{-1};
+    std::atomic<int> _insidePreviewing{-1};
+    int _insideSave = -1;
+    std::atomic<bool> _insideSaveStop{false};
     Screen _browseFrom = Screen::Main;
     std::vector<Hit> _hits;
     std::string _toast;
     double _toastUntil = 0;
     double _time = 0;
+    /// How long the last frame took to draw, for the tests to find the slow ones.
+    double _lastDrawMs = 0;
+    // When what's on the screen last changed, for the little movement that shows it: a screen fading in, the + menu and a question rising
+    // into place, a message coming and going, and the bar on Home's cards.
+    Screen _screenSeen = Screen::Main;
+    double _screenSince = -1, _menuSince = -1, _dialogSince = -1, _toastSince = -1;
+    const void* _menuSeen = nullptr;
+    const void* _dialogSeen = nullptr;
+    std::string _toastSeen;
+    double _cardShareShown[2] = {-1, -1};
+    /// Where the filled-in view is on its way to, on each list.
+    double _viewShown[2] = {-1, -1};
+    /// A way of showing Done being tried out, for the tests' pictures only (HBP_DONE_STYLE): 0 is what's built. 1 shows each game's size on one
+    /// scale for the list, and what compressing freed as a lighter part where it used to reach. _doneMost is the scale's end.
+    int _doneStyle = 0;
+    i64 _doneMost = 0;
     double _lastWorkDraw = 0;
     std::atomic<bool> _dirty{true};
     bool _quit = false;

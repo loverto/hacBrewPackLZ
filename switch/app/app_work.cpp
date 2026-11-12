@@ -18,10 +18,10 @@ constexpr const char* StepCompress = "Compress";
 constexpr const char* StepMeasure = "Measure it";
 /// Installing what's already compressed only copies it across, without compressing any of it again.
 constexpr const char* StepCopy = "Copy it across";
-constexpr const char* StepPrepare = "Get it ready";
+constexpr const char* StepPrepare = "Look it over";
 constexpr const char* StepWrite = "Write it";
 constexpr const char* StepCheck = "Check every byte";
-constexpr const char* StepHash = "Work out its hash";
+constexpr const char* StepHash = "Get it ready for the console";
 constexpr const char* StepCheckNsp = "Check what's written";
 constexpr const char* StepFirmware = "Read it back";
 constexpr const char* StepSwap = "Swap it in";
@@ -824,7 +824,7 @@ void App::endGameLocked() {
 
 void App::noteWorkLocked(const char* label, i64 done) {
     static const char* const firstPass[] = {"Deleting", "Compressing the game data", "Checking the game data", "Checking its other parts", "Writing", "Extracting", "Reading all of it"};
-    static const char* const secondPass[] = {"Checking every byte", "Checking what was written", "Working out its hash", "Measuring the game data"};
+    static const char* const secondPass[] = {"Checking every byte", "Checking what was written", "Getting it ready for the console", "Measuring the game data"};
     int kind = -1;
     for (const char* prefix : firstPass)
         kind = strncmp(label, prefix, strlen(prefix)) == 0 ? 0 : kind;
@@ -886,9 +886,9 @@ void App::noteStepLocked(const char* label) {
         {"Checking what was written", StepCheckNsp},
         {"Hashing", StepHash},
         {"Hashing", StepCheckNsp},
-        {"Working out its hash", StepHash},
+        {"Getting it ready for the console", StepHash},
         {"Checking every byte", StepCheck},
-        {"Having the firmware", StepFirmware},
+        {"Having the console", StepFirmware},
         {"Reading the new copy", StepFirmware},
         {"Swapping", StepSwap},
     };
@@ -897,7 +897,7 @@ void App::noteStepLocked(const char* label) {
         {"Checking its other parts", StepPrepare},
         {"Writing", StepWrite},
         {"Checking every byte", StepCheck},
-        {"Having the firmware", StepFirmware},
+        {"Having the console", StepFirmware},
         {"Reading the new copy", StepFirmware},
         {"Swapping", StepSwap},
     };
@@ -1836,7 +1836,20 @@ void App::fixMarks(const std::vector<std::string>& keys) {
         Bytes record = _console->getMeta(base->storage, base->key);
         if (record.size() < 8)
             throw ToolError("Its record isn't one the console would have, so it's been left as it is");
-        record[6] &= (u8)~Cnmt::AttributeCompacted;
+        std::vector<std::string> fixed;
+        if (record[6] & Cnmt::AttributeCompacted) {
+            record[6] &= (u8)~Cnmt::AttributeCompacted;
+            fixed.push_back("no longer says it needs its update");
+        }
+        // What the installer it came from had it ask for is gone with the old record, so it asks for this console's own version, which is all
+        // it needs to start here, and never less than compressed games need.
+        if (game.asksSystem) {
+            if (record.size() < 8 + 0xC || rd16(record.data()) < 0xC)
+                throw ToolError("Its record doesn't say what it asks of the system where the console would have it, so it's been left as it is");
+            u32 system = std::max(_platform.systemVersion(), CompressionMinSystemVersion);
+            wr32(record.data() + 8 + 8, system);
+            fixed.push_back(format("asks for system version %s, not %s", versionName(system).c_str(), versionName(game.asksSystem).c_str()));
+        }
         _console->setMeta(base->storage, base->key, record);
         // The version installed is the one it has to be happy with, as after compressing. The game starts without it, so a no isn't a failure.
         try {
@@ -1845,7 +1858,7 @@ void App::fixMarks(const std::vector<std::string>& keys) {
             logLine(row.name + ": couldn't tell the console which version to start: " + e.what());
         }
         result.outcome = "Fixed";
-        logLine("Fixed " + row.name + ": its record no longer says it needs its update");
+        logLine("Fixed " + row.name + ": its record " + joined(fixed, ", and "));
     }, [&](int failed, double seconds) { return failed == 0 ? format("Done in %s.", formatElapsed(seconds).c_str()) : failed == 1 ? std::string("One of them couldn't be fixed.") : format("%d of them couldn't be fixed.", failed); });
 
     // What the list says goes by what's there now.

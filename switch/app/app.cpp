@@ -147,6 +147,11 @@ void App::shutdown() {
             saveCacheLocked();
     }
     saveFileIndex();
+    // The views the lists were left on, saved the once, as the app closes, rather than each time one changes.
+    if (_viewsChanged) {
+        _viewsChanged = false;
+        saveSettings();
+    }
     if (_working) {
         _working = false;
         _platform.setWorking(false, false);
@@ -335,13 +340,19 @@ void App::start() {
     }
     // Something goes on the screen first, which takes only the fonts and whether it's dark.
     _platform.loadFonts(_font);
+    if (const char* style = getenv("HBP_DONE_STYLE"))
+        _doneStyle = atoi(style);
+    _mono.addFace(InconsolataRegular, InconsolataRegularSize);
+    _platform.loadFonts(_mono);
     _dark = _platform.prefersDark();
     if (whenItCanBeDrawn)
         whenItCanBeDrawn();
 
     loadSettings();
-    // Hiding what's done is the view each list starts on, which left and right change until the app closes.
-    _view[TabInstalled] = _view[TabFiles] = _settings.hideCompressed ? View::ToDo : View::Everything;
+    // Each list opens on the view it was last on: To do the first time, or Everything for someone who had turned off "Hide games that are
+    // done", which this was before.
+    for (int tab = 0; tab < TabCount; tab++)
+        _view[tab] = _settings.view[tab] >= 0 ? (View)_settings.view[tab] : _settings.hideCompressed ? View::ToDo : View::Everything;
     if (_settings.writeLog)
         openLog();
     {
