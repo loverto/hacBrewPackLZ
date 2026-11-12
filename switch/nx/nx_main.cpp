@@ -296,6 +296,27 @@ public:
 
     bool firmwareReadsCompression() override { return hosversionAtLeast(12, 0, 0); }
 
+    bool decodeJpeg(const Bytes& jpeg, Image& out) override {
+        int width = 0, height = 0;
+        if (!_caps || !jpegSize(jpeg, width, height) || (i64)width * height > 4096LL * 4096)
+            return false;
+        sys::giveWay();
+        out.w = width;
+        out.h = height;
+        out.pixels.resize((size_t)width * height);
+        CapsScreenShotDecodeOption options = {};
+        if (R_FAILED(capsdcDecodeJpeg((u32)width, (u32)height, &options, jpeg.data(), jpeg.size(), out.pixels.data(), out.pixels.size() * 4)))
+            return false;
+        for (auto& pixel : out.pixels)
+            pixel |= 0xFF000000u;
+        return true;
+    }
+
+    u32 systemVersion() override {
+        u32 version = hosversionGet();
+        return (u32)HOSVER_MAJOR(version) << 26 | (u32)HOSVER_MINOR(version) << 20 | (u32)HOSVER_MICRO(version) << 16;
+    }
+
     std::string aboutSystem() override {
         u64 heap = 0;
         svcGetInfo(&heap, InfoType_TotalMemorySize, CUR_PROCESS_HANDLE, 0);
@@ -564,11 +585,13 @@ void run(std::string program) {
 
 }  // namespace
 
-/// One request at a time. Everything here goes through Atmosphere's fs.mitm, whose threads abort, and take the console with them, if replying comes back
-/// as cancelled, which is what one of them waiting can get when another finishes. So the fewer of its threads are busy at once the better. This doesn't
-/// cost much, as the system's file service only runs on one core anyway, and threads just wait their turn. 8 sessions froze the console as this opened.
+/// Three requests to the card at once, libnx's own number, as every homebrew app has. It was one from 2 to 11 November: requests the kernel
+/// turned down (2001-0106) can leave Atmosphere's fs.mitm waiting on a session until a stray cancel aborts it and the console with it, and more
+/// sessions made that more likely. The requests were turned down for path buffers shorter than the 0x301 bytes libnx sends, which are full-size
+/// since (nx_path.h), and four console runs had none turned down. With one, reading a game and writing its copy took turns, and so did everything
+/// the app does beside a job. 8 sessions froze a console as this opened, so it stays at the usual three.
 extern "C" u32 __nx_fs_num_sessions;
-u32 __nx_fs_num_sessions = 1;
+u32 __nx_fs_num_sessions = 3;
 
 int main(int argc, char** argv) {
     u64 coreMask = 0, priorities = 0;

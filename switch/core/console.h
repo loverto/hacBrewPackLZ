@@ -56,8 +56,12 @@ struct InstalledGame {
     /// What's installed doesn't say so: the app works it out, as it does some of what's blocked.
     bool updateOverCopy = false;
     /// A copy this tool rebuilt, before version 1.5, from a game only whole with its update, still says so: the console asks for an update and
-    /// won't start it, though it's whole. Taking that off its record is all it takes. Worked out by the app, like updateOverCopy.
+    /// won't start it, though it's whole. Or a copy made in place of a game an installer such as DBI had let start on an older system asks for
+    /// the newer system version the game's files say, and the console asks for a system update. Taking that off its record is all it takes.
+    /// Worked out by the app, like updateOverCopy.
     bool markedIncomplete = false;
+    /// For the second, what its record asks of the system. Zero otherwise.
+    u32 asksSystem = 0;
 
     i64 totalBytes() const;
 };
@@ -101,6 +105,9 @@ public:
     virtual ~ConsoleApi() = default;
 
     virtual std::vector<u64> listApplications() = 0;
+    /// The games on the game card that's in, as the system has them while it's in: each can be read like an installed game, through its
+    /// records on Storage::GameCard, and installed from there, but nothing on the card can be changed. None without a card.
+    virtual std::vector<u64> cardApplications() { return {}; }
     /// What's installed of a game. That's quick, unlike its name and icon, which come from readControl.
     virtual InstalledGame describe(u64 applicationId) = 0;
     /// Fills in the name, the publisher, the version people know it by and the icon.

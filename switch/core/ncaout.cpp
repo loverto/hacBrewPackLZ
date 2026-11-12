@@ -1439,7 +1439,7 @@ NcaInfo NcaBuilder::finish(NcaContentType contentType, u64 titleId, bool sign, i
     }
 
     if (position < _position) {
-        Progress progress(_compare ? _output.readBackLabel() : "Working out its hash", _position - position);
+        Progress progress(_compare ? _output.readBackLabel() : "Getting it ready for the console", _position - position);
         i64 start = position;
 
         if (_compare) {

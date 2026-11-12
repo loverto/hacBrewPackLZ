@@ -61,6 +61,7 @@ public:
             throw ToolError("Internal error: more was written than the placeholder was made for");
         _file->write(offset, data, size);
         _end = std::max(_end, end);
+        _writes.emplace_back(offset, end);
     }
 
     void setSize(i64 size) override {
@@ -88,6 +89,13 @@ public:
         _console.tick();
         _file.reset();
         sys::renameFile(_console.placeholderPath(_storage, _token), _console.contentPath(_storage, id));
+        // How it was written, now that where it ends is known.
+        constexpr i64 Block = 0x4000;
+        for (auto& write : _writes) {
+            _console.contentWrites++;
+            if (write.first % Block != 0 || (write.second % Block != 0 && write.second != _end))
+                _console.blockSplittingWrites++;
+        }
     }
 
 private:
@@ -97,6 +105,7 @@ private:
     i64 _size;
     std::unique_ptr<sys::File> _file;
     i64 _end = 0;
+    std::vector<std::pair<i64, i64>> _writes;
     ContentId _held;
     bool _isHeld = false;
 };
@@ -123,7 +132,8 @@ private:
 }  // namespace
 
 SimConsole::SimConsole(std::string folder, const Keyset& keyset) : _folder(std::move(folder)), _keyset(keyset) {
-    for (Storage storage : {Storage::Sd, Storage::Nand}) {
+    // A game card's games are installed there by the tests, as the system has them while a card is in.
+    for (Storage storage : {Storage::Sd, Storage::Nand, Storage::GameCard}) {
         sys::makeDirectories(storageFolder(storage) + "/contents");
         sys::makeDirectories(storageFolder(storage) + "/placeholders");
         sys::makeDirectories(storageFolder(storage) + "/metas");
@@ -147,7 +157,7 @@ void SimConsole::tick() {
     }
 }
 
-std::string SimConsole::storageFolder(Storage storage) const { return _folder + (storage == Storage::Sd ? "/sd" : "/nand"); }
+std::string SimConsole::storageFolder(Storage storage) const { return _folder + (storage == Storage::Sd ? "/sd" : storage == Storage::GameCard ? "/gamecard" : "/nand"); }
 std::string SimConsole::contentPath(Storage storage, const ContentId& id) const { return storageFolder(storage) + "/contents/" + id.hex() + ".nca"; }
 std::string SimConsole::placeholderPath(Storage storage, const std::string& token) const { return storageFolder(storage) + "/placeholders/" + token; }
 std::string SimConsole::metaPath(Storage storage, const MetaKey& key) const { return storageFolder(storage) + "/metas/" + keyName(key); }
@@ -231,6 +241,17 @@ void SimConsole::install(const std::vector<std::string>& nspPaths, Storage stora
     }
 }
 
+std::vector<u64> SimConsole::cardApplications() {
+    tick();
+    std::vector<u64> list;
+    for (u64 application : listApplications()) {
+        auto found = records(application);
+        if (std::any_of(found.begin(), found.end(), [](const std::pair<MetaKey, Storage>& record) { return record.second == Storage::GameCard && record.first.type == Cnmt::MetaApplication; }))
+            list.push_back(application);
+    }
+    return list;
+}
+
 std::vector<u64> SimConsole::listApplications() {
     tick();
     std::vector<u64> list;
@@ -245,7 +266,7 @@ InstalledGame SimConsole::describe(u64 applicationId) {
     InstalledGame game;
     game.applicationId = applicationId;
     if (applicationId == runsThrough)
-        game.blocked = "This app runs through it: start the app from another game";
+        game.blocked = "hacBrewPackLZ is open through this game: open it from another one";
     for (auto& record : records(applicationId)) {
         Bytes blob = readAll(metaPath(record.second, record.first));
         InstalledMeta meta;

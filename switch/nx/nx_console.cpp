@@ -112,6 +112,9 @@ private:
                 return file;
         }
 
+        // A game card has no file system of its own to read it through, only the content manager.
+        if (where != Storage::Sd && where != Storage::Nand)
+            return nullptr;
         OneStorage& mine = _storages[where == Storage::Sd ? 0 : 1];
         if (!mine.tried) {
             mine.tried = true;
@@ -350,6 +353,12 @@ public:
             if (side.databaseOpen)
                 ncmContentMetaDatabaseClose(&side.database);
         }
+        {
+            sys::Lock lock(_cardMutex);
+            closeCardLocked();
+        }
+        if (_operatorOpen)
+            fsDeviceOperatorClose(&_operator);
         if (_esOpen)
             serviceClose(&_es);
         if (_managerOpen)
@@ -385,7 +394,9 @@ public:
             InstalledMeta meta;
             meta.key = record.first;
             meta.storage = record.second;
+            // What's on a game card is read from the card while it's in, and listed without its contents otherwise, as before.
             if (meta.storage == Storage::GameCard) {
+                readContents(meta);
                 game.metas.push_back(meta);
             } else if (readContents(meta)) {
                 game.metas.push_back(meta);
@@ -397,7 +408,7 @@ public:
         if (R_SUCCEEDED(pmdmntGetApplicationProcessId(&process)))
             pminfoGetProgramId(&running, process);
         if (applicationId == self)
-            game.blocked = "This app runs through it: start the app from another game";
+            game.blocked = "hacBrewPackLZ is open through this game: open it from another one";
         else if (applicationId == running)
             game.blocked = "It's open right now: close it to compress it";
         return game;
@@ -420,7 +431,23 @@ public:
         readControlFromService(game);
     }
 
-    SourcePtr openContent(Storage storage, const ContentId& id, i64 size) override { return std::make_shared<NxContent>(*_reader, contentStorage(storage), storage, id, size); }
+    SourcePtr openContent(Storage storage, const ContentId& id, i64 size) override { return std::make_shared<NxContent>(*_reader, readableStorage(storage), storage, id, size); }
+
+    std::vector<u64> cardApplications() override {
+        std::vector<u64> list;
+        if (!openCard())
+            return list;
+        constexpr int Batch = 64;
+        NcmContentMetaKey keys[Batch];
+        s32 total = 0, written = 0;
+        if (R_FAILED(ncmContentMetaDatabaseList(&_card.database, &total, &written, keys, Batch, NcmContentMetaType_Application, 0, 0, UINT64_MAX, NcmContentInstallType_Full)))
+            return list;
+        for (s32 i = 0; i < written; i++)
+            list.push_back(keys[i].id);
+        std::sort(list.begin(), list.end());
+        list.erase(std::unique(list.begin(), list.end()), list.end());
+        return list;
+    }
 
     void addTitleKeys(TicketStore& store, const Keyset& keyset) override {
         loadTickets(keyset);
@@ -596,6 +623,45 @@ private:
         return &side.storage;
     }
 
+    /// Where a content can be read from: the console's own storage, the SD card, or a game card that's in.
+    NcmContentStorage* readableStorage(Storage storage) {
+        if (storage != Storage::GameCard)
+            return contentStorage(storage);
+        if (!openCard())
+            throw ToolError("The game card couldn't be read. Is it still in?");
+        return &_card.storage;
+    }
+
+    /// Whether a game card is in, with its records and contents open for reading. Another card, or the same one taken out and put back, is
+    /// opened again, as what was open is no use for it.
+    bool openCard() {
+        sys::Lock lock(_cardMutex);
+        if (!_operatorOpen)
+            _operatorOpen = R_SUCCEEDED(fsOpenDeviceOperator(&_operator));
+        bool inserted = false;
+        if (!_operatorOpen || R_FAILED(fsDeviceOperatorIsGameCardInserted(&_operator, &inserted)) || !inserted) {
+            closeCardLocked();
+            return false;
+        }
+        FsGameCardHandle handle = {};
+        bool known = R_SUCCEEDED(fsDeviceOperatorGetGameCardHandle(&_operator, &handle));
+        if (_card.storageOpen && _card.databaseOpen && known && handle.value == _cardHandle)
+            return true;
+        closeCardLocked();
+        _cardHandle = known ? handle.value : 0;
+        _card.storageOpen = R_SUCCEEDED(ncmOpenContentStorage(&_card.storage, NcmStorageId_GameCard));
+        _card.databaseOpen = R_SUCCEEDED(ncmOpenContentMetaDatabase(&_card.database, NcmStorageId_GameCard));
+        return _card.storageOpen && _card.databaseOpen;
+    }
+
+    void closeCardLocked() {
+        if (_card.storageOpen)
+            ncmContentStorageClose(&_card.storage);
+        if (_card.databaseOpen)
+            ncmContentMetaDatabaseClose(&_card.database);
+        _card.storageOpen = _card.databaseOpen = false;
+    }
+
     NcmContentMetaDatabase* metaDatabase(Storage storage) {
         if (storage != Storage::Sd && storage != Storage::Nand)
             throw ToolError(format("Can't work with what's on %s", storageName(storage)));
@@ -716,9 +782,10 @@ private:
         NcmContentMetaKey key = toNcm(meta.key);
         Storage order[] = {meta.storage, Storage::Sd, Storage::Nand};
         for (Storage storage : order) {
-            if (storage != Storage::Sd && storage != Storage::Nand)
+            // What's on a game card is only read from the card's own records, while it's in.
+            if (meta.storage == Storage::GameCard ? storage != Storage::GameCard || !openCard() : storage != Storage::Sd && storage != Storage::Nand)
                 continue;
-            auto& side = _sides[indexOf(storage)];
+            auto& side = storage == Storage::GameCard ? _card : _sides[indexOf(storage)];
             bool has = false;
             if (!side.databaseOpen || R_FAILED(ncmContentMetaDatabaseHas(&side.database, &has, &key)) || !has)
                 continue;
@@ -858,6 +925,12 @@ private:
     bool _esOpen = false;
     Service _es;
     Side _sides[2];
+    /// A game card's, while one is in.
+    Side _card;
+    sys::Mutex _cardMutex;
+    FsDeviceOperator _operator;
+    bool _operatorOpen = false;
+    u32 _cardHandle = 0;
 
     int _language = -2;
     bool _ticketsLoaded = false;

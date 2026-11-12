@@ -656,8 +656,6 @@ const Bytes& NcaFile::contentKey() {
 }
 
 SourcePtr NcaFile::openSparse(const NcaFsSection& section) {
-    if (_ncz)
-        throw ToolError(format("%s section %d is only there in part, which can't be read from an NCZ", _name.c_str(), section.index));
     // With nothing listed, none of it is here at all, and the update has all of it.
     if (rdi32(section.sparseTableHeader() + 8) == 0)
         return std::make_shared<ZeroSource>(section.size);
@@ -668,9 +666,11 @@ SourcePtr NcaFile::openSparse(const NcaFsSection& section) {
         throw ToolError(format("%s section %d has a sparse table outside the file", _name.c_str(), section.index));
     i64 start = section.sparseDataOffset() + section.sparseTableOffset();
 
-    // Its table is encrypted where it now is, with a counter that says which time this section was cut down.
+    // Its table is encrypted where it now is, with a counter that says which time this section was cut down. The console decrypts it
+    // whatever the section's own data is, so a copy that keeps its data unencrypted still has it encrypted, and it's read the same way.
+    // An NCZ, as NXPress writes one of a game cut down (NCZSECT2), holds the table decrypted, as it does each piece.
     SourcePtr raw = std::make_shared<SubSource>(_raw, start, size);
-    if (section.encryption() != NcaFsSection::EncryptNone)
+    if (!_ncz)
         raw = std::make_shared<AesCtrSource>(raw, contentKey().data(), start, (u64)section.secureValue() << 32 | (u32)section.sparseGeneration() << 16);
     Bytes table((size_t)size);
     raw->read(0, table.data(), table.size());
@@ -721,8 +721,13 @@ SourcePtr NcaFile::openLogical(const NcaFsSection& section, NcaFile* baseNca) {
             if (known != _readsStored.end()) {
                 stored = known->second;
             } else {
-                stored = !fits(section, std::make_shared<IndirectSource>(original, physical, table, section.indirectHeader(), _name)) &&
-                         fits(section, std::make_shared<IndirectSource>(baseNca->openPhysical(baseSection), physical, table, section.indirectHeader(), _name));
+                // An update this app made isn't encrypted, as an official one always is, and it was made for a copy as it's stored, which is quick
+                // to see. Seeing whether an update reads a copy as its original was can take working out what the original had before its data,
+                // over all of it, so that's only looked at first for an official update, which always reads the original.
+                auto asStored = std::make_shared<IndirectSource>(baseNca->openPhysical(baseSection), physical, table, section.indirectHeader(), _name);
+                stored = section.encryption() == NcaFsSection::EncryptNone
+                             ? fits(section, asStored)
+                             : !fits(section, std::make_shared<IndirectSource>(original, physical, table, section.indirectHeader(), _name)) && fits(section, asStored);
                 _readsStored[section.index] = stored;
             }
             if (stored)
@@ -817,6 +822,9 @@ private:
         IvfcBuilder ivfc;
         Bytes buffer((size_t)IvfcBuilder::BlockSize * 512);
         for (i64 position = 0; position < _dataSize;) {
+            // It goes over all of the game, which takes minutes on a console: being asked to stop has to stop it, or whatever waits on it
+            // waits all that time, as the screen did analyzing a game kept with an update this app made for it.
+            checkStop();
             size_t n = (size_t)std::min<i64>(_dataSize - position, (i64)buffer.size());
             size_t fromImage = (size_t)std::min<i64>((i64)n, std::max<i64>(_image->length() - position, 0));
             _image->read(position, buffer.data(), fromImage);

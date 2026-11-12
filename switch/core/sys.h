@@ -72,9 +72,10 @@ Refusals refusals();
 /// asked, how many other requests were going, and the state of the memory it was asked from. For working out why it happens.
 std::vector<std::string> takeRefusalDetails();
 
-/// How many threads wait on files at once. With custom firmware, everything goes through its fs.mitm module, shared with the whole system, which has
-/// been seen to abort, and take the console with it, under more than this. It isn't worth finding out how much more it would take.
-constexpr int FileThreads = 3;
+/// How many threads wait on files at once: one more than the app's sessions to the card (nx_main.cpp), so there's always a request ready when one
+/// comes back. Custom firmware's fs.mitm was seen to abort under more than three on 2 November, from requests turned down for short path buffers,
+/// which are full-size since.
+constexpr int FileThreads = 4;
 
 void makeDirectories(const std::string& path);
 /// Just the one, for when what it goes in is known to be there. With a great many of them, that adds up.

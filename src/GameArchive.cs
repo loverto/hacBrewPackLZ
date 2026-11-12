@@ -52,7 +52,10 @@ internal sealed class GameArchive : IDisposable
         }
     }
 
-    public static bool IsGameFile(string path) => Extensions.Contains(Path.GetExtension(path), StringComparer.OrdinalIgnoreCase);
+    /// <summary>By its extension. A Mac copying files to a card leaves "._" files beside them, which hold what Finder knows about each and
+    /// aren't games.</summary>
+    public static bool IsGameFile(string path) =>
+        Extensions.Contains(Path.GetExtension(path), StringComparer.OrdinalIgnoreCase) && !Path.GetFileName(path).StartsWith("._", StringComparison.Ordinal);
 
     public DataSource Open(Entry entry) => new SubSource(_file, entry.Offset, entry.Size);
 

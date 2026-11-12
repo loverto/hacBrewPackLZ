@@ -20,6 +20,7 @@ public:
 
     /// Starts from a list of NSPs, as if they'd been installed.
     void install(const std::vector<std::string>& nspPaths, Storage storage);
+    std::vector<u64> cardApplications() override;
 
     /// The Nth call from now on loses power. Zero means it never does.
     void losePowerAt(int call) {
@@ -89,6 +90,10 @@ public:
 
     /// How often names and icons have been read, which is what takes the time on the real thing.
     std::atomic<int> controlReads{0};
+    /// Writes of new contents, and how many of them started or ended inside one of the 16 KB blocks the console encrypts an installed game
+    /// in on the SD card, other than where the content ends. Each of those has that block written twice on the real thing.
+    std::atomic<int> contentWrites{0};
+    std::atomic<int> blockSplittingWrites{0};
 
     std::string contentPath(Storage storage, const ContentId& id) const;
     std::string placeholderPath(Storage storage, const std::string& token) const;

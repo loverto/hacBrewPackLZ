@@ -112,6 +112,10 @@ std::string stemOf(const std::string& path) {
 }  // namespace
 
 bool FileArchive::isGameFile(const std::string& path) {
+    // A Mac copying files to a card leaves "._" files beside them, which hold what Finder knows about each and aren't games.
+    size_t slash = path.find_last_of("/\\");
+    if (path.compare(slash == std::string::npos ? 0 : slash + 1, 2, "._") == 0)
+        return false;
     return endsWithNoCase(path, ".nsp") || endsWithNoCase(path, ".nsz") || endsWithNoCase(path, ".xci") || endsWithNoCase(path, ".xcz");
 }
 
@@ -1044,8 +1048,6 @@ std::string outputFileName(const TitleJob& job, const TitleSet& set, const Conve
 // -------------------------------------------------------------------------------------------------------------------
 // Converting
 
-static constexpr u32 CompressionMinSystemVersion = 12u << 26;
-
 /// Less game data than this isn't worth compressing: the tables saying where each piece went take more room than it could save, as with
 /// a DLC that's only a few bytes, which came out at 48 KB.
 static constexpr i64 MinGameDataToCompress = 1 << 20;
@@ -1102,7 +1104,7 @@ void TitleConverter::run(const TitleJob& job, TitleOutput& output) {
         records.push_back(ContentRecord{writeContent(output, content, compressed), content.type, content.idOffset});
 
     const ContentMeta& meta = job.main->meta;
-    u32 required = std::max(meta.requiredSystemVersion(), job.update ? job.update->meta.requiredSystemVersion() : 0u);
+    u32 required = std::min(std::max(meta.requiredSystemVersion(), job.update ? job.update->meta.requiredSystemVersion() : 0u), _options.consoleRequiredSystem);
     if (compressed)
         required = std::max(required, CompressionMinSystemVersion);
     Bytes cnmt = meta.rebuild(version, required, records);

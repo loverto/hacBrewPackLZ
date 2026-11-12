@@ -493,6 +493,7 @@ public:
 
     void send(const void* data, size_t size) override { _port.write((const u8*)data, size); }
     void receive(void* data, size_t size) override { _port.read((u8*)data, size); }
+    bool onePipe() const override { return true; }
 
 private:
     UsbPort& _port;
@@ -585,6 +586,14 @@ void startWatchingCable() {
 
 }  // namespace
 
+/// Whether the PC on the cable is this one, by the name it gave.
+static bool cableIs(const std::string& machine) {
+    if (machine.empty() || !g_usbLooked || !usbToPc())
+        return false;
+    sys::Lock lock(g_usbMutex);
+    return g_usbName == machine;
+}
+
 std::vector<Peer> peers(bool cable) {
     startListening();
     std::vector<Peer> list;
@@ -592,8 +601,13 @@ std::vector<Peer> peers(bool cable) {
         sys::Lock lock(g_heardMutex);
         for (auto& item : g_heard) {
             Heard heard = item.second;
-            list.push_back(Peer{heard.name, "PC: " + heard.name + " (network)", [heard] { return std::unique_ptr<Transport>(new TcpTransport(heard.address, heard.port)); },
-                heard.name});
+            // A PC heard before the cable's PC said its name is listed over the network, and is still read through the cable once it has,
+            // when the cable comes first, as it's the same PC with the same files.
+            list.push_back(Peer{heard.name, "PC: " + heard.name + " (network)", [heard]() -> std::unique_ptr<Transport> {
+                if (!wifiFirst() && cableIs(heard.name))
+                    return std::unique_ptr<Transport>(new UsbTransport());
+                return std::unique_ptr<Transport>(new TcpTransport(heard.address, heard.port));
+            }, heard.name});
         }
     }
     // Only once a PC has the console as its device, which takes a cable plugged into it.
@@ -610,7 +624,7 @@ std::vector<Peer> peers(bool cable) {
     }
     if (there && !name.empty())
         list.push_back(Peer{"USB", "PC: " + name + " (USB cable)", [] { return std::unique_ptr<Transport>(new UsbTransport()); }, name});
-    preferCable(list);
+    keepOneWayEach(list);
     return list;
 }
 

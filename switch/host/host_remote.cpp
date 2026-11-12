@@ -111,6 +111,13 @@ private:
     SOCKET _socket = INVALID_SOCKET;
 };
 
+/// The cable, as the tests have it: the network underneath, with the one way through that a cable has.
+class CableTransport : public TcpTransport {
+public:
+    using TcpTransport::TcpTransport;
+    bool onePipe() const override { return true; }
+};
+
 }  // namespace
 
 std::vector<Peer> peers(bool cable) {
@@ -121,15 +128,22 @@ std::vector<Peer> peers(bool cable) {
     size_t colon = address.rfind(':');
     std::string host = address.substr(0, colon);
     u16 port = colon == std::string::npos ? TcpPort : (u16)atoi(address.c_str() + colon + 1);
-    auto connect = [host, port] { return std::unique_ptr<Transport>(new TcpTransport(host, port)); };
+    // HBP_TEST_PC_CABLE has the same PC on a cable as well, which here is the network underneath, and the network PC is read through it when
+    // the cable comes first, as on the console.
+    const char* both = getenv("HBP_TEST_PC_CABLE");
+    bool onCable = cable && both && *both;
+    auto connect = [host, port, onCable]() -> std::unique_ptr<Transport> {
+        if (onCable && !wifiFirst())
+            return std::unique_ptr<Transport>(new CableTransport(host, port));
+        return std::unique_ptr<Transport>(new TcpTransport(host, port));
+    };
+    auto connectCable = [host, port] { return std::unique_ptr<Transport>(new CableTransport(host, port)); };
     const char* named = getenv("HBP_TEST_PC_NAME");
     std::string name = named && *named ? named : "Test-PC";
     std::vector<Peer> list{Peer{name, "PC: " + name + " (network)", connect, name}};
-    // HBP_TEST_PC_CABLE has the same PC on a cable as well, which here is the network underneath.
-    const char* both = getenv("HBP_TEST_PC_CABLE");
-    if (cable && both && *both)
-        list.push_back(Peer{"USB", "PC: " + name + " (USB cable)", connect, name});
-    preferCable(list);
+    if (onCable)
+        list.push_back(Peer{"USB", "PC: " + name + " (USB cable)", connectCable, name});
+    keepOneWayEach(list);
     return list;
 }
 

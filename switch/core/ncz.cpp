@@ -51,7 +51,13 @@ NczSource::NczSource(SourcePtr file, std::string name) : _file(std::move(file)),
 
     u8 head[16];
     _file->read(HeaderSize, head, sizeof(head));
-    if (memcmp(head, "NCZSECTN", 8) != 0)
+    // NXPress's NCZSECT2 is the same, for a game cut down to go with its update: each piece stored is a section of its own, decrypted as the
+    // rest, with how far its counter is from where it is. The pieces are read as they're stored, so only that it's sound matters here.
+    // NCZSECT3 is NXPress's archive kind, which only it can unpack. As NczSource on the PC.
+    bool withCounterOffsets = memcmp(head, "NCZSECT2", 8) == 0;
+    if (memcmp(head, "NCZSECT3", 8) == 0)
+        throw ToolError(_name + " is an archive only NXPress reads: unpack it with NXPress first");
+    if (!withCounterOffsets && memcmp(head, "NCZSECTN", 8) != 0)
         fail();
     u64 count = rd64(head + 8);
     if (count == 0 || count > MaxSections || HeaderSize + 16 + (i64)count * SectionEntrySize > _file->length())
@@ -69,6 +75,11 @@ NczSource::NczSource(SourcePtr file, std::string name) : _file(std::move(file)),
         i64 start = rdi64(e);
         i64 size = rdi64(e + 8);
         if (start < NcaHeaderRegionSize || size < 0 || start > INT64_MAX - size)
+            fail();
+        // A counter offset is whole AES blocks, and only on what's encrypted with a counter.
+        i64 counterOffset = withCounterOffsets ? rdi64(e + 0x18) : 0;
+        u64 crypto = rd64(e + 0x10);
+        if (counterOffset % 16 != 0 || (counterOffset != 0 && crypto != 3 && crypto != 4))
             fail();
         if (i == 0 && start > HeaderSize) {
             _ncaStarts.push_back(HeaderSize);

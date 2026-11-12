@@ -241,6 +241,9 @@ private:
     std::vector<ItemPtr> _items;
 };
 
+/// 12.0.0, the first system version that reads compressed game data, as a game's record writes a version.
+constexpr u32 CompressionMinSystemVersion = 12u << 26;
+
 struct ConvertOptions {
     bool compress = true;
     int level = 9;
@@ -269,6 +272,11 @@ struct ConvertOptions {
     /// them, 1, makes the figure exact, which is for games under MeasureExactlyBelow, where it takes little longer and the margin would be
     /// the most of what they save.
     int measureEvery = RomFsCompressor::MeasureEvery;
+    /// The most a copy made in place of an installed game asks of the system: what the console's own record of the game says, which an installer
+    /// such as DBI can have lowered so a console on an older system version starts it. The game's files still say what it first asked for,
+    /// and a copy made from them would ask for that again, so the console would say it needs a system update. Compressing still needs 12.0.0.
+    /// Left at its most for anything else.
+    u32 consoleRequiredSystem = UINT32_MAX;
 };
 
 /// A game smaller than this, as the list shows it, is measured exactly: every block compressed, in about twice the time. Above it, the

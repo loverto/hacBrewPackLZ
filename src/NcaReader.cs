@@ -227,8 +227,6 @@ internal sealed class NcaFile
 
     private DataSource OpenSparse(NcaFsSection section)
     {
-        if (_ncz is not null)
-            throw new ToolException($"{Name} section {section.Index} is only there in part, which can't be read from an NCZ");
         // With nothing listed, none of it is here at all, and the update has all of it.
         if (BinaryPrimitives.ReadInt32LittleEndian(section.SparseTableHeader[8..]) == 0)
             return new ZeroSource(section.Size);
@@ -239,9 +237,11 @@ internal sealed class NcaFile
             throw new ToolException($"{Name} section {section.Index} has a sparse table outside the file");
         long start = section.SparseDataOffset + section.SparseTableOffset;
 
-        // Its table is encrypted where it now is, with a counter that says which time this section was cut down.
+        // Its table is encrypted where it now is, with a counter that says which time this section was cut down. The console decrypts it
+        // whatever the section's own data is, so a copy that keeps its data unencrypted still has it encrypted, and it's read the same way.
+        // An NCZ, as NXPress writes one of a game cut down (NCZSECT2), holds the table decrypted, as it does each piece.
         DataSource raw = new SubSource(_raw, start, size);
-        if (section.Encryption != NcaFsSection.EncryptNone)
+        if (_ncz is null)
             raw = new AesCtrSource(raw, ContentKey, start, ((ulong)section.SecureValue << 32) | ((uint)section.SparseGeneration << 16));
         var table = new byte[size];
         raw.Read(0, table, 0, table.Length);
@@ -268,8 +268,13 @@ internal sealed class NcaFile
             {
                 if (!_readsStored.TryGetValue(section.Index, out bool stored))
                 {
-                    stored = !Fits(section, new IndirectSource(original, physical, table, section.IndirectHeader, Name)) &&
-                             Fits(section, new IndirectSource(baseNca.OpenPhysical(baseSection), physical, table, section.IndirectHeader, Name));
+                    // An update this app made isn't encrypted, as an official one always is, and it was made for a copy as it's stored, which is
+                    // quick to see. Seeing whether an update reads a copy as its original was can take working out what the original had before
+                    // its data, over all of it, so that's only looked at first for an official update, which always reads the original.
+                    var asStored = new IndirectSource(baseNca.OpenPhysical(baseSection), physical, table, section.IndirectHeader, Name);
+                    stored = section.Encryption == NcaFsSection.EncryptNone
+                        ? Fits(section, asStored)
+                        : !Fits(section, new IndirectSource(original, physical, table, section.IndirectHeader, Name)) && Fits(section, asStored);
                     _readsStored[section.Index] = stored;
                 }
                 if (stored)

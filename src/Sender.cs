@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Text;
+using Microsoft.Win32.SafeHandles;
 
 namespace HacBrewPackLz;
 
@@ -187,8 +188,24 @@ internal static class Sender
     /// <summary>Answers whatever the console asks, until it goes away.</summary>
     private static void Serve(Stream stream, Dictionary<string, string> roots, SendAnswers answers, SendWatch sent, CancellationToken token)
     {
-        FileStream? open = null;
+        SafeFileHandle? open = null;
         string? openPath = null;
+        long openLength = 0;
+        // The piece a Switch reading a file from front to back asks for next, read from the disk while this one goes across, so the disk and
+        // the cable or the network are never waiting for each other. The cable has one way through, so this is all the reading ahead it can have.
+        Task<byte[]?>? ahead = null;
+        long aheadAt = -1, aheadLength = 0;
+        void LetAheadFinish()
+        {
+            try
+            {
+                ahead?.Wait();
+            }
+            catch (AggregateException)
+            {
+            }
+            ahead = null;
+        }
         try
         {
             var header = new byte[RequestHeader];
@@ -233,24 +250,33 @@ internal static class Sender
                             }
                             if (openPath != path)
                             {
+                                LetAheadFinish();
                                 open?.Dispose();
-                                open = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1 << 16, FileOptions.SequentialScan);
+                                open = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, FileOptions.SequentialScan);
                                 openPath = path;
+                                openLength = RandomAccess.GetLength(open);
                             }
-                            answer = new byte[b];
-                            open!.Seek(a, SeekOrigin.Begin);
-                            int got = 0;
-                            while (got < answer.Length)
+                            byte[]? read = null;
+                            if (ahead is not null && aheadAt == a && aheadLength == b)
+                                read = ahead.GetAwaiter().GetResult();
+                            LetAheadFinish();
+                            read ??= ReadRange(open!, a, b);
+                            if (read is null)
                             {
-                                int n = open.Read(answer, got, answer.Length - got);
-                                if (n <= 0)
-                                    break;
-                                got += n;
-                            }
-                            if (got != answer.Length)
                                 status = Status.Failed;
-                            else
-                                sent.Read(path, b, open.Length);
+                                break;
+                            }
+                            answer = read;
+                            sent.Read(path, b, openLength);
+                            long next = a + b;
+                            if (b > 0 && next < openLength)
+                            {
+                                var handle = open!;
+                                long length = Math.Min(b, openLength - next);
+                                ahead = Task.Run(() => ReadRange(handle, next, length));
+                                aheadAt = next;
+                                aheadLength = length;
+                            }
                             break;
                         case Command.Describe or Command.Estimate:
                             var known = command == Command.Describe ? answers.Describe(inside) : answers.Estimate(inside);
@@ -284,7 +310,30 @@ internal static class Sender
         }
         finally
         {
+            LetAheadFinish();
             open?.Dispose();
+        }
+    }
+
+    /// <summary>Part of a file, or nothing if it's shorter than that by now or can't be read.</summary>
+    private static byte[]? ReadRange(SafeFileHandle handle, long offset, long count)
+    {
+        try
+        {
+            var buffer = new byte[count];
+            long got = 0;
+            while (got < count)
+            {
+                int n = RandomAccess.Read(handle, buffer.AsSpan((int)got), offset + got);
+                if (n <= 0)
+                    return null;
+                got += n;
+            }
+            return buffer;
+        }
+        catch (Exception e) when (e is IOException or ObjectDisposedException or UnauthorizedAccessException)
+        {
+            return null;
         }
     }
 
