@@ -93,6 +93,19 @@ i64 largestFile(const std::string& path);
 i64 spareMemory();
 /// How much there is to work with, all told.
 i64 workMemory();
+/// What's taken of it and what's free, and with findLargest the most it can give in one piece, to 1 MB (which takes a moment), for the log
+/// when it runs out. Each is -1 where it can't be known. It allocates nothing unless asked for the largest piece.
+struct HeapUse {
+    i64 inUse = -1;
+    i64 free = -1;
+    i64 largestPiece = -1;
+};
+HeapUse heapUse(bool findLargest);
+/// The last times there wasn't room for something, how much it was and where it was asked for, for the log, and forgets them. Empty where
+/// that isn't kept.
+std::string refusedAllocations();
+/// Notes that there wasn't room for this much, from where it's called.
+void noteRefusalForLog(size_t size);
 /// Makes sure what was written is really on the card.
 void commit(const std::string& path);
 

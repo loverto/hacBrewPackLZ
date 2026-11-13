@@ -255,7 +255,6 @@ const std::pair<const char*, bool App::Settings::*> App::SavedFlags[] = {
     {"updates", &Settings::autoUpdate},
     {"sendproblems", &Settings::sendProblems},
     {"problemsasked", &Settings::problemsAsked},
-    {"checkwritten", &Settings::checkResult},
     // A new name, as test builds saved it off when off was all there was to begin with.
     {"measureall", &Settings::thorough},
     {"deleteasked", &Settings::deleteAsked},
@@ -318,9 +317,10 @@ ConvertOptions App::convertOptions() const {
     options.minSavingPercent = _settings.minSaving;
     options.threads = sys::workerCount();
     options.tempDir = _platform.dataFolder() + "/temp";
-    options.holdInMemory = sys::spareMemory();
-    options.keepSmallSections = std::min<i64>(options.holdInMemory, 256LL << 20);
-    options.checkResult = _settings.checkResult;
+    // A new copy is always read back from the card, which works out its hash and checks every byte of it in the one read. Kept in memory
+    // instead, its pieces broke the rest of memory up into bits too small to use, and games ran out of it with a gigabyte free.
+    options.holdInMemory = 0;
+    options.keepSmallSections = std::min<i64>(sys::spareMemory(), 256LL << 20);
     return options;
 }
 

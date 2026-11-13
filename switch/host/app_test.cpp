@@ -5828,8 +5828,8 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         report("and the folder's still there", !sys::list(root + "/output/extracted").empty());
     }
 
-    // With the checks off, as much as fits stays in memory, and what doesn't only gets read back for its hash.
-    for (const char* memory : {"2147483648", "8388608"}) {
+    // However much memory there is to spare, none of the new copy is kept in it: it's all read back from the card, and checked as it's read.
+    for (const char* memory : {"2147483648"}) {
         _putenv_s("HBP_TEST_SPARE_MEMORY", memory);
         auto console = freshConsole();
         i64 before = 0;
@@ -5840,14 +5840,12 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         app.start();
         Person person(app, shots);
         person.waitUntilIdle();
-        goToOption(person, app, "Check what's written");
-        report("the checks can be turned off", optionValue(app, "Check what's written") == "On", optionValue(app, "Check what's written"));
-        person.press(ButtonRight);
-        person.shot("real_options_no_checks");
+        openSettings(person, app);
+        report("there's no setting for checking", optionValue(app, "Check what's written") == "(no such option)", optionValue(app, "Check what's written"));
         goToTab(person, app, 0);
         person.settle();
         person.press(ButtonX);
-        report("it doesn't say it checks the copy", app.snapshot().dialogText.find("written and checked") == std::string::npos, app.snapshot().dialogText);
+        report("it says it checks the copy", app.snapshot().dialogText.find("written and checked") != std::string::npos, app.snapshot().dialogText);
         person.press(ButtonA);
         std::string seen;
         std::map<std::string, bool> labels;
@@ -5866,9 +5864,9 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         person.settle();
         printf("  with %s bytes to spare: %s\n", memory, seen.c_str());
         report("it finishes", app.snapshot().resultsTitle == "Finished", app.snapshot().resultsTitle + " " + app.snapshot().resultsDetail);
-        report("without comparing anything", seen.find("Checking every byte of the new copy; Checking its other") == std::string::npos && seen.find("Reading the new copy back") == std::string::npos, seen);
+        report("all of it read back and checked", seen.find("Checking every byte of the new copy") != std::string::npos && seen.find("Hashing what's still in memory") == std::string::npos, seen);
         person.press(ButtonA);
-        healthy(*console, "with the checks off");
+        healthy(*console, "with memory to spare");
         i64 after = 0;
         for (u64 id : console->listApplications())
             after += console->describe(id).totalBytes();
@@ -5902,8 +5900,6 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             goToOption(person, app, "Game files and folders");
             person.press(ButtonRight);
             goToOption(person, app, "Once a file is installed");
-            person.press(ButtonRight);
-            goToOption(person, app, "Check what's written");
             person.press(ButtonRight);
             goToOption(person, app, "Run the processor faster");
             person.press(ButtonRight);
@@ -5941,7 +5937,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
                     different += option + "; ";
             }
             report("every setting is as it was left", different.empty(), different);
-            report("and they aren't the usual ones", optionValue(app, "Minimum saving") != "Off" && optionValue(app, "Check what's written") == "Off" && optionValue(app, "Keep this app up to date") == "Off", optionValue(app, "Minimum saving"));
+            report("and they aren't the usual ones", optionValue(app, "Minimum saving") != "Off" && optionValue(app, "Run the processor faster") == "Off" && optionValue(app, "Keep this app up to date") == "Off", optionValue(app, "Minimum saving"));
             report("the order of the list is kept too", app.snapshot().sortedBy == "largest first", app.snapshot().sortedBy);
         }
 
@@ -5959,7 +5955,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             app.start();
             Person person(app, shots);
             person.waitUntilIdle();
-            report("the second place is enough for the settings", optionValue(app, "Check what's written") == "Off", optionValue(app, "Check what's written"));
+            report("the second place is enough for the settings", optionValue(app, "Run the processor faster") == "Off", optionValue(app, "Run the processor faster"));
             std::string log = readText(root + "/data/log.txt");
             report("and what's been worked out", log.find("Remembered from last time: 0 answers") == std::string::npos, log.substr(0, 300));
             report("and the log says where they came from", log.find("settings.txt read from " + root + "/config") != std::string::npos, log.substr(0, 500));
@@ -5974,7 +5970,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             HostPlatform platform(root, keys, console.get());
             App app(platform);
             app.start();
-            report("half a file gets passed over for the whole one", optionValue(app, "Check what's written") == "Off" && optionValue(app, "Keep this app up to date") == "Off", optionValue(app, "Keep this app up to date"));
+            report("half a file gets passed over for the whole one", optionValue(app, "Run the processor faster") == "Off" && optionValue(app, "Keep this app up to date") == "Off", optionValue(app, "Keep this app up to date"));
         }
         report("there's only the one log", !sys::exists(root + "/data/log.1.txt") && !sys::exists(root + "/data/log.2.txt") && sys::exists(root + "/data/log.txt"));
 
@@ -5985,7 +5981,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             HostPlatform platform(root, keys, console.get());
             App app(platform);
             app.start();
-            report("settings that didn't get their name are still found", optionValue(app, "Check what's written") == "Off", optionValue(app, "Check what's written"));
+            report("settings that didn't get their name are still found", optionValue(app, "Run the processor faster") == "Off", optionValue(app, "Run the processor faster"));
         }
         sys::removeFile(settings);
         sys::removeFile(settings + ".new");
@@ -6635,13 +6631,14 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             for (auto& item : app.snapshot().welcome)
                 printf("  %s\n", item.c_str());
             report("a minimum of 5% to begin with", optionValue(app, "Minimum saving") == "5%", optionValue(app, "Minimum saving"));
-            // Checking what's written is under More settings, so it's what the welcome screen says about it that's looked at.
-            bool startsFast = app.snapshot().welcome.size() > 3 && app.snapshot().welcome[3] == "Check what's written: Off";
-            report("no checking to begin with", startsFast, app.snapshot().welcome.size() > 3 ? app.snapshot().welcome[3] : "");
+            // Every copy is checked, so that's not asked.
+            std::vector<std::string> welcome = app.snapshot().welcome;
+            bool asksAboutChecking = std::any_of(welcome.begin(), welcome.end(), [](const std::string& item) { return item.rfind("Check what's written", 0) == 0; });
+            report("checking isn't asked about", !asksAboutChecking);
             App::Snapshot first = app.snapshot();
             report("and it starts on what's installed", first.welcome.size() >= 7 && first.welcome[0] == "Installed games: Replace them", first.welcome.empty() ? "" : first.welcome[0]);
             report("game files get installed to begin with", first.welcome.size() >= 7 && first.welcome[1] == "Game files and folders: Install them", first.welcome.size() > 1 ? first.welcome[1] : "");
-            report("and updates are automatic", first.welcome.size() >= 7 && first.welcome[5] == "Keep this app up to date: On", first.welcome.size() > 5 ? first.welcome[5] : "");
+            report("and updates are automatic", first.welcome.size() >= 7 && first.welcome[4] == "Keep this app up to date: On", first.welcome.size() > 4 ? first.welcome[4] : "");
             person.press(ButtonRight);
             report("which can be changed", app.snapshot().welcome[0] == "Installed games: Save an NSP" && optionValue(app, "Installed games") == "Save an NSP", app.snapshot().welcome[0]);
             person.press(ButtonLeft);
@@ -6653,7 +6650,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             report("and back to the welcome screen", app.snapshot().screen == "Welcome", app.snapshot().screen);
             person.press(ButtonDown);
             person.press(ButtonRight);
-            report("checking is a choice", app.snapshot().welcome[3] == "Check what's written: On", app.snapshot().welcome[3]);
+            report("the minimum saving is a choice", app.snapshot().welcome[3] == "Minimum saving: 10%", app.snapshot().welcome[3]);
             person.shot("real_welcome_safe");
             person.press(ButtonLeft);
             for (int i = 0; i < 8; i++)

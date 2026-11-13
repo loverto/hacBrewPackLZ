@@ -2,8 +2,10 @@
 // along it all is.
 #include "app_internal.h"
 
+#include <atomic>
 #include <cmath>
 #include <cstdio>
+#include <new>
 
 #include "../core/remote.h"
 
@@ -29,7 +31,43 @@ constexpr const char* StepSwap = "Swap it in";
 const char* const NotEnoughMemory = "There isn't enough memory for this one";
 const char* const Unexpected = "Something unexpected went wrong: ";
 
+/// What the heap was like the last time memory ran out, as it ran out, before anything was let go. The handler that takes it can't allocate.
+std::atomic<i64> g_ranOutInUse{-1};
+std::atomic<i64> g_ranOutFree{-1};
+std::atomic<int> g_ranOutTimes{0};
+
+void ranOut() {
+    sys::HeapUse use = sys::heapUse(false);
+    g_ranOutInUse = use.inUse;
+    g_ranOutFree = use.free;
+    g_ranOutTimes++;
+    throw std::bad_alloc();
+}
+
 }  // namespace
+
+void App::watchMemory() { std::set_new_handler(ranOut); }
+
+std::string App::memoryNote() {
+    sys::HeapUse after = sys::heapUse(true);
+    if (after.inUse < 0)
+        return std::string();
+    std::string label;
+    {
+        sys::Lock lock(_mutex);
+        label = _jobLabel;
+    }
+    std::string note = "Memory ran out";
+    if (!label.empty())
+        note += " during \"" + label + "\"";
+    // Ran out of more than once, it's the last time that's said.
+    if (g_ranOutTimes.exchange(0) > 0)
+        note += format(", with %s in use and %s free", formatSize(g_ranOutInUse).c_str(), formatSize(g_ranOutFree).c_str());
+    note += format("; then %s in use, %s free, %s of it in one piece", formatSize(after.inUse).c_str(), formatSize(after.free).c_str(), formatSize(after.largestPiece).c_str());
+    if (std::string where = sys::refusedAllocations(); !where.empty())
+        note += "; " + where;
+    return note;
+}
 
 struct App::LoadedGame {
     InstalledGame game;
@@ -347,6 +385,8 @@ void App::workOutOne(const std::string& key, bool measuring, int& tab) {
         failure = NotEnoughMemory;
         mayWorkNextTime = true;
         logLine(copy.name + ": " + failure);
+        if (std::string note = memoryNote(); !note.empty())
+            logLine(note);
     } catch (const Cancelled&) {
         sys::Lock lock(_mutex);
         if (Row* found = findLocked(key))
@@ -667,18 +707,18 @@ std::vector<const char*> App::stepsFor(const Row& row) const {
 }
 
 std::vector<const char*> App::stepsOfWorkFor(const Row& row) const {
-    bool check = _settings.checkResult;
+    // Every new copy is checked: read back once, which it has to be anyway to work out its hash, compared as it is.
     if (goesOnConsole(row)) {
         if (_settings.compress) {
             // What this tool made said so when it was first come across, by what's in it.
             bool allMade = row.updateFile.empty() && row.compressedFile;
             const char* first = row.tab != TabInstalled && (isCompressed(row) || allMade) ? StepCopy : StepCompress;
-            return check ? std::vector<const char*>{first, StepCheck, StepFirmware, StepSwap} : std::vector<const char*>{first, StepHash, StepSwap};
+            return {first, StepCheck, StepFirmware, StepSwap};
         }
-        return check ? std::vector<const char*>{StepPrepare, StepWrite, StepCheck, StepFirmware, StepSwap} : std::vector<const char*>{StepPrepare, StepWrite, StepSwap};
+        return {StepPrepare, StepWrite, StepCheck, StepFirmware, StepSwap};
     }
     if (_settings.compress)
-        return {StepCompress, check ? StepCheckNsp : StepHash};
+        return {StepCompress, StepCheckNsp};
     return {StepPrepare, StepWrite};
 }
 
@@ -708,12 +748,9 @@ void App::workPlannedFor(const Row& row, JobKind kind, i64 (&planned)[2]) const 
         // The game data compressed, and the rest of the game written as it is.
         planned[0] = unpacked(row.estimate);
     }
-    // A new copy of a game on the console gets all of it read back if it's being checked. Otherwise only compressed game data is, to work out
-    // its hash, and none of what fits in memory.
-    if (_settings.checkResult && goesOnConsole(row))
+    // A new copy of a game on the console gets all of it read back, to be checked, and an NSP its compressed game data, for its hash.
+    if (goesOnConsole(row) || (_settings.compress && gameData > 0))
         planned[1] = output;
-    else if (_settings.compress && gameData > 0)
-        planned[1] = std::max<i64>(output - sys::spareMemory(), 0);
     // One a first look can't vouch for is read in full first, as reading a copy back does.
     if (_settings.compress && row.hasEstimate && row.notSure && !row.byHand)
         planned[1] += row.estimate.romFsBytes > 0 ? row.estimate.romFsBytes : row.now;
@@ -1079,6 +1116,8 @@ void App::compress(const std::vector<std::string>& keys) {
             state = RowState::Failed;
             result.message = _memoryLimited ? "There isn't enough memory for this one here. Hold R while starting a game to open this app with all the memory there is" : NotEnoughMemory;
             logLine(copy.name + ": " + result.message);
+            if (std::string note = memoryNote(); !note.empty())
+                logLine(note);
         } catch (const std::exception& e) {
             // Whatever it was, it's this game that couldn't be done, and the rest still get their turn, and their results.
             state = RowState::Failed;
@@ -1651,6 +1690,8 @@ void App::workThrough(const std::vector<std::string>& keys, const char* whenItFa
             damaged = saysFileSystemDamaged(e);
             fail(damaged ? std::string(e.what()) + ". " + DamagedAdvice : std::string(e.what()));
         } catch (const std::bad_alloc&) {
+            if (std::string note = memoryNote(); !note.empty())
+                logLine(note);
             fail(NotEnoughMemory);
         } catch (const std::exception& e) {
             fail(std::string(Unexpected) + e.what());

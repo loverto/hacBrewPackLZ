@@ -1369,7 +1369,7 @@ void App::askToCompress(bool toConsole) {
         say(format(unknown > 0 ? "This frees %s%s, and whatever the ones not analyzed yet gain." : "This frees %s%s.", atLeast ? "at least " : "", formatSize(saved).c_str()));
     if (replacing) {
         // What happens to each, and what to know about what it becomes: two short paragraphs rather than a page.
-        say(format("Each is replaced by a %s copy, only once the copy is %s. Save data isn't touched.", _settings.compress ? "compressed" : "repacked", _settings.checkResult ? "written and checked" : "written"));
+        say(format("Each is replaced by a %s copy, only once the copy is written and checked. Save data isn't touched.", _settings.compress ? "compressed" : "repacked"));
         say("They'll need sigpatches to start, and updates need making part of them here.");
         if (!_settings.warned)
             say("First time on this console? Try one small game first.");
@@ -2085,15 +2085,6 @@ App::OptionItem App::minimumSavingOption(const char* section) {
                       false, true};
 }
 
-App::OptionItem App::checkWrittenOption(const char* section) {
-    return OptionItem{section, "Check what's written", "Reads every byte back from the card and compares it before the original goes, which catches a failing card. It takes a good deal longer, and most people leave it off.",
-                      onOff(_settings.checkResult),
-                      [this](int) {
-                          _settings.checkResult = !_settings.checkResult;
-                          saveSettings();
-                      }};
-}
-
 App::OptionItem App::autoUpdateOption(const char* section) {
     return OptionItem{section, "Keep this app up to date", "Each time it opens, it looks for a newer version and installs it, if the console is online. Whatever it gets has to carry the right signature.", onOff(_settings.autoUpdate),
                       [this](int) {
@@ -2177,7 +2168,6 @@ void App::buildOptions() {
         [this] { return _settings.installToConsole ? std::string("Console") : std::string("SD card"); }, toggle(_settings.installToConsole));
     add(section, "Once a file is installed", "Deleting frees the room the file took up, and only happens once the game has been installed and checked. Nothing else ever touches a file.",
         [this] { return _settings.deleteInstalled ? std::string("Delete it") : std::string("Keep it"); }, toggle(_settings.deleteInstalled));
-    _options.push_back(checkWrittenOption(section));
     add(section, "Run the processor faster", "Takes less time and uses more battery while it works, the way the console does while loading a game.", onOff(_settings.boost), toggle(_settings.boost));
 
     section = "Folders";
@@ -2221,7 +2211,7 @@ void App::buildOptions() {
     add(section, "About", "The version, where the keys came from, and where the log is.", [] { return std::string(); }, [this](int) { showAbout(); }, true);
 
     // What most people will never need to change is out of the way until it's asked for.
-    static const char* const Rarely[] = {"Keep a log", "Hide games under 1 MB", "Compression", "Compression level", "Once a file is installed", "Check what's written", "Run the processor faster", "Keep this app up to date", "Send problem reports", "Check for a new version", "Welcome screen", "About"};
+    static const char* const Rarely[] = {"Keep a log", "Hide games under 1 MB", "Compression", "Compression level", "Once a file is installed", "Run the processor faster", "Keep this app up to date", "Send problem reports", "Check for a new version", "Welcome screen", "About"};
     if (!_settings.moreSettings) {
         _options.erase(std::remove_if(_options.begin(), _options.end(), [](const OptionItem& item) {
             return std::any_of(std::begin(Rarely), std::end(Rarely), [&](const char* label) { return item.label == label; });
@@ -2234,7 +2224,7 @@ void App::buildOptions() {
             return std::any_of(std::begin(OnlyWhenCompressing), std::end(OnlyWhenCompressing), [&](const char* label) { return item.label == label; });
         }), _options.end());
     }
-    _options.push_back(OptionItem{"", _settings.moreSettings ? "Fewer settings" : "More settings", "Compression level, checking what's written, keeping this app up to date and the rest of what rarely needs changing.", [] { return std::string(); }, [this](int) {
+    _options.push_back(OptionItem{"", _settings.moreSettings ? "Fewer settings" : "More settings", "Compression level, keeping this app up to date and the rest of what rarely needs changing.", [] { return std::string(); }, [this](int) {
         _settings.moreSettings = !_settings.moreSettings;
         saveSettings();
         _rebuildOptions = true;
@@ -2248,7 +2238,6 @@ void App::buildWelcome() {
     _welcome.push_back(installedGamesOption(section));
     _welcome.push_back(gameFilesOption(section, "Installing puts the game on the console, ready to play, compressed as it's installed. Saving leaves an NSP in the NSP folder."));
     _welcome.push_back(nspFolderOption(section));
-    _welcome.push_back(checkWrittenOption(section));
     _welcome.push_back(minimumSavingOption("Which games are worth it"));
     _welcome.push_back(autoUpdateOption("This app"));
     _welcome.push_back(sendProblemsOption("This app"));

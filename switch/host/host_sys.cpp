@@ -322,6 +322,11 @@ i64 workMemory() {
     return wanted && *wanted ? atoll(wanted) : INT64_MAX;
 }
 
+// The PC's heap isn't the console's, so there's nothing about it worth putting in a log.
+HeapUse heapUse(bool) { return HeapUse(); }
+std::string refusedAllocations() { return std::string(); }
+void noteRefusalForLog(size_t) {}
+
 void commit(const std::string&) {}
 
 struct Mutex::Impl {

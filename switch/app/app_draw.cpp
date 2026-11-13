@@ -1948,7 +1948,7 @@ void App::drawJob(Canvas& c) {
 
     c.fill(Rect{0, FooterY, ScreenW, 1}, t.line);
     bool replacing = _jobSteps.size() > 2;
-    c.textWrapped(_font, Margin, 686, replacing ? (_settings.checkResult ? "The original stays until the new copy has been checked. If the power goes, it's put right next time this opens." : "The original stays until the new copy has been written. If the power goes, it's put right next time this opens.")
+    c.textWrapped(_font, Margin, 686, replacing ? "The original stays until the new copy has been checked. If the power goes, it's put right next time this opens."
                                     : kind == JobKind::Fixing ? "Only the console's record of each game changes. Its files stay as they are." : "The original isn't changed.", 15, 880, 21, t.dim, 2);
 
     std::vector<Hint> hints;

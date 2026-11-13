@@ -206,7 +206,7 @@ void App::showWhatsWaiting() {
     // Once each time it's opened as an applet, as that's what has it short of memory, and the way round it isn't anything anyone would guess.
     if (_memoryLimited && !_appletSaid && _screen == Screen::Main) {
         _appletSaid = true;
-        showMessage("Opened from the Album", format("From the Album, the app only gets %s of memory to work with. Big games may not fit, and compressing takes longer, as each new copy has to be read back from the card. "
+        showMessage("Opened from the Album", format("From the Album, the app only gets %s of memory to work with. Big games may not fit. "
                                                   "For all the memory there is, hold R while starting any game: the homebrew menu opens in its place, and this app opened from there gets about 3 GB.",
                                                   formatSize(sys::workMemory()).c_str()));
     }

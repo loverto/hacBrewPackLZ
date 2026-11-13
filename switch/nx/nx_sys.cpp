@@ -1,6 +1,8 @@
 // The engine's view of the console: the SD card, USB drives, threads and time.
 #include <dirent.h>
 #include <fcntl.h>
+#include <malloc.h>
+#include <unwind.h>
 #include <switch.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
@@ -12,10 +14,13 @@
 #include <cerrno>
 #include <cstring>
 #include <memory>
+#include <new>
 
 #include "../core/sys.h"
 #include "../core/remote.h"
 #include "nx_path.h"
+
+extern "C" char __start__;
 
 extern "C" char* fake_heap_start;
 extern "C" char* fake_heap_end;
@@ -687,6 +692,81 @@ i64 spareMemory() {
 
 i64 workMemory() { return fake_heap_end - fake_heap_start; }
 
+HeapUse heapUse(bool findLargest) {
+    HeapUse use;
+    // What malloc hasn't taken from the heap yet is as free as what it has and isn't using.
+    struct mallinfo info = mallinfo();
+    use.inUse = (i64)info.uordblks;
+    use.free = workMemory() - use.inUse;
+    if (findLargest) {
+        i64 low = 0, high = use.free;
+        while (high - low > (1 << 20)) {
+            i64 size = low + (high - low) / 2;
+            if (void* piece = malloc((size_t)size)) {
+                ::free(piece);
+                low = size;
+            } else {
+                high = size;
+            }
+        }
+        use.largestPiece = low;
+    }
+    return use;
+}
+
+namespace {
+
+/// The last two times malloc said no, how much was asked for and from where, as places in this program (from its start), which
+/// addr2line on the .elf turns into lines of code. Taken as it happens, so it can't allocate anything.
+struct Refusal {
+    size_t size = 0;
+    int frames = 0;
+    uintptr_t at[12] = {};
+};
+Refusal g_mallocRefusals[2];
+std::atomic<int> g_mallocRefusalCount{0};
+
+struct Walk {
+    Refusal* refusal;
+};
+
+_Unwind_Reason_Code walkStep(_Unwind_Context* context, void* argument) {
+    Refusal& refusal = *((Walk*)argument)->refusal;
+    if (refusal.frames >= (int)(sizeof(refusal.at) / sizeof(refusal.at[0])))
+        return _URC_END_OF_STACK;
+    refusal.at[refusal.frames++] = (uintptr_t)_Unwind_GetIP(context) - (uintptr_t)&__start__;
+    return _URC_NO_REASON;
+}
+
+void noteRefusal(size_t size) {
+    Refusal& refusal = g_mallocRefusals[g_mallocRefusalCount.fetch_add(1) % 2];
+    refusal.size = size;
+    refusal.frames = 0;
+    Walk walk{&refusal};
+    _Unwind_Backtrace(walkStep, &walk);
+}
+
+}  // namespace
+
+void noteRefusalForLog(size_t size) { noteRefusal(size); }
+
+std::string refusedAllocations() {
+    int count = g_mallocRefusalCount.load();
+    std::string text;
+    for (int back = 0; back < std::min(count, 2); back++) {
+        const Refusal& refusal = g_mallocRefusals[(count - 1 - back) % 2];
+        char line[64];
+        snprintf(line, sizeof line, "%s%zu bytes asked for, from", back == 0 ? "" : "; before that ", refusal.size);
+        text += line;
+        for (int i = 0; i < refusal.frames; i++) {
+            snprintf(line, sizeof line, " %lx", (unsigned long)refusal.at[i]);
+            text += line;
+        }
+    }
+    g_mallocRefusalCount = 0;
+    return text;
+}
+
 void commit(const std::string& path) {
     if (onCard(path))
         askCard(path, "commit", [&] { return fsFsCommit(sdCard()); });
@@ -762,3 +842,21 @@ void setInForeground(bool foreground) { g_inForeground = foreground; }
 bool workerShouldWait(int worker) { return !g_inForeground && worker != 0 && workerCore(worker) == SystemCore; }
 
 }  // namespace hbp::sys
+
+// Every allocation goes through here, as it would anyway, so that when there's no room the log can say how much was asked for and where.
+void* operator new(size_t size) {
+    for (;;) {
+        if (void* piece = malloc(size ? size : 1))
+            return piece;
+        hbp::sys::noteRefusalForLog(size);
+        std::new_handler handler = std::get_new_handler();
+        if (!handler)
+            throw std::bad_alloc();
+        handler();
+    }
+}
+void* operator new[](size_t size) { return ::operator new(size); }
+void operator delete(void* piece) noexcept { free(piece); }
+void operator delete[](void* piece) noexcept { free(piece); }
+void operator delete(void* piece, size_t) noexcept { free(piece); }
+void operator delete[](void* piece, size_t) noexcept { free(piece); }

@@ -429,7 +429,6 @@ private:
         bool sendProblems = false;
         /// Sending problems has been asked about: on the welcome, or the once, for whoever had the welcome before that was on it.
         bool problemsAsked = false;
-        bool checkResult = false;
         /// After its quick first look at each game, analysis goes on to read every game in full, writing nothing, while the app is open, the
         /// games it could change the answer for first, so every figure ends up exact, ticking the ones worth it. Off, games a first look
         /// can't vouch for stay unticked.
@@ -722,6 +721,10 @@ private:
 
     // Starting up, the log, the threads and updating (app.cpp)
     void logLine(const std::string& text);
+    /// From the start on, running out of memory is noted as it happens, so the log can say how it was.
+    void watchMemory();
+    /// What the log says about the memory after it ran out, where that can be known.
+    std::string memoryNote();
     void removeOldLogs();
     void openLog();
     void nameLogLocked();
@@ -1062,7 +1065,6 @@ private:
     OptionItem gameFilesOption(const char* section, const char* help);
     OptionItem nspFolderOption(const char* section);
     OptionItem minimumSavingOption(const char* section);
-    OptionItem checkWrittenOption(const char* section);
     OptionItem autoUpdateOption(const char* section);
     OptionItem sendProblemsOption(const char* section);
     void compressionChanged();

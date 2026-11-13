@@ -367,6 +367,7 @@ void App::start() {
     logFolder(_platform.backupFolder());
 
     _memoryLimited = _platform.memoryIsLimited();
+    watchMemory();
     // A solid NSZ read out of order is kept in memory as far as there's room for it, and only the rest goes in a temporary file on the card.
     NczSource::setSpoolMemory(solidMemory());
     loadCache();
