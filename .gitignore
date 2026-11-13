@@ -32,3 +32,6 @@ switch/third_party/libusbhsfs/lib/
 # Claude Code: personal notes and settings for this PC only
 CLAUDE.local.md
 .claude/settings.local.json
+
+# This PC's paths for tools/check.py and tools/build_release.py (tools/local.example.json names each one)
+tools/local.json
