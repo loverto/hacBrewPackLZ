@@ -25,3 +25,10 @@ keys.ini
 *.zst
 switch/third_party/libusbhsfs/release/
 switch/third_party/libusbhsfs/lib/
+*.pem
+*.keystore
+*.keystore.pass
+
+# Claude Code: personal notes and settings for this PC only
+CLAUDE.local.md
+.claude/settings.local.json
