@@ -15,6 +15,27 @@ python tests\matrix.py prepare
 
 By default the tests expect `..\_tools\hacbrewpacklz\hacbrewpacklz.exe`, `..\_tools\hacbrewpack\hacbrewpack.exe` and `prod.keys` beside the latter. Set `TOOL`, `HACBREWPACK`, `KEYS` and `TESTDIR` to use other paths. `TESTDIR` defaults to `tests\out`.
 
+## Running them together
+
+`tools\check.py` builds what the tests need and runs them, then prints one table of what passed. It reads this PC's paths (keys, test games, the folder for output) from `tools\local.json`, which `tools\local.example.json` describes.
+
+```
+python tools\check.py quick --only LOG --seeds 1 --session 1 --matrix engine
+python tools\check.py full
+python tools\check.py setup
+```
+
+- `quick` runs only what it's given: app_test real with some `HBP_TEST_ONLY_` switches, app_test check seeds, session_check seeds, matrix sections, the window tests. It builds only what changed since last time.
+- `full` builds the Windows programs as they ship, the Switch app and its PC build. Then it runs:
+  - app_test demo, real and check seeds 1 to 4;
+  - session_check plain, versions and seeds 1 to 4;
+  - every matrix section;
+  - `look_check.py`;
+  - last, the two window tests.
+- `setup` does the setup above, copying LibHac from another working copy. The other two run it by themselves when the matrix needs it.
+
+`python tools\check.py --help` lists every option.
+
 ## Sections
 
 ```
