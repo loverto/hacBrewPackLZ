@@ -10,7 +10,9 @@ The first builds, into <folder>, under the names publish_release.py uploads:
     hacbrewpacklz-android.apk                     signed with the project's Android key, from local.json
 It refuses code with changes not committed, or whose version isn't <version> (python tools/set_version.py sets it), and a folder that
 already holds any of the seven, unless --replace. Then each file has to say <version>, and the Android file has to be signed with the
-project's own certificate, the one every release so far has had.
+project's own certificate, the one every release so far has had. Last, the Linux program is run in WSL (the distribution local.json's
+linux_wsl names) on the patch test's base game, and its NSP has to be the Windows program's, byte for byte. With no linux_wsl, or a
+WSL that can't start it, that check says skipped, never passed.
 
 The two update files, hacbrewpacklz-update.txt and .sig, aren't made here: publish_release.py signs the seven with the update key (step 5).
 
@@ -21,6 +23,7 @@ signature made with a throwaway key. It never prints a hash or a key.
 Builds and logs go in <round>/release-<version>, beside the round's other folders. Key files are passed to apksigner by path, never opened.
 """
 import argparse
+import filecmp
 import glob
 import hashlib
 import os
@@ -56,6 +59,10 @@ def msys(path):
     return '/' + path[0].lower() + path[2:] if re.match(r'^[A-Za-z]:', path) else path
 
 
+def wsl(path):
+    return '/mnt' + msys(path)
+
+
 def tree_version(tree):
     with open(os.path.join(tree, 'src', 'Ui.cs'), encoding='utf-8') as source:
         found = re.search(r'public const string Version = "([^"]*)"', source.read())
@@ -81,6 +88,7 @@ class Builder:
         self.env['PATH'] = local['vswhere'] + os.pathsep + self.env.get('PATH', '')
         self.env['JAVA_HOME'] = local['jdk']
         self.rows = []
+        self.linux = 'skipped: not built'
         self.ok = True
 
     def run(self, name, cmd, env=None, cwd=None):
@@ -188,6 +196,39 @@ class Builder:
                 self.ok = False
                 say('FAILED  Android: no APK came out of the build')
 
+        self.linux = self.check_linux()
+
+    def check_linux(self):
+        """Runs the Linux program in WSL on the patch test's base game: its NSP has to be the Windows program's, byte for byte."""
+        distro = self.local.get('linux_wsl')
+        exe, linux = os.path.join(self.dest, 'hacbrewpacklz.exe'), os.path.join(self.dest, 'hacbrewpacklz-linux-x64')
+        if not distro:
+            return 'skipped: local.json names no linux_wsl'
+        if not (os.path.exists(exe) and os.path.exists(linux)):
+            return "skipped: the Windows or Linux program wasn't built"
+        if subprocess.run(['wsl.exe', '-d', distro, '--', 'true'], capture_output=True, stdin=subprocess.DEVNULL).returncode != 0:
+            return f"skipped: WSL couldn't start {distro}"
+        game, keys = self.local['checker_inputs'][0], os.path.join(self.local['keys'], 'prod.keys')
+        os.makedirs(self.logs, exist_ok=True)
+        outs = []
+        for side, start, path in (('windows', [exe], os.path.abspath), ('linux', ['wsl.exe', '-d', distro, '--', wsl(linux)], wsl)):
+            out = self.path('linux_check', side)
+            shutil.rmtree(out, ignore_errors=True)
+            os.makedirs(out)
+            # Its output names NCAs in hex, so it goes to a log, not the screen.
+            with open(os.path.join(self.logs, f'linux_check_{side}.log'), 'wb') as log:
+                code = subprocess.run([*start, 'convert', '-k', path(keys), path(game), '--nspdir', path(out), '--nosignncasig2'],
+                                      stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL).returncode
+            if code != 0:
+                self.ok = False
+                return f'FAILED: the {side} program stopped with {code}, log in {self.logs}'
+            outs.append(out)
+        made = sorted(os.listdir(outs[0]))
+        same = made == sorted(os.listdir(outs[1])) and any(n.endswith('.nsp') for n in made) and \
+            all(filecmp.cmp(os.path.join(outs[0], n), os.path.join(outs[1], n), shallow=False) for n in made)
+        self.ok = self.ok and same
+        return f"{'the same' if same else 'NOT the same'} NSP as the Windows program, byte for byte (WSL {distro})"
+
     def report(self):
         say()
         width = max(len(f) for f in FILES)
@@ -201,6 +242,7 @@ class Builder:
             else:
                 self.ok = False
                 say(f'{name.ljust(width)}  {size}')
+        say(f'Linux program run in WSL: {self.linux}')
         say()
         if self.ok:
             say(f'All seven are in {self.dest}. Next (step 5): python tools/publish_release.py <update key> {self.version} '
