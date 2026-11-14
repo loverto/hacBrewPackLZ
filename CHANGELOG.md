@@ -1,0 +1,43 @@
+# Changes
+
+Newest first. Each release's page on [GitLab](https://gitlab.com/ismaellozanoperezserrano/hacbrewpacklz/-/releases) has its downloads.
+
+## 1.4.3, 2026-11-03
+
+- Switch: Restart now opens the new version after an update.
+- Switch: with compression off, only the settings that apply are shown. Opened as an applet, from the album, it says how to get all of the memory.
+
+## 1.4.2, 2026-11-03
+
+- Switch: the home menu comes straight back when the app closes.
+- Switch: a game that would come out larger says so, in red.
+
+## 1.4.1, 2026-11-03
+
+- Switch: what you ask for comes first, before a list that's still coming up, and nothing waits on a PC that isn't answering.
+- Switch: safer writing while a game is installed.
+
+## 1.4.0, 2026-11-03
+
+- The Switch app, in beta: it compresses installed games, and installs game files compressed, from the SD card, a USB drive or a PC.
+- Send to Switch: a PC shares its games with the Switch over Wi-Fi or a USB cable. It only shares game files and folders.
+- Every version keeps itself up to date, and only installs versions signed by the project.
+- The home screen and the Windows app show what comes next first.
+
+## 1.3.0, 2026-10-31
+
+- NSZ, XCI and XCZ files can be compressed too.
+- Windows app: Details closes the log when it's clicked again.
+
+## 1.2.0, 2026-10-31
+
+- Analyze says how much each game would save, before anything is compressed.
+- The Windows app, and a home screen in a console window.
+
+## 1.1.0, 2026-10-30
+
+- Existing NSPs can be compressed, and a game and its update merged into one, or extracted to folders.
+
+## 1.0.0, 2026-10-30
+
+- Builds installable NSPs from folders, as hacBrewPack does, with the game data LZ4 compressed through the console's own compression layer.
