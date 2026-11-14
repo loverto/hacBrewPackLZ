@@ -527,6 +527,7 @@ internal sealed class MainWindow : AppWindow
     private int BarHeight(int width)
     {
         var (first, _, firstFont, _) = StatusText();
+        first = ProgressReporter.KeepFiguresWhole(first);
         string second = SecondLine();
         int said = (first.Length > 0 ? FirstHeight(first, firstFont, width) : 0) + (second.Length > 0 && width > 0 ? (first.Length > 0 ? S(2) : 0) + TextHeight(second, Fonts.Small, width) : 0);
         return Math.Max(S(84), said + S(24) + (_state.IsBusy ? S(14) : 0));
@@ -540,6 +541,7 @@ internal sealed class MainWindow : AppWindow
     private (string, Rect, string) FirstLineForTest()
     {
         var (first, _, font, _) = StatusText();
+        first = ProgressReporter.KeepFiguresWhole(first);
         return ("status_first", _statusArea with { W = TextWidth(first, font), H = FirstHeight(first, font, _statusArea.W) }, first);
     }
 
@@ -550,6 +552,7 @@ internal sealed class MainWindow : AppWindow
     {
         var p = Theme.P;
         var (first, firstColor, firstFont, _) = StatusText();
+        first = ProgressReporter.KeepFiguresWhole(first);
         string second = SecondLine();
         var area = _statusArea;
         if (area.W <= 0 || area.H <= 0)

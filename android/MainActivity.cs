@@ -468,7 +468,9 @@ public sealed class MainActivity : Activity
             _progress.Progress = (int)(done * 1000);
 
         var (first, tone, second) = Status.Describe(s, _session.Settings);
-        _statusFirst.Text = first;
+        _statusFirst.Text = ProgressReporter.KeepFiguresWhole(first);
+        // While a job runs, its line names the game, which may be shortened. What a job came to is said in full.
+        _statusFirst.SetMaxLines(_wide || !s.IsBusy ? 3 : 1);
         _statusFirst.SetTextColor(tone switch { Tone.Good => p.Good, Tone.Warn => p.Warn, Tone.Bad => p.Bad, Tone.Quiet => p.SubText, _ => p.Text });
         Show(_statusFirst, first.Length > 0);
         _statusSecond.Text = ProgressReporter.KeepFiguresWhole(second);

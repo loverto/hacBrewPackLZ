@@ -682,6 +682,7 @@ def walk_titles(tool, keys, nsp, extra):
         _, _, needs, given = layout.where('status_first')
         report('what the bar says is all there in a small window', needs <= layout.where('status')[2] or given > layout.s(22),
                f'{said!r} needs {needs}, has {layout.where("status")[2]} by {given}')
+        report('and keeps each figure with its unit where it wraps', not re.search(r'\d ', said), repr(said))
     user32.SetWindowPos(window, None, 0, 0, 1200, 760, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE)
     time.sleep(0.3)
     shot(window, 'large')
