@@ -1320,7 +1320,7 @@ internal sealed class Session : IUiSink, IDisposable
     /// <summary>The keys, loaded the first time they're needed, for whatever opens a game besides the jobs, as Look inside does.</summary>
     public Keyset Keys() => RequireKeyset();
 
-    /// <summary>Takes the ticked games off the list, as Take them off the list does.</summary>
+    /// <summary>Takes the ticked games off the list, as Remove them from the list does.</summary>
     public void RemoveTicked()
     {
         lock (_gate)

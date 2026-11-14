@@ -602,7 +602,7 @@ internal sealed partial class Tui
             }
             if (onGame && s.Rows[_selected].OutputPath is { } made)
                 game.Add(new("F", "Show in folder", () => Explorer.Show(made)));
-            game.Add(new("Del", "Take it off the list", () => HandleTitlesKey(new ConsoleKeyInfo('\0', ConsoleKey.Delete, false, false, false))));
+            game.Add(new("Del", "Remove it from the list", () => HandleTitlesKey(new ConsoleKeyInfo('\0', ConsoleKey.Delete, false, false, false))));
             groups.Add(new MenuGroup("This game", game));
         }
         int ticked = s.Rows.Count(r => r.Selected);
@@ -617,7 +617,7 @@ internal sealed partial class Tui
             }
             some.Add(new("T", ticked == s.Rows.Length ? "Untick all" : "Tick all", () => _session.SelectAll(ticked != s.Rows.Length)));
             if (ticked > 0)
-                some.Add(new("", "Take them off the list", _session.RemoveTicked));
+                some.Add(new("", "Remove them from the list", _session.RemoveTicked));
             groups.Add(new MenuGroup(ticked == 1 ? "The ticked game" : ticked > 1 ? $"The {ticked} ticked games" : "Ticked games", some));
         }
         var list = new List<MenuChoice> { new("P", "Add a path", () => { _prompt = Prompt.Path; _input = ""; }) };

@@ -615,8 +615,10 @@ def main():
         console.type('m')
         report("M opens the menu, with the pages of the Switch's + menu side by side", console.wait_for('This game', 3) and console.wait_for('The list', 1)
                and console.wait_for('Check it for damage', 1) and console.wait_for('Check for a new version', 1), ' / '.join(console.rows()))
+        report('taking a game off the list is in the words the Windows app and Android use', console.wait_for('Remove it from the list', 1),
+               ' / '.join(console.rows()))
         rows = check_layout(console, 'menu', ['hacBrewPackLZ', 'Check it for damage'])
-        labels = ['Details', 'Look inside', 'Extract it', 'Check it for damage', 'Take it off the list', 'Extract them', 'Check them for damage', 'Add a path',
+        labels = ['Details', 'Look inside', 'Extract it', 'Check it for damage', 'Remove it from the list', 'Extract them', 'Check them for damage', 'Add a path',
                   'Send to Switch', 'Clear the list', 'Log', 'Report a problem', 'Check for a new version']
         report('the menu uses the width of the window', any(sum(label in r for label in labels) > 1 for r in rows), ' / '.join(r for r in rows if r))
         report('the options are not under More', not any('Options' in r for r in rows if 'Quit' not in r), ' / '.join(r for r in rows if r))
