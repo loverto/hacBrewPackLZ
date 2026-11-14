@@ -6,8 +6,6 @@ Makes Switch games smaller. It rebuilds NSP, NSZ, XCI and XCZ files as NSPs whos
 
 Your original files are never changed.
 
-![The Windows app, with games analyzed and ready to compress](assets/windows-app.png)
-
 There's also a **[version for the Switch itself](switch/README.md)** (beta), which needs no PC and can compress games that are already installed, and an **Android app** that does what the PC version does on a phone or tablet.
 
 ## Download
