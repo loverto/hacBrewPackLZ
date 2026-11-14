@@ -35,7 +35,8 @@ In the + menu:
 
 - **Sort by**, set with left and right: best saving, size or name. The column it's sorted by is in the accent colour, with an arrow beside it; by name, neither is.
 - **Install the ticked games**, from Game files, whatever the settings say to do with them.
-- **Extract** and **Check for damage**.
+- **Details** and **Look inside**, for the game that's selected.
+- **Extract** and **Check for damage**, for that game or the ticked ones.
 - **Stop analyzing**, or **Go on analyzing** if it's been stopped.
 - **Analyze again**, for what's ticked, or everything if nothing is.
 - **Refresh the list**, to look through it again.
