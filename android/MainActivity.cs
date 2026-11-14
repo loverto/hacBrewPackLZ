@@ -374,6 +374,8 @@ public sealed class MainActivity : Activity
         bool otherList = _state is { } before && (before.View != s.View || (before.Job is null) != (s.Job is null));
         _state = s;
         bool busy = s.IsBusy;
+        // Measuring goes on behind the list, which can be compressed or sent meanwhile, and its views and menus still open.
+        bool blocked = busy && s.Activity != SessionActivity.Measuring;
         bool repack = _session.Settings.Get("--nocompress") == "1";
         int ticked = s.Rows.Count(r => r.Selected);
 
@@ -391,7 +393,7 @@ public sealed class MainActivity : Activity
             _viewChips[i].SetTextColor(shown ? p.Text : p.SubText);
             _viewChips[i].SetTypeface(null, shown ? TypefaceStyle.Bold : TypefaceStyle.Normal);
             _viewChips[i].Background = Look.Rounded(shown ? p.Hover : Color.Transparent, 18, shown ? p.Accent : p.StrongBorder);
-            Look.Enable(_viewChips[i], !busy);
+            Look.Enable(_viewChips[i], !blocked);
             Show(_viewChips[i], s.ViewsOffered.Contains(Views[i]));
         }
         // A job's own view says what it's doing, or did, where the views are.
@@ -435,8 +437,10 @@ public sealed class MainActivity : Activity
         _tickAll.SetImageResource(all ? Resource.Drawable.ic_tick_all : Resource.Drawable.ic_tick_some);
         _tickAll.ContentDescription = _tickAll.TooltipText = all ? "Untick all" : "Tick all";
         Show(_tickAll, games > 1 && s.Job is null);
-        foreach (var button in new View[] { _tickAll, _add, _options, _more })
-            Look.Enable(button, !busy);
+        // Ticking waits for measuring to give way, as on every version.
+        Look.Enable(_tickAll, !busy);
+        foreach (var button in new View[] { _add, _options, _more })
+            Look.Enable(button, !blocked);
 
         // What comes next goes on the big button: compressing while anything ticked is left to do, and then sending it to the Switch.
         bool canCompress = s.Rows.Any(r => r.LeftToCompress(!repack));
@@ -449,8 +453,6 @@ public sealed class MainActivity : Activity
         bool jobShown = s.Job is not null;
         bool over = s.Job is { Running: false };
         Show(_stop, busy);
-        // Measuring goes on behind the list, which can be compressed or sent meanwhile.
-        bool blocked = busy && s.Activity != SessionActivity.Measuring;
         Show(_compress, !blocked && listed && (!jobShown || _sendNext));
         // Its menu has sending, while the big button isn't doing that already, and what else can be done to the ticked games.
         Show(_compressMenu, !blocked && listed && !jobShown && (!_sendNext || ticked > 0));
