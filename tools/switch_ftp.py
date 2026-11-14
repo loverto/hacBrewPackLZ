@@ -1,6 +1,6 @@
 """Puts a file on the Switch's SD card over FTP and reads it back to compare, or gets a file or a folder's list from it.
 
-Ask the user before every run: sending anything to the Switch is theirs to approve (CLAUDE.md), and Claude Code asks too.
+Ask the console's owner before every run: sending anything to their Switch is theirs to approve.
 
     python tools/switch_ftp.py put <file on this PC> <path on the SD card>
     python tools/switch_ftp.py get <path on the SD card> <file on this PC>
@@ -67,7 +67,7 @@ def sha256_of_remote(ftp, path):
 
 def put(ftp, source, target):
     if target.lower() in NEVER_WRITE:
-        sys.exit(f'{target} is never written: it belongs to the console owner (CLAUDE.md).')
+        sys.exit(f'{target} is never written: it belongs to the console owner.')
     if not os.path.isfile(source):
         sys.exit(f'{source} is not a file.')
     with open(source, 'rb') as f:
@@ -144,7 +144,7 @@ def main():
     if args.action == 'put':
         target = card_path(args.paths[1])
         if target.lower() in NEVER_WRITE:
-            sys.exit(f'{target} is never written: it belongs to the console owner (CLAUDE.md).')
+            sys.exit(f'{target} is never written: it belongs to the console owner.')
     ftp = connect(args)
     try:
         if args.action == 'put':

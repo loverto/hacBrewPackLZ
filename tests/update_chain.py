@@ -8,7 +8,7 @@
 With hbptool, the Switch engine has to make files byte for byte the same as the PC's in 1 and 2.
 
 Games whose makers compressed them, such as Hollow Knight: Silksong, need the original game for 2, which is checked to be said.
-Tested with Hollow Knight, Minecraft and Silksong. Needs about three times the games' size free in the work folder.
+Needs about three times the games' size free in the work folder.
 """
 import glob
 import os

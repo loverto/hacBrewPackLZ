@@ -1,4 +1,4 @@
-"""Builds the seven programs of a release from committed code, and proves each one is that version. Step 4 of a release in CLAUDE.md.
+"""Builds the seven programs of a release from committed code, and proves each one is that version. Step 4 of a release.
 
     python tools/build_release.py <version> <folder> [--tree <folder>] [--replace]
     python tools/build_release.py --verify <folder> [--public <public key.pem>] [--tree <folder>]

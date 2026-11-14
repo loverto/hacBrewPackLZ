@@ -1,4 +1,4 @@
-"""Builds and tests hacBrewPackLZ at the two levels CLAUDE.md describes, and ends with one table of what passed.
+"""Builds and tests hacBrewPackLZ at two levels, quick and full, and ends with one table of what passed.
 
     python tools/check.py full  [--tree <folder>] [--matrix <sections>|none] [--skip <parts>] [--stall <minutes>]
     python tools/check.py quick [--tree <folder>] <what to run>...
