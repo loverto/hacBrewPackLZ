@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text.RegularExpressions;
 
 namespace HacBrewPackLz;
 
@@ -48,6 +49,9 @@ internal sealed class ProgressReporter(string label, long total, bool showOutput
         _ when label.StartsWith("Extracting ", StringComparison.Ordinal) => "Extracting",
         _ => label,
     };
+
+    /// <summary>Each number joined to the word after it, so a line that wraps never parts "85" from "MB/s".</summary>
+    public static string KeepFiguresWhole(string text) => Regex.Replace(text, @"(\d) ", "$1\u00A0");
 
     /// <summary>Sizes the way Windows Explorer shows them, so the numbers match what people see there.</summary>
     public static string Format(long bytes)

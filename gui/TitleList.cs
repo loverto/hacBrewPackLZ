@@ -50,6 +50,7 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
     private JobSnapshot? _job;
     private ProgressSnapshot? _step;
     private bool _busy;
+    private bool _measuring;
     /// <summary>What's being read, while files are, so an empty list says so rather than asking for files.</summary>
     private string? _reading;
     private SendSnapshot? _send;
@@ -98,6 +99,7 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
         _job = state.Job;
         _step = state.Progress;
         _busy = state.IsBusy;
+        _measuring = state.Activity == SessionActivity.Measuring;
         _reading = state.Activity == SessionActivity.Reading ? state.ReadingText : null;
         _send = state.Activity == SessionActivity.Sending ? state.Send : null;
         _selected = Math.Min(_selected, _rows.Length - 1);
@@ -214,7 +216,7 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
             {
                 var at = ViewArea(i);
                 bool shown = _views[i] == _view;
-                bool hovered = _hoverPart == Part.View && _hoverIndex == i && !_busy;
+                bool hovered = _hoverPart == Part.View && _hoverIndex == i && (!_busy || _measuring);
                 g.Text(ViewLabel(i), at, shown ? Fonts.Strong : Fonts.Body, shown || hovered ? p.Text : p.SubText, TextFlags.Line | TextFlags.Center);
             }
         }
@@ -426,6 +428,8 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
     {
         if (Window is null || Bounds.W <= 0)
             yield break;
+        if (_measuring)
+            yield return ("measuring", Bounds, "");
         if (_job is { } job)
         {
             var (what, more) = job.Headline("to");
@@ -439,6 +443,11 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
             for (int i = 0; i < _views.Length; i++)
                 yield return ($"view_{_views[i].ToString().ToLowerInvariant()}", ViewArea(i), ViewLabel(i));
             yield return ("rows", Bounds, $"{_rows.Length}");
+            if (Columns().now is > 0 and var now)
+            {
+                int width = Window.TextWidth("Now", Fonts.Small);
+                yield return ("heading_now", new Rect(now + S(ColumnNow) - width, Bounds.Y, width, S(HeaderHeight)), "Now");
+            }
         }
         // What the first games say under their names, and which have an info button, on the list or a job's own view.
         var (columnNow, columnAfter, _) = Columns();
@@ -663,6 +672,10 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
         int saved = showSaved ? right - S(ColumnSaved) : 0;
         int after = (showSaved ? saved : right) - S(ColumnAfter);
         int now = showNow ? after - S(ColumnNow) : 0;
+        // Nor where the views along the top would run into its heading.
+        if (now > 0 && Window is not null && _job is null && !IsEmpty && _views.Length > 0
+            && ViewsControl().Right + S(12) > now + S(ColumnNow) - Window.TextWidth("Now", Fonts.Small))
+            now = 0;
         return (now, after, saved);
     }
 
@@ -757,9 +770,10 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
             _scroll.End();
             return;
         }
-        if (_busy)
-            return;
         var (index, part) = PartAt(x, y);
+        // Measuring goes on behind the list, so the views and a game's Details still open, as on the home screen and Android.
+        if (_busy && !(_measuring && (part == Part.Info || part == Part.View)))
+            return;
         if (part == Part.TickAll)
         {
             selectAll(!_rows.All(r => r.Selected));

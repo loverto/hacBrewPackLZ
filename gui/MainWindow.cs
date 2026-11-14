@@ -438,7 +438,7 @@ internal sealed class MainWindow : AppWindow
     {
         if (_page is not null)
             return;
-        TestLayout.Write(this, _list.TestParts(), ("add", _add), ("options", _options), ("more", _more), ("compress", _compress), ("analyze", _analyze),
+        TestLayout.Write(this, _list.TestParts().Append(("status", _statusArea, SecondLine())).Append(FirstLineForTest()), ("add", _add), ("options", _options), ("more", _more), ("compress", _compress), ("analyze", _analyze),
             ("stop", _stop), ("send", _send), ("details", _details), ("show_output", _showOutput), ("back_to_list", _backToList), ("add_files", _addFiles), ("add_folder", _addFolder), ("search", _search));
     }
 
@@ -526,9 +526,21 @@ internal sealed class MainWindow : AppWindow
     /// <summary>The bar's height for what it says at a width: its line, and all of what's below it, however many lines that takes.</summary>
     private int BarHeight(int width)
     {
-        var (first, _, _, second) = StatusText();
-        int said = (first.Length > 0 ? S(22) : 0) + (second.Length > 0 && width > 0 ? (first.Length > 0 ? S(2) : 0) + TextHeight(second, Fonts.Small, width) : 0);
+        var (first, _, firstFont, _) = StatusText();
+        string second = SecondLine();
+        int said = (first.Length > 0 ? FirstHeight(first, firstFont, width) : 0) + (second.Length > 0 && width > 0 ? (first.Length > 0 ? S(2) : 0) + TextHeight(second, Fonts.Small, width) : 0);
         return Math.Max(S(84), said + S(24) + (_state.IsBusy ? S(14) : 0));
+    }
+
+    /// <summary>How tall the line that says what's going on is: one line while a job runs, where only a game's name may be shortened,
+    /// and otherwise as many as it takes, so a summary is never cut short.</summary>
+    private int FirstHeight(string first, Font font, int width) => _state.IsBusy || width <= 0 ? S(22) : Math.Max(S(22), TextHeight(first, font, width));
+
+    /// <summary>For the test: the line that says what's going on, as wide as it needs and as tall as it's given.</summary>
+    private (string, Rect, string) FirstLineForTest()
+    {
+        var (first, _, font, _) = StatusText();
+        return ("status_first", _statusArea with { W = TextWidth(first, font), H = FirstHeight(first, font, _statusArea.W) }, first);
     }
 
     private int _statusWidth;
@@ -537,11 +549,12 @@ internal sealed class MainWindow : AppWindow
     private void PaintStatus(Gfx g)
     {
         var p = Theme.P;
-        var (first, firstColor, firstFont, second) = StatusText();
+        var (first, firstColor, firstFont, _) = StatusText();
+        string second = SecondLine();
         var area = _statusArea;
         if (area.W <= 0 || area.H <= 0)
             return;
-        int lineHeight = S(22);
+        int lineHeight = first.Length > 0 ? FirstHeight(first, firstFont, area.W) : S(22);
         int room = area.H - (first.Length > 0 ? lineHeight + S(2) : 0);
         int secondHeight = second.Length == 0 ? 0 : Math.Min(TextHeight(second, Fonts.Small, area.W), Math.Max(room, 0));
         // Measured against a line of the font itself: two lines of it come out under any fixed guess, and were then cut to one.
@@ -550,12 +563,15 @@ internal sealed class MainWindow : AppWindow
         int y = area.Y + Math.Max((area.H - used) / 2, 0);
         if (first.Length > 0)
         {
-            g.Text(first, new Rect(area.X, y, area.W, lineHeight), firstFont, firstColor, TextFlags.Line);
+            g.Text(first, new Rect(area.X, y, area.W, lineHeight), firstFont, firstColor, lineHeight > S(22) ? TextFlags.Wrapped : TextFlags.Line);
             y += lineHeight + S(2);
         }
         if (secondHeight > 0)
             g.Text(second, new Rect(area.X, y, area.W, secondHeight), Fonts.Small, p.SubText, oneLine ? TextFlags.Line : TextFlags.Wrapped);
     }
+
+    /// <summary>The word more below what's going on, as it's shown: wrapped where it needs to be, but never inside a figure.</summary>
+    private string SecondLine() => ProgressReporter.KeepFiguresWhole(StatusText().second);
 
     private (string first, Rgb firstColor, Font firstFont, string second) StatusText()
     {

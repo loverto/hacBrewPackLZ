@@ -471,7 +471,7 @@ public sealed class MainActivity : Activity
         _statusFirst.Text = first;
         _statusFirst.SetTextColor(tone switch { Tone.Good => p.Good, Tone.Warn => p.Warn, Tone.Bad => p.Bad, Tone.Quiet => p.SubText, _ => p.Text });
         Show(_statusFirst, first.Length > 0);
-        _statusSecond.Text = second;
+        _statusSecond.Text = ProgressReporter.KeepFiguresWhole(second);
         Show(_statusSecond, second.Length > 0);
         // With nothing listed and nothing going on, the empty list says it all.
         // Only with something on the list to act on: a list with every game hidden just says so, with a way to show them.

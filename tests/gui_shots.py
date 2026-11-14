@@ -13,6 +13,7 @@ import ctypes.wintypes as wt
 import http.server
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -657,6 +658,18 @@ def walk_titles(tool, keys, nsp, extra):
     user32.SetWindowPos(window, None, 0, 0, 676, 499, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE)
     time.sleep(0.3)
     shot(window, 'small')
+    # In the smallest window, the views along the top keep clear of the Now heading, which gives way where they'd meet.
+    views_right = sum(layout.where('view_everything')[0:3:2])
+    report("the views don't run into the Now heading", layout.text('heading_now') is None or layout.where('heading_now')[0] >= views_right + layout.s(8),
+           f"views end at {views_right}, Now at {layout.where('heading_now')[0] if layout.text('heading_now') is not None else '-'}")
+    # And what's said along the bottom gets as many lines as it needs, rather than being cut short.
+    said = layout.text('status_first')
+    if said is None:
+        report('what the bar says is all there in a small window', False, 'no status_first')
+    else:
+        _, _, needs, given = layout.where('status_first')
+        report('what the bar says is all there in a small window', needs <= layout.where('status')[2] or given > layout.s(22),
+               f'{said!r} needs {needs}, has {layout.where("status")[2]} by {given}')
     user32.SetWindowPos(window, None, 0, 0, 1200, 760, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE)
     time.sleep(0.3)
     shot(window, 'large')
@@ -900,6 +913,40 @@ def walk_minimum(tool, keys, nsp):
     write_settings()
 
 
+def walk_measuring(tool, keys, large, work):
+    """Measuring goes on behind the list, so a game's Details still open while it does, as on the home screen and Android."""
+    # An empty folder for its copies, so none made before has it on Done.
+    folder = os.path.join(work, 'measuring')
+    os.makedirs(folder, exist_ok=True)
+    write_settings(f'--nspdir={folder}')
+    process, window = open_gui(tool, keys, [large])
+    if not window:
+        report('the main window opens for measuring', False)
+        return
+    time.sleep(5)
+    layout = Layout(window)
+    # Its first look may have been and gone by now, leaving Analyze to start measuring.
+    if layout.text('analyze') is not None:
+        click(window, *layout.analyze())
+    report('analyzing a big game goes on to measuring it', wait_until(lambda: layout.text('measuring') is not None, 30))
+    click(window, *layout.middle('view_everything'))
+    report('a view can be chosen while it does', wait_until(lambda: '*Everything' in layout.heading(), 5), layout.heading())
+    click(window, *layout.middle('view_todo'))
+    wait_until(lambda: '*To do' in layout.heading(), 5)
+    click(window, *layout.middle('info_0'))
+    report("the info button opens the game's Details while it's measured", wait_for_name(layout, 'look_inside'))
+    shot(window, 'details_while_measuring')
+    if layout.text('look_inside') is not None:
+        # Leaving while the game is still being opened waits for the opening, which measuring slows, so it's let finish first.
+        wait_until(lambda: 'being opened' not in (layout.text('details_What_it_needs') or ''), 60)
+        click(window, *layout.middle('back'))
+        report('and back goes to the list', wait_for_name(layout, 'compress'))
+    if layout.text('stop') is not None:
+        click(window, *layout.stop())
+        wait_until(lambda: layout.text('stop') is None, 15)
+    finish(process, window)
+
+
 def walk_stop(tool, keys, large, work):
     """A real job on a big file: its progress, Stop, and closing the window part way through."""
     folder = os.path.join(work, 'stop')
@@ -914,6 +961,8 @@ def walk_stop(tool, keys, large, work):
     click(window, *layout.compress())
     time.sleep(15)
     shot(window, 'progress')
+    said = layout.text('status') or ''
+    report('what a job says below its name never parts a figure from its unit', bool(said) and not re.search(r'\d ', said), said)
     left = os.listdir(folder)
     report('a job in progress is writing', any(f.endswith('.part') for f in left), str(left))
 
@@ -1100,6 +1149,7 @@ def main():
         walk_pick_compressed(tool, keys, work)
         walk_minimum(tool, keys, nsp)
         walk_themes(tool, keys, nsp)
+        walk_measuring(tool, keys, large, work)
         walk_stop(tool, keys, large, work)
     finally:
         shutil.rmtree(work, ignore_errors=True)
