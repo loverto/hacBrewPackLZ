@@ -202,13 +202,14 @@ class Builder:
         """Runs the Linux program in WSL on the patch test's base game: its NSP has to be the Windows program's, byte for byte."""
         distro = self.local.get('linux_wsl')
         exe, linux = os.path.join(self.dest, 'hacbrewpacklz.exe'), os.path.join(self.dest, 'hacbrewpacklz-linux-x64')
-        if not distro:
-            return 'skipped: local.json names no linux_wsl'
+        game, keys = (self.local.get('checker_inputs') or [None])[0], self.local.get('keys')
+        if not (distro and game and keys):
+            return 'skipped: local.json names no linux_wsl, checker_inputs or keys'
         if not (os.path.exists(exe) and os.path.exists(linux)):
             return "skipped: the Windows or Linux program wasn't built"
         if subprocess.run(['wsl.exe', '-d', distro, '--', 'true'], capture_output=True, stdin=subprocess.DEVNULL).returncode != 0:
             return f"skipped: WSL couldn't start {distro}"
-        game, keys = self.local['checker_inputs'][0], os.path.join(self.local['keys'], 'prod.keys')
+        keys = os.path.join(keys, 'prod.keys')
         os.makedirs(self.logs, exist_ok=True)
         outs = []
         for side, start, path in (('windows', [exe], os.path.abspath), ('linux', ['wsl.exe', '-d', distro, '--', wsl(linux)], wsl)):
