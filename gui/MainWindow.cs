@@ -193,7 +193,7 @@ internal sealed class MainWindow : AppWindow
         // Reading and measuring write nothing, so there's nothing to finish first.
         if (!_state.IsBusy || _state.Activity is SessionActivity.Reading or SessionActivity.Analyzing or SessionActivity.Measuring)
             return true;
-        if (Win32.MessageBoxW(Handle, "A job is still running. Stop it and close?\n\nTitles that have finished are kept.", AppInfo.Name, Win32.MB_YESNO | Win32.MB_ICONWARNING) != Win32.IDYES)
+        if (Win32.MessageBoxW(Handle, "A job is still running. Stop it and close?\n\nThe games already done are kept.", AppInfo.Name, Win32.MB_YESNO | Win32.MB_ICONWARNING) != Win32.IDYES)
             return false;
         _session.Stop();
         _closeWhenIdle = true;

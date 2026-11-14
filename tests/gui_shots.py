@@ -165,6 +165,18 @@ def find(cls, title, seconds=10):
     return None
 
 
+def dialog_text(hwnd):
+    """What a message box says, from its text controls."""
+    said, child = [], None
+    while True:
+        child = user32.FindWindowExW(hwnd, child, 'Static', None)
+        if not child:
+            return ' '.join(t for t in said if t)
+        text = ctypes.create_unicode_buffer(512)
+        user32.GetWindowTextW(child, text, 512)
+        said.append(text.value)
+
+
 def shot(hwnd, name):
     # What moves (a page fading in, a menu coming out) is in its place after 0.16 s.
     time.sleep(0.3)
@@ -986,6 +998,8 @@ def walk_stop(tool, keys, large, work):
     report('closing during a job asks first', bool(question))
     if question:
         shot(question, 'close_question')
+        said = dialog_text(question)
+        report('in the words the home screen uses', 'The games already done are kept.' in said, said)
         user32.PostMessageW(question, WM_COMMAND, IDYES, 0)
     deadline = time.time() + 20
     while process.poll() is None and time.time() < deadline:
