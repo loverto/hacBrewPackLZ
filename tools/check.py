@@ -137,8 +137,9 @@ class Check:
         try:
             out = subprocess.run(['powershell', '-NoProfile', '-NonInteractive', '-Command', script],
                                  capture_output=True, text=True, timeout=60).stdout
-        except (OSError, subprocess.TimeoutExpired):
-            return []
+        except (OSError, subprocess.TimeoutExpired) as e:
+            # Not knowing isn't the same as nothing running: leave the folder alone.
+            return [f"(couldn't list running programs: {e})"]
         return [line.strip() for line in out.splitlines() if line.strip()]
 
     def execute(self, name, cmd, env=None, cwd=None, stall=None):
@@ -319,7 +320,7 @@ class Check:
         work = self.local.get('matrix_work')
         reference = os.path.join(work or '', 't1', 'hbp_nosig', 'hacbrewpack_nsp', '0100abcd12340000.nsp')
         if work and not os.path.exists(reference):
-            ok = self.test('setup: the matrix\'s prepared title', [sys.executable, '-I', '-u',os.path.join('tests', 'matrix.py'), 'prepare'],
+            ok = self.test('setup: the matrix\'s prepared title', [sys.executable, '-I', '-u', os.path.join('tests', 'matrix.py'), 'prepare'],
                            env=self.matrix_env(), kind='matrix') and ok
         return ok
 
@@ -378,17 +379,26 @@ class Check:
         sections = [s for s in sections if s in have]
         if not sections:
             return True
-        result = self.test(f"matrix {' '.join(sections)}", [sys.executable, '-I', '-u',os.path.join('tests', 'matrix.py'), *sections],
+        result = self.test(f"matrix {' '.join(sections)}", [sys.executable, '-I', '-u', os.path.join('tests', 'matrix.py'), *sections],
                            needs=[self.tool_build(), 'host', 'libhac_check', 'zstd_check'], env=self.matrix_env(),
                            stall=60 if 'l2' in sections else None, kind='matrix')
         shutil.rmtree(os.path.join(self.local['matrix_work'], 'work'), ignore_errors=True)
         return result
 
+    def lacks_inputs(self, name, count):
+        """Records a skip when local.json has fewer than `count` checker inputs."""
+        if len(self.inputs) >= count:
+            return False
+        self.record(name, 'skipped', detail=[f"local.json's checker_inputs needs at least {count}"])
+        return True
+
     def look(self):
         if not self.has(os.path.join('tests', 'look_check.py')):
             return self.record('look_check', 'skipped', detail=['this copy has no tests/look_check.py'])
+        if self.lacks_inputs('look_check', 3):
+            return False
         work = os.path.join(self.out, 'look')
-        return self.test('look_check', [sys.executable, '-I', '-u',os.path.join('tests', 'look_check.py'), self.tool(),
+        return self.test('look_check', [sys.executable, '-I', '-u', os.path.join('tests', 'look_check.py'), self.tool(),
                                         self.path('host', 'hbptool.exe'), self.prod_keys, work, *self.inputs[:3]],
                          needs=[self.tool_build(), 'host'], clear=[work])
 
@@ -396,6 +406,8 @@ class Check:
         # console_screen finds its program by name, so it gets a copy under a name nothing else uses.
         if not self.built.get(self.tool_build()):
             return self.record('console_screen (home screen)', 'skipped', detail=[f"{self.tool_build()} didn't build"])
+        if self.lacks_inputs('console_screen (home screen)', 1):
+            return False
         copy = os.path.join(self.out, 'screen_bin')
         shutil.rmtree(copy, ignore_errors=True)
         source = os.path.dirname(self.tool())
@@ -408,7 +420,7 @@ class Check:
         os.replace(os.path.join(copy, 'hacbrewpacklz.exe'), exe)
         shots = os.path.join(self.out, 'console_shots')
         more = ';'.join(self.inputs[4:12])
-        ok = self.test('console_screen (home screen)', [sys.executable, '-I', '-u',os.path.join('tests', 'console_screen.py'), exe,
+        ok = self.test('console_screen (home screen)', [sys.executable, '-I', '-u', os.path.join('tests', 'console_screen.py'), exe,
                                                         self.keys_folder, self.inputs[0], shots, f'--more={more}'],
                        needs=[self.tool_build()], clear=[shots], keep=[shots])
         shutil.rmtree(copy, ignore_errors=True)
@@ -419,7 +431,9 @@ class Check:
         large = self.local.get('gui_large')
         if not large or not os.path.exists(large):
             return self.record('gui_shots (Windows app)', 'skipped', detail=["local.json's gui_large isn't there"])
-        return self.test('gui_shots (Windows app)', [sys.executable, '-I', '-u',os.path.join('tests', 'gui_shots.py'), self.gui(),
+        if self.lacks_inputs('gui_shots (Windows app)', 1):
+            return False
+        return self.test('gui_shots (Windows app)', [sys.executable, '-I', '-u', os.path.join('tests', 'gui_shots.py'), self.gui(),
                                                      self.keys_folder, self.inputs[0], large, work, shots],
                          needs=[self.gui_build()], clear=[work, shots], keep=[shots])
 

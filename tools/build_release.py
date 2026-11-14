@@ -1,7 +1,7 @@
 """Builds the seven programs of a release from committed code, and proves each one is that version. Step 4 of a release in CLAUDE.md.
 
     python tools/build_release.py <version> <folder> [--tree <folder>] [--replace]
-    python tools/build_release.py --verify <folder> [--public <public key.pem>]
+    python tools/build_release.py --verify <folder> [--public <public key.pem>] [--tree <folder>]
 
 The first builds, into <folder>, under the names publish_release.py uploads:
     hacbrewpacklz.exe, hacbrewpacklz-gui.exe     Windows, native
@@ -210,7 +210,7 @@ class Builder:
         return 0 if self.ok else 1
 
 
-def verify(folder, public):
+def verify(folder, public, tree=None):
     from cryptography.exceptions import InvalidSignature
     from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.hazmat.primitives.asymmetric import padding, rsa
@@ -220,7 +220,7 @@ def verify(folder, public):
             key = serialization.load_pem_public_key(source.read())
         whose = os.path.basename(public)
     else:
-        with open(os.path.join(this_pc.TREE, 'src', 'Updater.cs'), encoding='utf-8') as source:
+        with open(os.path.join(tree or this_pc.TREE, 'src', 'Updater.cs'), encoding='utf-8') as source:
             modulus = re.search(r'PublicModulus = Convert\.FromHexString\("([0-9a-fA-F]+)"\)', source.read())
         if not modulus:
             sys.exit("Couldn't find the public key in src/Updater.cs.")
@@ -279,7 +279,7 @@ def main():
     parser.add_argument('--public', metavar='PEM')
     args = parser.parse_args()
     if args.verify:
-        return verify(args.verify, args.public)
+        return verify(args.verify, args.public, args.tree)
     if not args.version or not args.folder:
         parser.error('give a version and a folder, or --verify <folder>')
 
@@ -292,9 +292,15 @@ def main():
     found = tree_version(builder.tree)
     if found != args.version:
         sys.exit(f'The code says version {found}, not {args.version}: python tools/set_version.py {args.version}, and commit it.')
-    there = [f for f in FILES if os.path.exists(os.path.join(builder.dest, f))]
+    signed = ['hacbrewpacklz-update.txt', 'hacbrewpacklz-update.sig']
+    there = [f for f in FILES + signed if os.path.exists(os.path.join(builder.dest, f))]
     if there and not args.replace:
         sys.exit(f"{builder.dest} already holds {', '.join(there)}. Choose another folder, or add --replace.")
+    for name in signed:
+        # A signature of the builds being replaced would describe files that are no longer there.
+        if name in there:
+            os.remove(os.path.join(builder.dest, name))
+            say(f'Removed {name}, which was for the builds being replaced: step 5 signs the new ones.')
     builder.refuse_if_running()
     head = git(builder.tree, 'rev-parse', '--short', 'HEAD').strip()
     say(f'{args.version} from {head} in {builder.tree}, into {builder.dest}')

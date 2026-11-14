@@ -90,11 +90,21 @@ def put(ftp, source, target):
             pass
         sys.exit(f'What was read back from {part} differs from {source} ({size} of {len(data)} bytes), so it was deleted and '
                  f'{target} was left as it was.')
+    # The old file steps aside under <name>.old until the new one is in place, and comes back if that fails.
+    old = target + '.old'
+    had_old = True
     try:
-        ftp.delete('/' + target)
+        ftp.rename('/' + target, '/' + old)
     except ftplib.error_perm:
-        pass
-    ftp.rename('/' + part, '/' + target)
+        had_old = False
+    try:
+        ftp.rename('/' + part, '/' + target)
+    except (OSError, ftplib.Error) as e:
+        if had_old:
+            ftp.rename('/' + old, '/' + target)
+        sys.exit(f'The new file is at sdmc:/{part}, but it could not take the old one\'s place ({e}); the old one is as it was.')
+    if had_old:
+        ftp.delete('/' + old)
     print(f'Put {os.path.basename(source)} ({len(data):,} bytes) at sdmc:/{target}, and what was read back is the same.')
 
 
