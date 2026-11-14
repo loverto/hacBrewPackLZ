@@ -408,6 +408,10 @@ public:
         for (auto& text : snapshot.cut)
             said += (said.empty() ? "" : " | ") + text;
         report("nothing that explains something is cut short on " + name, snapshot.cut.empty(), said);
+        std::string crowded;
+        for (auto& text : snapshot.crowded)
+            crowded += (crowded.empty() ? "" : " | ") + text;
+        report("no sizes run into the bar beside them on " + name, snapshot.crowded.empty(), crowded);
         std::string letters;
         for (auto& game : snapshot.lettersForIcons)
             letters += (letters.empty() ? "" : ", ") + game;

@@ -242,6 +242,8 @@ public:
         std::vector<std::string> cut;
         /// Anything else shortened to fit on the last frame, with an ellipsis: names, figures, labels.
         std::vector<std::string> fitCut;
+        /// Words that ran into the bar beside them on the last frame, which should never happen.
+        std::vector<std::string> crowded;
         /// Games drawn with their letters on the last frame though they have an icon, which should never happen either.
         std::vector<std::string> lettersForIcons;
         std::string updateState;
@@ -904,6 +906,7 @@ private:
     /// What explains something but didn't fit, on the frame being drawn.
     std::vector<std::string> _cut;
     std::vector<std::string> _fitCut;
+    std::vector<std::string> _crowded;
     /// Games that have an icon but got their letters instead, on the frame being drawn, which should never happen.
     std::vector<std::string> _lettersForIcons;
     void noteStepLocked(const char* label);

@@ -699,6 +699,7 @@ App::Snapshot App::snapshot() {
     // What was cut short on the last frame drawn, and games drawn with their letters though they have an icon.
     s.cut = _cut;
     s.fitCut = _fitCut;
+    s.crowded = _crowded;
     s.lettersForIcons = _lettersForIcons;
     for (auto& item : _options)
         s.options.push_back(item.label + ": " + item.value());

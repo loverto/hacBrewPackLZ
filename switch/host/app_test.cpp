@@ -2888,6 +2888,9 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         auto console = freshConsole();
         for (u64 id : console->listApplications())
             totalBefore += console->describe(id).totalBytes();
+        // The SD card's free room as a real card's is, with its figures as wide as they come, so the results' "was ... -> ... free"
+        // beside its bar is drawn as on a console. It grows once the job is under way, as compressing frees room.
+        console->setFree(Storage::Sd, 38LL * (1LL << 30) + 400LL * (1LL << 20));
 
         HostPlatform platform(root, keys, console.get());
         App app(platform);
@@ -2919,6 +2922,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         std::string seen;
         std::map<std::string, bool> shotOf;
         double start = sys::now();
+        console->setFree(Storage::Sd, 53LL * (1LL << 30) + 563LL * (1LL << 20));
         std::vector<std::pair<double, double>> bar;
         std::vector<std::string> barLabels;
         while (app.busy() && sys::now() - start < 3600) {

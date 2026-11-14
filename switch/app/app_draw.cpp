@@ -130,6 +130,7 @@ void App::draw(Canvas& c) {
     c.clearClip();
     _cut.clear();
     _fitCut.clear();
+    _crowded.clear();
     setCutLog(&_fitCut);
     _lettersForIcons.clear();
     if (drawOverDialogBehind(c))
@@ -920,6 +921,8 @@ std::shared_ptr<Image> App::smallIcon(const std::shared_ptr<Image>& icon, int si
 // Where the overview's parts go: the bars of free space, then a card for each list, with what's ticked, its buttons, the games under them,
 // and the lines at its bottom.
 constexpr int OverviewMeterTop = TopBarH + 85, OverviewMeterGap = 40, OverviewMeterH = 12;
+/// Between the end of a place's bar and the sizes beside it, which the bar gives way to when they're wide.
+constexpr int MeterTextGap = 24;
 constexpr int OverviewCardW = 590, OverviewCardGap = 20, OverviewBottom = FooterY - 14;
 constexpr int CardPad = 24, CardInset = 12, MainLineH = 70, SecondLineH = 42, SummaryH = 96;
 constexpr int ButtonH = 48, ActW = 300, ButtonGap = 16, OtherW = 226;
@@ -1103,17 +1106,15 @@ void App::drawOverview(Canvas& c) {
         c.textRight(_font, (float)Right, TopBarH + 50.0f, key, 14, t.dim);
     }
 
-    int barY = OverviewMeterTop;
+    // Free now, and free afterwards if anything's to be freed here: the second is what stands out.
+    struct Part {
+        std::string text;
+        Color color;
+        bool bold;
+    };
+    std::vector<std::vector<Part>> said;
+    std::vector<float> widths;
     for (auto& meter : overview.meters) {
-        float baseline = barY + 11.0f;
-        c.text(_font, Left, baseline, meter.label, 17, t.text);
-        drawMeterBar(c, Rect{BarX, barY, BarW, BarH}, meter.free, meter.total, meter.frees);
-        // Free now, and free afterwards if anything's to be freed here: the second is what stands out.
-        struct Part {
-            std::string text;
-            Color color;
-            bool bold;
-        };
         std::vector<Part> parts;
         if (meter.frees > 0)
             parts = {{formatSize(meter.free), t.dim, false}, {"  \xE2\x86\x92  ", t.faint, false}, {formatSize(meter.free + meter.frees), t.accent, true}, {" free", t.dim, false}};
@@ -1122,8 +1123,22 @@ void App::drawOverview(Canvas& c) {
         float width = 0;
         for (auto& part : parts)
             width += _font.measure(part.text, 16, part.bold);
-        float x = Right - width;
-        for (auto& part : parts)
+        said.push_back(std::move(parts));
+        widths.push_back(width);
+    }
+    // The bars end where the widest of those begins, so no figure runs into one.
+    float widest = widths.empty() ? 0 : *std::max_element(widths.begin(), widths.end());
+    int barW = std::max(100, std::min(BarW, Right - MeterTextGap - (int)widest - 1 - BarX));
+    int barY = OverviewMeterTop;
+    for (size_t i = 0; i < overview.meters.size(); i++) {
+        auto& meter = overview.meters[i];
+        float baseline = barY + 11.0f;
+        c.text(_font, Left, baseline, meter.label, 17, t.text);
+        drawMeterBar(c, Rect{BarX, barY, barW, BarH}, meter.free, meter.total, meter.frees);
+        float x = Right - widths[i];
+        if (x < BarX + barW + MeterTextGap)
+            _crowded.push_back(std::string(meter.label) + "'s sizes");
+        for (auto& part : said[i])
             x = c.text(_font, x, baseline, part.text, 16, part.color, part.bold);
         barY += MeterGap;
     }
@@ -2000,12 +2015,12 @@ void App::drawResults(Canvas& c) {
             c.textRight(_font, (float)Right, TopBarH + 50.0f, key, 14, t.dim);
         }
         float detailEnd = drawExplanation(c, Left, TopBarH + 82.0f, _resultsDetail, 16, ScreenW - Left * 2.0f, 22, t.dim, 2);
-        int barY = (int)detailEnd + 1;
+        // What each place says beside its bar, worked out first so the bars can end where the widest begins.
+        constexpr int BarX = 168, BarW = 832;
+        std::vector<std::vector<std::pair<std::string, Color>>> said;
+        std::vector<float> widths;
         for (auto& place : places) {
-            float baseline = barY + 11.0f;
-            c.text(_font, Left, baseline, place.label, 17, t.text);
             i64 freed = std::max<i64>(place.now - place.before, 0);
-            drawMeterBar(c, Rect{168, barY, 832, 12}, place.before, place.total, freed);
             std::vector<std::pair<std::string, Color>> parts;
             if (freed > 0)
                 parts = {{"was " + formatSize(place.before), t.dim}, {"  \xE2\x86\x92  ", t.faint}, {formatSize(place.now), t.accent}, {" free", t.dim}};
@@ -2014,8 +2029,22 @@ void App::drawResults(Canvas& c) {
             float width = 0;
             for (auto& part : parts)
                 width += _font.measure(part.first, 16, part.second.r == t.accent.r && part.second.g == t.accent.g);
-            float x = Right - width;
-            for (auto& part : parts)
+            said.push_back(std::move(parts));
+            widths.push_back(width);
+        }
+        float widest = widths.empty() ? 0 : *std::max_element(widths.begin(), widths.end());
+        int barW = std::max(100, std::min(BarW, Right - MeterTextGap - (int)widest - 1 - BarX));
+        int barY = (int)detailEnd + 1;
+        for (size_t i = 0; i < places.size(); i++) {
+            auto& place = places[i];
+            float baseline = barY + 11.0f;
+            c.text(_font, Left, baseline, place.label, 17, t.text);
+            i64 freed = std::max<i64>(place.now - place.before, 0);
+            drawMeterBar(c, Rect{BarX, barY, barW, 12}, place.before, place.total, freed);
+            float x = Right - widths[i];
+            if (x < BarX + barW + MeterTextGap)
+                _crowded.push_back(std::string(place.label) + "'s sizes");
+            for (auto& part : said[i])
                 x = c.text(_font, x, baseline, part.first, 16, part.second, part.second.r == t.accent.r && part.second.g == t.accent.g);
             barY += 40;
         }
