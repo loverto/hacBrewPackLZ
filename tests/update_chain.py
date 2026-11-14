@@ -4,7 +4,7 @@
 
 1. The base with the older update makes a compressed copy, which keeps a map of the original in its control data.
 2. That copy with the newer update alone makes the updated game.
-3. The base with the newer update, made directly, is what 2 has to come to: the same game data, read back by LibHac.
+3. The base with the newer update, made directly, is what 2 has to come to: the same game data, read back by LibHac (the code, for a game with no game data).
 With hbptool, the Switch engine has to make files byte for byte the same as the PC's in 1 and 2.
 
 Games whose makers compressed them, such as Hollow Knight: Silksong, need the original game for 2, which is checked to be said.

@@ -61,16 +61,18 @@ static class Check
         {
             // With --patch, the game data as an official update makes it, laid over this NSP's as its base, the way the console does.
             var programNca = ncas.First(n => n.nca.Header.ContentType == NcaContentType.Program).nca;
+            // A game with no game data (Animal Well keeps everything in its code) gives its code instead.
+            var section = programNca.SectionExists(NcaSectionType.Data) ? NcaSectionType.Data : NcaSectionType.Code;
             IStorage image;
             if (patchNsp is not null)
             {
                 var (_, patchNcas) = OpenNsp(patchNsp);
                 var patch = patchNcas.First(n => n.nca.Header.ContentType == NcaContentType.Program).nca;
-                image = programNca.OpenStorageWithPatch(patch, NcaSectionType.Data, IntegrityCheckLevel.ErrorOnInvalid);
+                image = programNca.OpenStorageWithPatch(patch, section, IntegrityCheckLevel.ErrorOnInvalid);
             }
             else
             {
-                image = programNca.OpenStorage(NcaSectionType.Data, IntegrityCheckLevel.ErrorOnInvalid);
+                image = programNca.OpenStorage(section, IntegrityCheckLevel.ErrorOnInvalid);
             }
             using var output = File.Create(dumpImage);
             image.CopyToStream(output);

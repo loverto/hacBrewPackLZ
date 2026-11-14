@@ -106,7 +106,7 @@ python report-service\test\run_tests.py
 python tests\update_chain.py <hacbrewpacklz.exe> <prod.keys> <base> <older update> <newer update> <work folder> [hbptool.exe]
 ```
 
-Needs a real game with two updates. The base with the older update makes a compressed copy, and that copy with the newer update alone has to come to the same game data as the base with the newer update, read back by LibHac. With `hbptool`, the Switch engine has to make the same files byte for byte. For a game its makers compressed, it has to say the original game is needed instead. Tested with Hollow Knight, Minecraft and Hollow Knight: Silksong.
+Needs a real game with two updates. The base with the older update makes a compressed copy, and that copy with the newer update alone has to come to the same game data as the base with the newer update, read back by LibHac (the code, for a game with no game data). With `hbptool`, the Switch engine has to make the same files byte for byte. For a game its makers compressed, it has to say the original game is needed instead. Tested with Hollow Knight, Minecraft and Hollow Knight: Silksong.
 
 ## Updating
 
