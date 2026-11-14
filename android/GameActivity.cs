@@ -77,8 +77,7 @@ public sealed class GameActivity : Activity
             reader.Changed -= OnChanged;
             if (Reading?.reader == reader)
                 Reading = null;
-            // Closing waits for the reader to give up what it's doing, which isn't for the screen to wait on.
-            new Thread(reader.Dispose) { IsBackground = true, Name = "Closing a game" }.Start();
+            reader.CloseInBackground();
         }
         base.OnDestroy();
     }

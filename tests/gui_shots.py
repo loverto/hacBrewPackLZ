@@ -919,7 +919,8 @@ def walk_measuring(tool, keys, large, work):
     folder = os.path.join(work, 'measuring')
     os.makedirs(folder, exist_ok=True)
     write_settings(f'--nspdir={folder}')
-    process, window = open_gui(tool, keys, [large])
+    # Opening a game takes 8 s here, as when measuring shares the disk, so Back comes while it's still being opened.
+    process, window = open_gui(tool, keys, [large], HACBREWPACKLZ_TEST_SLOW_OPEN='8000')
     if not window:
         report('the main window opens for measuring', False)
         return
@@ -937,10 +938,11 @@ def walk_measuring(tool, keys, large, work):
     report("the info button opens the game's Details while it's measured", wait_for_name(layout, 'look_inside'))
     shot(window, 'details_while_measuring')
     if layout.text('look_inside') is not None:
-        # Leaving while the game is still being opened waits for the opening, which measuring slows, so it's let finish first.
-        wait_until(lambda: 'being opened' not in (layout.text('details_What_it_needs') or ''), 60)
+        # Back doesn't wait for the opening to finish.
+        opening = 'being opened' in (layout.text('details_What_it_needs') or '')
         click(window, *layout.middle('back'))
-        report('and back goes to the list', wait_for_name(layout, 'compress'))
+        report('and back goes to the list at once, while the game is still being opened', opening and wait_until(lambda: layout.text('compress') is not None, 2),
+               'it had already opened' if not opening else 'still on Details after 2 s')
     if layout.text('stop') is not None:
         click(window, *layout.stop())
         wait_until(lambda: layout.text('stop') is None, 15)

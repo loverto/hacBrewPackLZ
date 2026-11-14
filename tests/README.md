@@ -116,4 +116,4 @@ python tests\update_test.py <hacbrewpacklz.exe> <private key.pem> <work folder>
 
 Serves a release from this PC, signed with the real key, to a copy of the tool, which has to replace itself with it and still run. Then a bad signature, a changed list of what's in the release, a damaged download and an older version, none of which may change anything.
 
-A few environment variables help with this kind of testing: `HACBREWPACKLZ_SETTINGS` points at another settings file, `HACBREWPACKLZ_UPDATE_SITE` at another place to get releases from, and for the GUI, `HACBREWPACKLZ_GUI_THEME=light` or `dark` and `HACBREWPACKLZ_GUI_DPI=144` force a look without changing Windows' settings.
+A few environment variables help with this kind of testing: `HACBREWPACKLZ_SETTINGS` points at another settings file, `HACBREWPACKLZ_UPDATE_SITE` at another place to get releases from, and for the GUI, `HACBREWPACKLZ_GUI_THEME=light` or `dark` and `HACBREWPACKLZ_GUI_DPI=144` force a look without changing Windows' settings. `HACBREWPACKLZ_TEST_SLOW_OPEN=8000` makes opening a game for Details or Look inside take 8 s longer, as a busy disk does.

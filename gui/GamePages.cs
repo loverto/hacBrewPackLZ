@@ -144,7 +144,7 @@ internal sealed class DetailsPage : Page
     public override void Leaving()
     {
         if (!_keepReader)
-            _reader?.Dispose();
+            _reader?.CloseInBackground();
         _icon?.Dispose();
         _icon = null;
     }
@@ -353,7 +353,7 @@ internal sealed class InsidePage : Page
     public override void Leaving()
     {
         if (!_keepReader)
-            _reader.Dispose();
+            _reader.CloseInBackground();
         _view.Dispose();
     }
 

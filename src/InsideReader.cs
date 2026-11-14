@@ -87,6 +87,10 @@ internal sealed class InsideReader : IDisposable
             _saving?.Cancel();
     }
 
+    /// <summary>Closes it on a thread of its own: closing waits for the reader to give up what it's doing, such as opening a game while
+    /// measuring reads the same disk, which isn't for the screen to wait on.</summary>
+    public void CloseInBackground() => new Thread(Dispose) { IsBackground = true, Name = "Closing a game" }.Start();
+
     public void Dispose()
     {
         lock (_gate)
@@ -104,6 +108,9 @@ internal sealed class InsideReader : IDisposable
     {
         try
         {
+            // For the tests: an opening as slow as one sharing the disk with measuring, which no cancel cuts short.
+            if (int.TryParse(Environment.GetEnvironmentVariable("HACBREWPACKLZ_TEST_SLOW_OPEN"), out int slow))
+                Thread.Sleep(slow);
             Inside = GameInside.Open(Name, files, keys(), _closing.Token);
         }
         catch (Exception e) when (e is ToolException or IOException or UnauthorizedAccessException or CryptographicException or OperationCanceledException)

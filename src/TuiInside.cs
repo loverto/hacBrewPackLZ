@@ -41,7 +41,7 @@ internal sealed partial class Tui
 
     private void CloseInside()
     {
-        _reader?.Dispose();
+        _reader?.CloseInBackground();
         _reader = null;
         _insideKey = null;
         _insideFolder = 0;
