@@ -1,8 +1,12 @@
 # hacBrewPackLZ
 
+[![Newest release](https://gitlab.com/ismaellozanoperezserrano/hacbrewpacklz/-/badges/release.svg)](https://gitlab.com/ismaellozanoperezserrano/hacbrewpacklz/-/releases) [![Build](https://gitlab.com/ismaellozanoperezserrano/hacbrewpacklz/badges/main/pipeline.svg)](https://gitlab.com/ismaellozanoperezserrano/hacbrewpacklz/-/pipelines)
+
 Makes Switch games smaller. It rebuilds NSP, NSZ, XCI and XCZ files as NSPs whose game data is **LZ4 compressed**, using the compression the console's firmware reads by itself, so games play as normal with nothing to unpack. It can also merge a game with its update, extract games to folders, and tell you how much each one would save before you start.
 
 Your original files are never changed.
+
+![The Windows app, with games analyzed and ready to compress](assets/windows-app.png)
 
 There's also a **[version for the Switch itself](switch/README.md)** (beta), which needs no PC and can compress games that are already installed, and an **Android app** that does what the PC version does on a phone or tablet.
 
@@ -12,11 +16,11 @@ Pick where you'll use it. Each link gets the newest version, and it keeps itself
 
 | On | Download | Then |
 |---|---|---|
-| **Windows** | [hacBrewPackLZ for Windows](https://gitlab.com/ismaellozanoperezserrano/hacbrewpacklz/-/releases/permalink/latest/downloads/hacbrewpacklz-gui.exe) | Put your `prod.keys` in the same folder, and open it. There's nothing to install. |
-| **Switch** | [hacBrewPackLZ.nro](https://gitlab.com/ismaellozanoperezserrano/hacbrewpacklz/-/releases/permalink/latest/downloads/hacBrewPackLZ.nro) | Copy it into the `switch` folder on your SD card, and open it from the homebrew menu. [More](switch/README.md) |
-| **Android** | [hacBrewPackLZ for Android](https://gitlab.com/ismaellozanoperezserrano/hacbrewpacklz/-/releases/permalink/latest/downloads/hacbrewpacklz-android.apk) | Open it on the phone, and let Android install it when it asks. |
-| **Mac** | [Apple chip](https://gitlab.com/ismaellozanoperezserrano/hacbrewpacklz/-/releases/permalink/latest/downloads/hacbrewpacklz-macos-arm64) or [Intel](https://gitlab.com/ismaellozanoperezserrano/hacbrewpacklz/-/releases/permalink/latest/downloads/hacbrewpacklz-macos-x64) | See *Opening it on a Mac* below. |
-| **Linux** | [hacBrewPackLZ for Linux](https://gitlab.com/ismaellozanoperezserrano/hacbrewpacklz/-/releases/permalink/latest/downloads/hacbrewpacklz-linux-x64) | Run `chmod +x hacbrewpacklz-linux-x64`, then run it in a terminal. |
+| Windows | [hacBrewPackLZ for Windows](https://gitlab.com/ismaellozanoperezserrano/hacbrewpacklz/-/releases/permalink/latest/downloads/hacbrewpacklz-gui.exe) | Put your `prod.keys` in the same folder, and open it. There's nothing to install. |
+| Switch | [hacBrewPackLZ.nro](https://gitlab.com/ismaellozanoperezserrano/hacbrewpacklz/-/releases/permalink/latest/downloads/hacBrewPackLZ.nro) | Copy it into the `switch` folder on your SD card, and open it from the homebrew menu. [More](switch/README.md) |
+| Android | [hacBrewPackLZ for Android](https://gitlab.com/ismaellozanoperezserrano/hacbrewpacklz/-/releases/permalink/latest/downloads/hacbrewpacklz-android.apk) | Open it on the phone, and let Android install it when it asks. |
+| Mac | [Apple chip](https://gitlab.com/ismaellozanoperezserrano/hacbrewpacklz/-/releases/permalink/latest/downloads/hacbrewpacklz-macos-arm64) or [Intel](https://gitlab.com/ismaellozanoperezserrano/hacbrewpacklz/-/releases/permalink/latest/downloads/hacbrewpacklz-macos-x64) | See *Opening it on a Mac* below. |
+| Linux | [hacBrewPackLZ for Linux](https://gitlab.com/ismaellozanoperezserrano/hacbrewpacklz/-/releases/permalink/latest/downloads/hacbrewpacklz-linux-x64) | Run `chmod +x hacbrewpacklz-linux-x64`, then run it in a terminal. |
 
 Keys aren't included: you need your own `prod.keys`, from your Switch with Lockpick_RCM.
 
@@ -108,7 +112,15 @@ The program checks for new versions by itself, and only installs ones signed by 
 - [Help](docs/help.md): a game that won't start, updating a compressed game, missing keys, and reporting a problem.
 - [Everything in detail](docs/details.md): how the estimate works, every option, what changes in a converted game, how it's built and tested.
 - [Tests](tests/README.md)
+- [Contributing](CONTRIBUTING.md): reporting a problem, asking for something new, and building it yourself.
+- [Changes](CHANGELOG.md) in each version.
 
-## License
+## License and credits
 
-GPL-2.0. See [LICENSE](LICENSE).
+hacBrewPackLZ is under the GPL, version 2: see [LICENSE](LICENSE). The Switch app also has:
+
+- [libusbhsfs](https://github.com/DarkMatterCore/libusbhsfs), built with NTFS and ext4 support, which is under the GPL, for USB drives;
+- the [QR Code generator library](https://github.com/nayuki/QR-Code-generator) by Project Nayuki, under the MIT license, for the QR codes in Help;
+- the [Inconsolata](https://github.com/googlefonts/Inconsolata) font, under the SIL Open Font License 1.1, for Look inside.
+
+Each one's own license is with it in `switch/third_party`.

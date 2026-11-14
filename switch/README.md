@@ -20,7 +20,7 @@ It keeps itself up to date from then on.
 
 ## The first time
 
-1. Open it and let it analyze. This only reads, so nothing can go wrong.
+1. Open it and let it analyze. It only reads at this point, so nothing on the console changes.
 2. Tick one small game, untick the rest, and press X.
 3. Start that game from the home menu and play it for a bit.
 4. If it works, go on with the rest.
