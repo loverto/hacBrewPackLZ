@@ -273,6 +273,33 @@ def read_frames(path):
     return frames
 
 
+# What's behind a key, grey, or in the accent colour for the next step, as the program writes it.
+KEY_BOXES = ('48;5;238', '48;5;80')
+
+
+def boxes_touching(screen_log):
+    """Where a key's grey box sits right under another's on the screen as last drawn, which makes them one grey bar: the row and column, or None."""
+    rows = {}
+    for _, frame in read_frames(screen_log):
+        if '\x1b[2J' in frame:
+            rows = {}
+        for number, text in re.findall(r'\x1b\[(\d+);1H(.*?)\x1b\[K', frame):
+            boxed, cells = False, []
+            for token in re.findall(r'\x1b\[[0-9;?]*[A-Za-z]|.', text):
+                if token.startswith('\x1b['):
+                    if token.endswith('m'):
+                        boxed = False if token in ('\x1b[0m', '\x1b[m') else boxed or any(box in token for box in KEY_BOXES)
+                    continue
+                cells.append(boxed)
+            rows[int(number)] = cells
+    for y in sorted(rows):
+        below = rows.get(y + 1, [])
+        for x, boxed in enumerate(rows[y]):
+            if boxed and x < len(below) and below[x]:
+                return y, x
+    return None
+
+
 # A row is written over what was there, and only then is what's left of it cleared. Cleared first, it shows blank for a moment, which on the
 # row of the game being compressed, changing several times a second, flickered. An empty row is only cleared, whichever way round, so a
 # clear straight after moving to a row is only wrong if the row has something in it.
@@ -394,8 +421,9 @@ def check_notes_room(keys, work, settings, source, more):
         said = [row for row in rows[games[-1] + 1:rule] if row.strip()] if games else []
         report('on a game with nothing to say, those lines are empty, and the list stays where it was', not said and games == before, f'{before} then {games}: ' + ' / '.join(said))
         console.shot('notes_room_other')
-        # Shorter than the list, it fills all of the window but those lines.
-        console.resize(760, 340)
+        # Shorter than the list, it fills all of the window but those lines. Tall enough for three games and those lines, with the keys
+        # along the bottom on two rows and a blank one between.
+        console.resize(760, 360)
         time.sleep(1)
         rows, games, rule = layout()
         report('a list longer than the window has all of it but the two lines and the gap above them', bool(games) and len(games) < to_do and rule - games[-1] == 4,
@@ -555,6 +583,8 @@ def main():
             rows = check_layout(console, 'titles', ['hacBrewPackLZ', 'Compress 1 game', chip('Q', 'Quit')])
             none_cut(console, f'titles at {width}x{height}')
             console.shot(f'home_{width}x{height}')
+            touching = boxes_touching(screen_log)
+            report(f"at {width}x{height}, no key's box sits right under another's", touching is None, f'row and column {touching}')
 
         console.resize(300, 180)
         time.sleep(0.4)
@@ -568,7 +598,9 @@ def main():
         report('Enter opens the Details of the game', console.wait_for("What's in it", 10) and console.wait_for('The file', 1)
                and console.wait_for('A Test Game [0123456789ABCDEF].nsp', 1) and console.wait_for('What it needs', 1), ' / '.join(console.rows()))
         report('with what compressing it would make of it first', console.wait_for('Compressed, it would take', 3), ' / '.join(console.rows()))
-        report('and what can be done to it along the bottom', any(chip('L', 'Look inside') in r and chip('V', 'Check for damage') in r for r in console.rows()),
+        # Details opens before the game is open, and Look inside comes once it is.
+        report('and what can be done to it along the bottom',
+               wait_until(lambda: any(chip('L', 'Look inside') in r and chip('V', 'Check for damage') in r for r in console.rows()), 10),
                ' / '.join(console.rows()))
         none_cut(console, 'details', console.rows())
         console.shot('details_game')
@@ -624,6 +656,8 @@ def main():
         report('the menu uses the width of the window', any(sum(label in r for label in labels) > 1 for r in rows), ' / '.join(r for r in rows if r))
         report('the options are not under More', not any('Options' in r for r in rows if 'Quit' not in r), ' / '.join(r for r in rows if r))
         console.shot('menu')
+        touching = boxes_touching(screen_log)
+        report("on the menu, no key's box sits right under another's", touching is None, f'row and column {touching}')
         console.press('esc')
         report('Esc closes the menu', console.wait_for(chip('Space', 'Tick'), 3), ' / '.join(console.rows()))
 

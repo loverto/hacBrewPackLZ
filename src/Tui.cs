@@ -355,8 +355,12 @@ internal sealed partial class Tui
             packed = Pack(shown);
         }
 
-        return packed.Select(row =>
+        // On two rows, a blank one goes between, or the boxes of keys one above the other would touch.
+        var lines = new List<string>();
+        foreach (var row in packed)
         {
+            if (lines.Count > 0)
+                lines.Add("");
             var line = new Line(width).To(Margin);
             for (int i = 0; i < row.Count; i++)
             {
@@ -364,8 +368,9 @@ internal sealed partial class Tui
                     line.Add(new string(' ', Gap));
                 line.Add($" {row[i].key} ", Sgr.Key).Add(" " + row[i].label, Sgr.Dim);
             }
-            return line.ToString();
-        }).ToList();
+            lines.Add(line.ToString());
+        }
+        return lines;
     }
 
     /// <summary>A key cap and what it does, for the line above the keys, the one that comes next filled in. It's kept together.</summary>
@@ -716,8 +721,9 @@ internal sealed partial class Tui
                         if (chosen)
                             pointerLine = lines.Count;
                         line.To(x - Margin).Add(chosen ? Terminal.Pointer.ToString() : " ", Sgr.Accent).To(x);
+                        // In a column of their own, which says they're keys: boxed, one under another, they'd run together into one grey bar.
                         if (choice.Key.Length > 0)
-                            line.Add($" {choice.Key} ", Sgr.Key);
+                            line.Add($" {choice.Key}", Sgr.AccentStrong);
                         line.To(x + KeyWidth).Add(choice.Label, chosen ? Sgr.Strong : "");
                     }
                     x += widths[g] + Gap;
