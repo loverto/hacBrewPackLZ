@@ -638,7 +638,7 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
         // On Done, what it takes and what compressing it freed, as on the Switch: in words where that isn't known, or where it was settled there
         // without being compressed.
         if (OnDone)
-            return row.Estimate is { FreedBytes: > 0 } freed ? (ProgressReporter.Format(row.InputBytes), p.Text, ProgressReporter.Format(freed.FreedBytes), p.Good)
+            return row.Freed > 0 ? (ProgressReporter.Format(row.InputBytes), p.Text, ProgressReporter.Format(row.Freed), p.Good)
                 : (ProgressReporter.Format(row.InputBytes), p.Text, row.IsCompressed ? "Not known" : "Nothing", p.SubText);
         // Sure to save nothing: the size it stays at, and that in words, rather than 0% or a hair over its size. Beside what compressing it
         // freed, "Nothing" alone would read as if it had saved nothing.
@@ -658,7 +658,7 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
 
     /// <summary>The first figure: what it takes, or on Done what it took before compressing, when that's known.</summary>
     private string Was(TitleRow row) => !OnDone || row.State == RowState.Done ? ProgressReporter.Format(row.InputBytes)
-        : row.Estimate is { FreedBytes: > 0 } freed ? ProgressReporter.Format(row.InputBytes + freed.FreedBytes)
+        : row.Freed > 0 ? ProgressReporter.Format(row.InputBytes + row.Freed)
         : row.IsCompressed ? "Not known" : ProgressReporter.Format(row.InputBytes);
 
     /// <summary>The list shows Done, where each game says what's become of it.</summary>

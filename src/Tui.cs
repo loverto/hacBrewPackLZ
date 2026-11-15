@@ -936,7 +936,7 @@ internal sealed partial class Tui
         // and what compressing it freed is where its saving would be, as on the Switch.
         if (_session.Snapshot().View == GamesShown.Done && (row.IsCompressed || row.BelowMinimum is not null))
         {
-            long freed = row.Estimate?.FreedBytes ?? 0;
+            long freed = row.Freed;
             string by = row.Estimate?.ByMakers == true ? "compressed by its developer" : "";
             // What it was, in words where a copy doesn't know; what one settled here without being compressed freed is nothing.
             string was = freed > 0 ? ProgressReporter.Format(row.InputBytes + freed) : row.IsCompressed ? "Not known" : now;
@@ -1082,7 +1082,7 @@ internal sealed partial class Tui
         int compressed = s.View == GamesShown.Done && s.Job is null ? s.Rows.Count(r => r.IsCompressed || r.IsDone(BatchMode.Convert)) : 0;
         if (compressed > 0 && !s.Rows.Any(r => r.Selected))
         {
-            long freedAll = s.Rows.Sum(r => r.State == RowState.Done && r.OutputBytes < r.InputBytes ? r.InputBytes - r.OutputBytes : r.Estimate?.FreedBytes > 0 ? r.Estimate.FreedBytes : 0);
+            long freedAll = s.Rows.Sum(r => r.State == RowState.Done && r.OutputBytes < r.InputBytes ? r.InputBytes - r.OutputBytes : r.Freed);
             return Done(Flow(width, 0, Words($"{Games(compressed)} compressed{(freedAll > 0 ? $", {ProgressReporter.Format(freedAll)} freed in all" : "")}", Sgr.Strong),
                 Words("Space ticks a game, to extract or check it", Sgr.Dim)));
         }

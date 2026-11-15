@@ -796,6 +796,15 @@ def walk_compress(tool, keys, nsp):
     click(window, *layout.stop())
     time.sleep(1.5)
     shot(window, 'sending_stopped')
+    report('Done says what it was, what it takes now and what was freed', layout.heading().startswith('To do 0 | *Done 1') and
+           (layout.text('heading_now') is None or layout.text('heading_now') == 'Now'), layout.heading())
+    # Unticked on Done, with nothing left to compress: no greyed-out Compress, and sending the list is the main thing to do.
+    left, top, w, h = layout.where('info_0')
+    click(window, layout.s(40), top + h // 2)
+    report('on Done with nothing ticked, Compress is gone and Send to Switch is there',
+           wait_until(lambda: layout.text('compress') is None and layout.text('send') == 'Send to Switch', 3),
+           f"{layout.text('compress')} / {layout.text('send')}")
+    shot(window, 'done_unticked')
     report('closes after a job', finish(process, window))
 
 

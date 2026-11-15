@@ -112,13 +112,17 @@ internal sealed class TitleAdapter(MainActivity screen) : BaseAdapter
         // The line below: its size now and after, or how it's getting on, or else what it's made of. The game's sheet
         // has all of it.
         var (after, afterColor, saved, savedColor, isSize) = Result(row);
-        var line = new SpannableStringBuilder(ProgressReporter.Format(row.InputBytes));
+        // On Done, a copy that knows what it took before reads from that to what it takes now, as one compressed here does.
+        bool knownBefore = OnDone && row.State != RowState.Done && row.Freed > 0;
+        var line = new SpannableStringBuilder(ProgressReporter.Format(knownBefore ? row.InputBytes + row.Freed : row.InputBytes));
         bool failed = row.State == RowState.Failed && row.Failure is not null;
         string? leftOut = job is { Running: false } && row.State == RowState.Ready ? row.BelowMinimum ?? (row.IsCompressed ? "already compressed" : null) : null;
         // On Done, each game's own line, as that it saves nothing worth it goes without saying there, unless its developer compressed it.
         bool developer = row.IsCompressed && row.Estimate?.ByMakers == true;
         string rest = failed ? Help.PlainReason(row.Failure!, "Tap the game to see what.")
-            : OnDone && row.State != RowState.Done ? developer ? "Compressed by its developer" : Capitalized(row.Detail)
+            : knownBefore ? ProgressReporter.Format(row.InputBytes)
+            // With no headings to say what a figure is, one that isn't known is said on the line.
+            : OnDone && row.State != RowState.Done && row.IsCompressed ? developer ? "Compressed by its developer" : "Freed: not known"
             : after.Length > 0 ? after
             : job is { Running: true } && row.State == RowState.Ready ? "Waiting"
             : leftOut is not null ? $"Left out: {leftOut}"
@@ -129,7 +133,7 @@ internal sealed class TitleAdapter(MainActivity screen) : BaseAdapter
             : row.NotSure ? "Not sure yet, may save more"
             : Capitalized(row.Detail);
         int start = line.Length() + 4;
-        line.Append((isSize ? "  \u2192  " : "  \u00B7  ") + rest);
+        line.Append((isSize || knownBefore ? "  \u2192  " : "  \u00B7  ") + rest);
         Color restColor = failed ? p.Bad : after.Length > 0 ? afterColor : OnDone ? developer ? p.Good : p.SubText
             : leftOut is not null || row.BelowMinimum is not null ? p.Warn : job is not null && row.State == RowState.Ready ? p.Faint : p.SubText;
         line.SetSpan(new Android.Text.Style.ForegroundColorSpan(shown ? restColor : p.Faint), start, line.Length(), SpanTypes.ExclusiveExclusive);
@@ -194,7 +198,7 @@ internal sealed class TitleAdapter(MainActivity screen) : BaseAdapter
         }
         // Compressed before it was added: what that freed, when it's known, and nothing about what it would save.
         if (OnDone)
-            return ("", p.Text, row.Estimate is { FreedBytes: > 0 } freed ? $"−{ProgressReporter.Format(freed.FreedBytes)}" : "", p.Good, false);
+            return ("", p.Text, row.Freed > 0 ? $"−{ProgressReporter.Format(row.Freed)}" : "", p.Good, false);
         if (row.Estimate is not { } estimate)
             return ("", p.Text, "", p.Text, false);
         // A first look can't vouch for it, so there's no figure to give until compressing has measured it. Nor is there for one sure to save

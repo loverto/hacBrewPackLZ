@@ -61,6 +61,7 @@ public sealed class MainActivity : Activity
     private TitleAdapter _adapter = null!;
     private ImageButton _add = null!, _options = null!, _more = null!, _details = null!;
     private Button _analyze = null!, _compress = null!, _compressMenu = null!, _stop = null!;
+    private bool _compressAlone;
     /// <summary>From what a job came to, back to the list: beside Send to Switch, or the main button when there's nothing to send.</summary>
     private Button _back = null!, _backAlone = null!;
     private ProgressBar _progress = null!;
@@ -444,8 +445,9 @@ public sealed class MainActivity : Activity
 
         // What comes next goes on the big button: compressing while anything ticked is left to do, and then sending it to the Switch.
         bool canCompress = s.Rows.Any(r => r.LeftToCompress(!repack));
-        // Whatever's ticked is compressed already, so it's ready for the Switch.
-        _sendNext = !canCompress && s.Rows.Any(r => r.Selected && (r.IsDone(BatchMode.Convert) || r.IsCompressed));
+        // Whatever's ticked is compressed already, so it's ready for the Switch. On Done with nothing ticked, sending the list is all that's
+        // left too, which the big button then offers, rather than a greyed-out Compress beside an arrow with only that in it.
+        _sendNext = !canCompress && (s.Rows.Any(r => r.Selected && (r.IsDone(BatchMode.Convert) || r.IsCompressed)) || ticked == 0 && s.View == GamesShown.Done);
         Look.Label(_compress, _sendNext ? "Send to Switch" : (repack ? "Repack" : "Compress") + (ticked < games && ticked > 0 ? $" {ticked}" : ""),
             _sendNext ? Resource.Drawable.ic_send : 0);
         bool listed = games > 0;
@@ -456,6 +458,13 @@ public sealed class MainActivity : Activity
         Show(_compress, !blocked && listed && (!jobShown || _sendNext));
         // Its menu has sending, while the big button isn't doing that already, and what else can be done to the ticked games.
         Show(_compressMenu, !blocked && listed && !jobShown && (!_sendNext || ticked > 0));
+        // Without its arrow beside it, it's rounded on both sides.
+        bool alone = _compressMenu.Visibility != ViewStates.Visible;
+        if (alone != _compressAlone)
+        {
+            _compressAlone = alone;
+            _compress.Background = Look.ButtonBackground(Style.Primary, 10, alone ? 10 : 0);
+        }
         // Only while a ticked game can use it, or there's more to read in full, rather than greyed out.
         Show(_analyze, !busy && !jobShown && (s.Rows.Any(r => r.Selected && r.NeedsEstimate && !r.IsCompressed) || (listed && _session.CanMeasure)));
         Show(_back, over && !busy && _sendNext);

@@ -242,6 +242,7 @@ internal sealed class MainWindow : AppWindow
             : (_session.Settings.Get("--nocompress") == "1" ? "Repack" : "Compress") + (ticked < state.Rows.Length && ticked > 0 ? $" {ticked}" : "");
         bool analyzable = Analyzable(state);
         bool layoutChanged = compressLabel != _compress.Text || sendNext != _sendNext || analyzable != _analyze.Visible
+            || state.View != _state.View || (ticked == 0) != !_state.Rows.Any(r => r.Selected)
             || state.Rows.Length > 0 != _state.Rows.Length > 0 || state.IsBusy != _state.IsBusy || state.Activity != _state.Activity
             || state.ShowingJob != _state.ShowingJob || state.Job?.Running != _state.Job?.Running
             || _list.IsEmpty != (state.EverythingCount == 0 && state.Issues.Length == 0 && state.Notes.Length == 0) || (state.Log.Length > 0) != (_state.Log.Length > 0)
@@ -365,6 +366,11 @@ internal sealed class MainWindow : AppWindow
         _compress.Visible = !blocked && listed && (!job || _sendNext);
         // Once Compress has become Send to Switch, it's said once.
         _send.Visible = !blocked && listed && !_sendNext && !job;
+        // On Done with nothing ticked and nothing to compress, Compress has nothing to do: it's not there, rather than greyed out, and sending
+        // the list is the main thing left.
+        bool nothingToCompress = !job && _state.View == GamesShown.Done && !_state.Rows.Any(r => r.Selected) && !_state.Rows.Any(r => r.LeftToCompress(Compressing));
+        _compress.Visible = _compress.Visible && !nothingToCompress;
+        _send.Style = nothingToCompress ? ButtonStyle.Primary : ButtonStyle.Secondary;
         // Only while a ticked game can use it, or there's more to read in full, rather than greyed out.
         _analyze.Visible = !busy && !job && Analyzable(_state);
         _backToList.Visible = job && _state.Job is { Running: false };
@@ -666,7 +672,7 @@ internal sealed class MainWindow : AppWindow
         int compressed = s.View == GamesShown.Done ? s.Rows.Count(r => r.IsCompressed || r.IsDone(BatchMode.Convert)) : 0;
         if (compressed > 0 && !s.Rows.Any(r => r.Selected))
         {
-            long freedAll = s.Rows.Sum(r => r.State == RowState.Done && r.OutputBytes < r.InputBytes ? r.InputBytes - r.OutputBytes : r.Estimate?.FreedBytes > 0 ? r.Estimate.FreedBytes : 0);
+            long freedAll = s.Rows.Sum(r => r.State == RowState.Done && r.OutputBytes < r.InputBytes ? r.InputBytes - r.OutputBytes : r.Freed);
             return ($"{(compressed == 1 ? "1 game" : $"{compressed} games")} compressed{(freedAll > 0 ? $"  ·  {ProgressReporter.Format(freedAll)} freed in all" : "")}",
                 p.Text, Fonts.Strong, $"Tick games to extract or check them.  {output}.");
         }

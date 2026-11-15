@@ -40,6 +40,12 @@ internal sealed record TitleRow(string Key, string Name, string Detail, long Inp
     public BatchMode DoneAs { get; init; }
     public long OutputBytes { get; init; }
     public string? OutputPath { get; init; }
+
+    /// <summary>For a compressed copy, what compressing it freed as the copy itself says, since 1.5: 0 where it doesn't say.</summary>
+    public long Smaller { get; init; }
+
+    /// <summary>What compressing a copy freed, from the copy's own word or from analyzing it: 0 where neither knows.</summary>
+    public long Freed => Math.Max(Smaller, Estimate?.FreedBytes ?? 0);
     public string? Failure { get; init; }
 
     /// <summary>There's an update to make part of it, which is what repacking gains anything from.</summary>
@@ -1632,6 +1638,7 @@ internal sealed class Session : IUiSink, IDisposable
                     Icon = jobs.Select(j => j.Icon).FirstOrDefault(i => i is not null),
                     Notes = rowNotes,
                     AlreadyCompressed = compressed,
+                    Smaller = smaller,
                     // A compressed game starts unticked, as there's nothing for compressing to do, unless it was chosen on
                     // its own: then it's ticked, ready to send to the Switch.
                     Selected = !compressed || paths.Any(f => _picked.Contains(Path.GetFullPath(f))),
@@ -1641,7 +1648,7 @@ internal sealed class Session : IUiSink, IDisposable
                 if (!CompressingLocked() && NothingToGainRepacked(row) && !PickedOnItsOwnLocked(row))
                     row = row with { Selected = false, BelowMinimum = "nothing to gain: no update to make part of it" };
                 if (previous.TryGetValue(key, out var known))
-                    row = known with { Name = row.Name, Detail = row.Detail, InputBytes = row.InputBytes, PackedBytes = row.PackedBytes, Files = paths, Icon = row.Icon, Notes = rowNotes, AlreadyCompressed = compressed };
+                    row = known with { Name = row.Name, Detail = row.Detail, InputBytes = row.InputBytes, PackedBytes = row.PackedBytes, Files = paths, Icon = row.Icon, Notes = rowNotes, AlreadyCompressed = compressed, Smaller = row.Smaller };
                 _rows.Add(row);
                 _jobs[key] = jobs;
             }
@@ -1658,7 +1665,7 @@ internal sealed class Session : IUiSink, IDisposable
                     : $"An older game folder, v{o.Value.Version}, is in '{o.Value.Path}'").ToArray();
                 var row = new TitleRow(key, folder.Name, detail, folder.Bytes, [folder.Path]) { IsFolder = true, Icon = folder.Icon, Notes = copyNotes };
                 if (previous.TryGetValue(key, out var known))
-                    row = known with { Name = row.Name, Detail = row.Detail, InputBytes = row.InputBytes, Icon = row.Icon, Notes = row.Notes };
+                    row = known with { Name = row.Name, Detail = row.Detail, InputBytes = row.InputBytes, Icon = row.Icon, Notes = row.Notes, Smaller = row.Smaller };
                 _rows.Add(row);
                 _gameFolders[key] = folder;
             }

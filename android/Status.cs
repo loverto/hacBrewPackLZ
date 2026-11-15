@@ -119,6 +119,14 @@ internal static class Status
         // ones worth it. Compressing only does what's ticked.
         int notSure = s.Rows.Count(r => r.NotSure && !r.Selected && !r.IsDone(BatchMode.Convert) && !r.IsFolder);
         string maybe = notSure == 0 ? "" : $"{(notSure == 1 ? "1 game" : $"{notSure} games")} not sure yet may save more: Thorough analysis reads {(notSure == 1 ? "it" : "them")} in full. ";
+        // On Done with nothing ticked, what compressing them came to, as in the other versions.
+        int compressed = s.View == GamesShown.Done ? s.Rows.Count(r => r.IsCompressed || r.IsDone(BatchMode.Convert)) : 0;
+        if (compressed > 0 && !s.Rows.Any(r => r.Selected))
+        {
+            long freedAll = s.Rows.Sum(r => r.State == RowState.Done && r.OutputBytes < r.InputBytes ? r.InputBytes - r.OutputBytes : r.Freed);
+            return ($"{(compressed == 1 ? "1 game" : $"{compressed} games")} compressed{(freedAll > 0 ? $"  ·  {ProgressReporter.Format(freedAll)} freed in all" : "")}",
+                Tone.Normal, "Tick games to extract or check them.");
+        }
         if (s.Rows.Length > 0 && !s.Rows.Any(r => r.Selected))
             return ("Nothing is ticked", Tone.Normal, $"{maybe}Tick the games you want to work on.");
 

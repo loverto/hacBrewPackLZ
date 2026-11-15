@@ -110,6 +110,22 @@ internal static class Look
 
     public static Drawable Rounded(Color fill, float radiusDp, Color? stroke = null) => Rounded(fill, radiusDp, radiusDp, stroke);
 
+    private static (Color fill, Color text, Color? stroke) ButtonColors(Style style) => style switch
+    {
+        Style.Primary => (P.Accent, P.OnAccent, null),
+        Style.Secondary => (P.Surface, P.Text, P.StrongBorder),
+        _ => (Color.Transparent, P.Text, null),
+    };
+
+    /// <summary>A button's face in its style, its corners as given, so a button that sits beside another can be rounded on one side only, and
+    /// on both again when it's alone.</summary>
+    public static Drawable ButtonBackground(Style style, float leftRadius, float rightRadius)
+    {
+        var (fill, _, stroke) = ButtonColors(style);
+        return new RippleDrawable(ColorStateList.ValueOf(style == Style.Primary ? P.AccentPressed : P.Hover),
+            Rounded(fill, leftRadius, rightRadius, stroke), Rounded(Color.White, leftRadius, rightRadius));
+    }
+
     /// <summary>A rounded box whose left and right corners can differ, so two buttons can sit together as one.</summary>
     public static Drawable Rounded(Color fill, float leftDp, float rightDp, Color? stroke = null)
     {
@@ -156,16 +172,8 @@ internal static class Look
         button.SetSingleLine(true);
         button.Ellipsize = Android.Text.TextUtils.TruncateAt.End;
         button.StateListAnimator = null;
-        var (fill, textColor, stroke) = style switch
-        {
-            Style.Primary => (p.Accent, p.OnAccent, (Color?)null),
-            Style.Secondary => (p.Surface, p.Text, p.StrongBorder),
-            _ => (Color.Transparent, p.Text, (Color?)null),
-        };
-        var ripple = new RippleDrawable(ColorStateList.ValueOf(style == Style.Primary ? p.AccentPressed : p.Hover),
-            Rounded(fill, leftRadius, rightRadius, stroke), Rounded(Color.White, leftRadius, rightRadius));
-        button.Background = ripple;
-        var colors = new ColorStateList([[-Android.Resource.Attribute.StateEnabled], []], [p.Faint.ToArgb(), textColor.ToArgb()]);
+        button.Background = ButtonBackground(style, leftRadius, rightRadius);
+        var colors = new ColorStateList([[-Android.Resource.Attribute.StateEnabled], []], [p.Faint.ToArgb(), ButtonColors(style).text.ToArgb()]);
         button.SetTextColor(colors);
         Label(button, text, icon);
         button.Click += (_, _) => click();
