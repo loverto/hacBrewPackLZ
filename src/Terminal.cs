@@ -28,8 +28,6 @@ internal static class Sgr
     public static readonly string BadStrong = Make("1;38;5;203");
     /// <summary>Filled in with the accent colour: the view shown, and the key that does the next thing.</summary>
     public static readonly string Chosen = Make("1;38;5;16;48;5;80");
-    /// <summary>A key, as a key cap.</summary>
-    public static readonly string Key = Make("1;38;5;255;48;5;238");
     /// <summary>The row the pointer's on, all the way across.</summary>
     public static readonly string Band = Make("48;5;236");
     /// <summary>What's left of a bar.</summary>

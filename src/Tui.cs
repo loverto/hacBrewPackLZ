@@ -355,27 +355,24 @@ internal sealed partial class Tui
             packed = Pack(shown);
         }
 
-        // On two rows, a blank one goes between, or the boxes of keys one above the other would touch.
-        var lines = new List<string>();
-        foreach (var row in packed)
+        // The keys are coloured letters, as on the menu: in boxes, one row above another, the boxes would run together.
+        return packed.Select(row =>
         {
-            if (lines.Count > 0)
-                lines.Add("");
             var line = new Line(width).To(Margin);
             for (int i = 0; i < row.Count; i++)
             {
                 if (i > 0)
                     line.Add(new string(' ', Gap));
-                line.Add($" {row[i].key} ", Sgr.Key).Add(" " + row[i].label, Sgr.Dim);
+                line.Add($" {row[i].key} ", Sgr.AccentStrong).Add(" " + row[i].label, Sgr.Dim);
             }
-            lines.Add(line.ToString());
-        }
-        return lines;
+            return line.ToString();
+        }).ToList();
     }
 
-    /// <summary>A key cap and what it does, for the line above the keys, the one that comes next filled in. It's kept together.</summary>
+    /// <summary>A key and what it does, for the line above the keys: the one that comes next in a filled box, the only one, so it stands out.
+    /// It's kept together.</summary>
     private static (string text, string style)[] Cap(string key, string label, bool next) =>
-        [($" {key} ", next ? Sgr.Chosen : Sgr.Key), (" " + label, next ? Sgr.Strong : "")];
+        [($" {key} ", next ? Sgr.Chosen : Sgr.AccentStrong), (" " + label, next ? Sgr.Strong : "")];
 
     private static (string text, string style)[] Words(string text, string style = "") => text.Length == 0 ? [] : [(text, style)];
 

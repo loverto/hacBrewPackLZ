@@ -273,7 +273,7 @@ def read_frames(path):
     return frames
 
 
-# What's behind a key, grey, or in the accent colour for the next step, as the program writes it.
+# What's behind a key in a box: the next step's accent colour, and the grey every key had before they became coloured letters.
 KEY_BOXES = ('48;5;238', '48;5;80')
 
 
@@ -421,9 +421,8 @@ def check_notes_room(keys, work, settings, source, more):
         said = [row for row in rows[games[-1] + 1:rule] if row.strip()] if games else []
         report('on a game with nothing to say, those lines are empty, and the list stays where it was', not said and games == before, f'{before} then {games}: ' + ' / '.join(said))
         console.shot('notes_room_other')
-        # Shorter than the list, it fills all of the window but those lines. Tall enough for three games and those lines, with the keys
-        # along the bottom on two rows and a blank one between.
-        console.resize(760, 360)
+        # Shorter than the list, it fills all of the window but those lines.
+        console.resize(760, 340)
         time.sleep(1)
         rows, games, rule = layout()
         report('a list longer than the window has all of it but the two lines and the gap above them', bool(games) and len(games) < to_do and rule - games[-1] == 4,
