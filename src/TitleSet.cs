@@ -117,7 +117,7 @@ internal sealed class TitleJob
             // In the words the Switch app uses: the version people know the game by, and whether its update is in it.
             return Update is { } u
                 ? MadeHere
-                    ? $"compressed, version {Version} with its update"
+                    ? "compressed with its update"
                     : $"version {Version} with its update"
                 : $"version {Version}";
         }

@@ -51,6 +51,10 @@ internal sealed record TitleRow(string Key, string Name, string Detail, long Inp
     /// <summary>There's an update to make part of it, which is what repacking gains anything from.</summary>
     public bool HasUpdate { get; init; }
 
+    /// <summary>The line under it where there's only room for a few words, as on a phone: whether its update is in it, without which version
+    /// it is, which its page says. Empty where it's the same as <see cref="Detail"/>.</summary>
+    public string ShortDetail { get; init; } = "";
+
     /// <summary>A game laid out in folders, which is built into an NSP rather than converted, and is already as extracted as it gets.</summary>
     public bool IsFolder { get; init; }
 
@@ -1622,7 +1626,8 @@ internal sealed class Session : IUiSink, IDisposable
                 // A copy made since 1.5 says what the game came to before, so how much smaller it is.
                 long smaller = compressed ? jobs.Sum(j => CopyMark.In(j) is { } mark ? Math.Max(0, mark.OriginalBytes - j.InputBytes) : 0) : 0;
                 string what = !main.IsBaseGame ? "" : compressed || main.IsOwnOutput
-                    ? $"compressed, version {main.Version}" + (smaller > 0 ? $", {ProgressReporter.Format(smaller)} smaller" : "") : main.Detail;
+                    ? "compressed" + (smaller > 0 ? $", {ProgressReporter.Format(smaller)} smaller" : "") : main.Detail;
+                string shortWhat = !main.IsBaseGame ? "" : compressed || main.IsOwnOutput ? "compressed" : main.Update is not null ? "with its update" : main.Detail;
                 // An NSZ or XCZ counts at what it takes installed as it is, which any installer unpacks it to, as what's made of it goes on the
                 // console compressed as it is. Its files are smaller than that, which the row says.
                 long fileBytes = jobs.Sum(j => j.InputBytes);
@@ -1630,11 +1635,13 @@ internal sealed class Session : IUiSink, IDisposable
                 long counted = packed ? jobs.Sum(j => Analyzer.IsPacked(j) ? CopyMark.InstalledBytes(j) : j.InputBytes) : fileBytes;
                 string packedAs = !packed ? "" : $"{ProgressReporter.Format(fileBytes)} packed as {(paths.Any(p => p.EndsWith(".xcz", StringComparison.OrdinalIgnoreCase)) ? "XCZ" : "NSZ")}";
                 string detail = string.Join(", ", new[] { what, dlc == 0 ? "" : $"{dlc} DLC", packedAs }.Where(s => s.Length > 0));
+                string shortDetail = string.Join(", ", new[] { shortWhat, dlc == 0 ? "" : $"{dlc} DLC" }.Where(s => s.Length > 0));
                 var rowNotes = jobs.SelectMany(j => j.IsBaseGame || j.Notes.Count == 0 ? j.Notes : j.Notes.Select(n => $"DLC {j.Main.Meta.TitleId:X16}: {n}")).ToArray();
                 var row = new TitleRow(key, main.IsBaseGame ? main.DisplayName : DlcName(main), detail, counted, paths)
                 {
                     PackedBytes = packed ? fileBytes : 0,
                     HasUpdate = main.Update is not null,
+                    ShortDetail = shortDetail == detail ? "" : shortDetail,
                     Icon = jobs.Select(j => j.Icon).FirstOrDefault(i => i is not null),
                     Notes = rowNotes,
                     AlreadyCompressed = compressed,
@@ -1648,7 +1655,7 @@ internal sealed class Session : IUiSink, IDisposable
                 if (!CompressingLocked() && NothingToGainRepacked(row) && !PickedOnItsOwnLocked(row))
                     row = row with { Selected = false, BelowMinimum = "nothing to gain: no update to make part of it" };
                 if (previous.TryGetValue(key, out var known))
-                    row = known with { Name = row.Name, Detail = row.Detail, InputBytes = row.InputBytes, PackedBytes = row.PackedBytes, Files = paths, Icon = row.Icon, Notes = rowNotes, AlreadyCompressed = compressed, Smaller = row.Smaller };
+                    row = known with { Name = row.Name, Detail = row.Detail, ShortDetail = row.ShortDetail, InputBytes = row.InputBytes, PackedBytes = row.PackedBytes, Files = paths, Icon = row.Icon, Notes = rowNotes, AlreadyCompressed = compressed, Smaller = row.Smaller };
                 _rows.Add(row);
                 _jobs[key] = jobs;
             }

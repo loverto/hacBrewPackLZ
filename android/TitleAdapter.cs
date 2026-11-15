@@ -131,7 +131,8 @@ internal sealed class TitleAdapter(MainActivity screen) : BaseAdapter
                 : why.StartsWith("compressed by its developer") ? "Compressed by its developer"
                 : why.StartsWith("already compressed") ? "Already compressed" : "Nothing to gain"
             : row.NotSure ? "Not sure yet, may save more"
-            : Capitalized(row.Detail);
+            // The phone has room for a few words: which version it is goes on the game's page.
+            : Capitalized(row.ShortDetail.Length > 0 ? row.ShortDetail : row.Detail);
         int start = line.Length() + 4;
         line.Append((isSize || knownBefore ? "  \u2192  " : "  \u00B7  ") + rest);
         Color restColor = failed ? p.Bad : after.Length > 0 ? afterColor : OnDone ? developer ? p.Good : p.SubText
