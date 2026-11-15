@@ -2,6 +2,14 @@
 
 Newest first. Each release's page on [GitLab](https://gitlab.com/ismaellozanoperezserrano/hacbrewpacklz/-/releases) has its downloads.
 
+## 1.5.0, 2026-11-15
+
+- Smaller games: what a game holds more than once is stored once.
+- Each game says what it's sure to save, and Thorough analysis reads every game in full before anything is compressed. To do and Done say what's worth it, and why.
+- An update installed over a compressed game, or given with it, is made part of it, usually without the original game.
+- The Android app. Details, Look inside, Check for damage, Help and Report a problem in every version.
+- Switch: an overview of the space you can free, game cards, and safer writing to the SD card.
+
 ## 1.4.3, 2026-11-03
 
 - Switch: Restart now opens the new version after an update.
