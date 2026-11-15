@@ -700,6 +700,7 @@ App::Snapshot App::snapshot() {
     s.cut = _cut;
     s.fitCut = _fitCut;
     s.crowded = _crowded;
+    s.headings = _headings;
     s.lettersForIcons = _lettersForIcons;
     for (auto& item : _options)
         s.options.push_back(item.label + ": " + item.value());

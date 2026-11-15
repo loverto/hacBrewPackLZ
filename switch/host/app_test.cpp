@@ -2773,7 +2773,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         return g_failures > 0 ? 1 : 0;
     }
 
-    // Done, after compressing the games, for pictures of the ways of showing it being tried out (HBP_DONE_STYLE).
+    // Done, after compressing the games: what each was, what it takes and what was freed.
     if (getenv("HBP_TEST_ONLY_DONE")) {
         auto console = freshConsole();
         HostPlatform platform(root, keys, console.get());
@@ -2792,7 +2792,10 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         for (int i = 0; i < 3 && app.snapshot().views[0] != "Done"; i++)
             person.press(app.snapshot().views[0] == "Everything" ? ButtonLeft : ButtonRight);
         person.settle();
-        person.shot(std::string("proto_done_") + (getenv("HBP_DONE_STYLE") ? getenv("HBP_DONE_STYLE") : "0"));
+        person.shot("done");
+        auto headings = app.snapshot().headings;
+        report("Done says what each was, what it takes now and what was freed", headings == std::vector<std::string>{"Was", "Now", "Freed"},
+               headings.empty() ? std::string("no headings") : headings[0] + ", " + (headings.size() > 1 ? headings[1] : ""));
         report("Done shows the compressed games", app.snapshot().views[0] == "Done" && !app.snapshot().rows.empty(), app.snapshot().views[0]);
         printf("%d passed, %d failed\n", g_passes, g_failures);
         return g_failures > 0 ? 1 : 0;

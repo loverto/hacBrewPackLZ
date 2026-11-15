@@ -244,6 +244,8 @@ public:
         std::vector<std::string> fitCut;
         /// Words that ran into the bar beside them on the last frame, which should never happen.
         std::vector<std::string> crowded;
+        /// The list's column headings on the last frame, left to right.
+        std::vector<std::string> headings;
         /// Games drawn with their letters on the last frame though they have an icon, which should never happen either.
         std::vector<std::string> lettersForIcons;
         std::string updateState;
@@ -907,6 +909,7 @@ private:
     std::vector<std::string> _cut;
     std::vector<std::string> _fitCut;
     std::vector<std::string> _crowded;
+    std::vector<std::string> _headings;
     /// Games that have an icon but got their letters instead, on the frame being drawn, which should never happen.
     std::vector<std::string> _lettersForIcons;
     void noteStepLocked(const char* label);
@@ -1634,10 +1637,6 @@ private:
     double _cardShareShown[2] = {-1, -1};
     /// Where the filled-in view is on its way to, on each list.
     double _viewShown[2] = {-1, -1};
-    /// A way of showing Done being tried out, for the tests' pictures only (HBP_DONE_STYLE): 0 is what's built. 1 shows each game's size on one
-    /// scale for the list, and what compressing freed as a lighter part where it used to reach. _doneMost is the scale's end.
-    int _doneStyle = 0;
-    i64 _doneMost = 0;
     double _lastWorkDraw = 0;
     std::atomic<bool> _dirty{true};
     bool _quit = false;

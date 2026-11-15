@@ -340,8 +340,6 @@ void App::start() {
     }
     // Something goes on the screen first, which takes only the fonts and whether it's dark.
     _platform.loadFonts(_font);
-    if (const char* style = getenv("HBP_DONE_STYLE"))
-        _doneStyle = atoi(style);
     _mono.addFace(InconsolataRegular, InconsolataRegularSize);
     _platform.loadFonts(_mono);
     _dark = _platform.prefersDark();

@@ -131,6 +131,7 @@ void App::draw(Canvas& c) {
     _cut.clear();
     _fitCut.clear();
     _crowded.clear();
+    _headings.clear();
     setCutLog(&_fitCut);
     _lettersForIcons.clear();
     if (drawOverDialogBehind(c))
@@ -576,6 +577,7 @@ void App::drawColumns(Canvas& c, const std::vector<Row*>& rows) {
     if (rows.empty())
         return;
     auto column = [&](float right, const char* label, bool sorted) {
+        _headings.push_back(label);
         if (!sorted) {
             c.textRight(_font, right, Baseline, label, Size, t.dim);
             return;
@@ -587,11 +589,12 @@ void App::drawColumns(Canvas& c, const std::vector<Row*>& rows) {
     // Where what's saved is an estimate, it's what each is sure to save, and the column says so.
     bool atLeast = std::any_of(rows.begin(), rows.end(), [](const Row* r) { return r->hasEstimate && r->state != RowState::Done && r->estimate.atLeast(); });
     // On Done, nothing is still to come: there's what each takes, and what compressing it freed.
+    // On Done, what each was, what it takes now and what was freed, in the places To do has what it takes, what it'll come to and what
+    // it'll save.
     bool done = _view[_tab] == View::Done;
-    column(NowRight, "Now", _settings.sort == 1);
-    if (!done || _doneStyle == 0)
-        column(AfterRight, "After", false);
-    column(done && _doneStyle == 1 ? BarRight : SavedRight, done ? "Freed" : atLeast ? "Saves at least" : "Saved", _settings.sort == 0);
+    column(NowRight, done ? "Was" : "Now", !done && _settings.sort == 1);
+    column(AfterRight, done ? "Now" : "After", done && _settings.sort == 1);
+    column(SavedRight, done ? "Freed" : atLeast ? "Saves at least" : "Saved", _settings.sort == 0);
 }
 
 App::ShownRow App::shownLocked(const Row& row) const {
@@ -771,32 +774,28 @@ void App::drawRow(Canvas& c, const Row& row, int y) {
     c.textFit(_font, TextX, mid + 18, shown.second, 14.5f, TextW, kinds[shown.secondKind]);
 
     float number = mid + 6;
-    c.textRight(_font, NowRight, number, shown.now, 16.5f, main);
+    bool onDone = _view[row.tab] == View::Done && row.state != RowState::Working && shown.status != "Ready to install";
+    if (!onDone)
+        c.textRight(_font, NowRight, number, shown.now, 16.5f, main);
 
-    // On Done: what compressing it freed, and its tick when it's compressed, and nothing about what it would save.
-    if (_view[row.tab] == View::Done && row.state != RowState::Working && shown.status != "Ready to install") {
-        if (_doneStyle == 1) {
-            // Tried out: what it takes, on one scale for the list, and what compressing freed, lighter, where it used to reach.
-            i64 freed = shown.freed ? std::max<i64>(row.freed, row.hasEstimate ? row.estimate.freedBytes : 0) : 0;
-            int x0 = NowRight + 28, width = BarRight - 118 - x0;
-            int takes = std::max(8, (int)(width * (double)row.now / (double)_doneMost));
-            int was = std::max(takes, (int)(width * (double)(row.now + freed) / (double)_doneMost));
-            if (freed > 0)
-                c.fillRound(Rect{x0, (int)mid - 4, was, 8}, 4, t.accent.withAlpha(80));
-            c.fillRound(Rect{x0, (int)mid - 4, takes, 8}, 4, compressed ? t.accent : t.used);
-            if (freed > 0)
-                c.textRight(_font, (float)BarRight, number, "\xE2\x88\x92" + formatSize(freed), 16.5f, t.accent, true);
-            return;
+    // On Done: what it was, what it takes now and what compressing it freed, with the bar To do has for what it will come to. A copy whose
+    // size before isn't known, such as one an older version made, says so; one settled there without being compressed freed nothing.
+    if (onDone) {
+        i64 freed = shown.freed ? std::max<i64>(row.freed, row.hasEstimate ? row.estimate.freedBytes : 0) : 0;
+        if (freed > 0) {
+            double kept = (double)row.now / (double)(row.now + freed);
+            c.textRight(_font, NowRight, number, formatSize(row.now + freed), 16.5f, main);
+            c.textRight(_font, AfterRight, number, shown.now, 16.5f, main);
+            c.textRight(_font, SavedRight, number, formatSize(freed), 16.5f, t.accent, true);
+            c.textRight(_font, BarRight, mid - 4, format("\xE2\x88\x92%.0f%%", (1 - kept) * 100), 16.5f, main);
+            drawShareBar(c, Rect{BarX, (int)(mid + 6), BarRight - BarX, 6}, kept, false);
+        } else {
+            c.textRight(_font, NowRight, number, compressed ? "Not known" : shown.now, 16.5f, compressed ? t.dim : main);
+            c.textRight(_font, AfterRight, number, shown.now, 16.5f, main);
+            c.textRight(_font, SavedRight, number, compressed ? "Not known" : "Nothing", 16.5f, t.dim);
         }
-        if (!shown.after.empty())
-            c.textRight(_font, AfterRight, number, shown.after, 16.5f, main);
-        if (shown.freed)
-            c.textRight(_font, SavedRight, number, shown.saved, 16.5f, t.accent, true);
-        if (compressed)
-            drawTick(c, BarRight - 13.0f, y + RowH / 2.0f, 13, true, true);
         return;
     }
-
     if (row.state == RowState::Working) {
         drawSpinner(c, AfterRight - 8.0f, y + RowH / 2.0f, 9);
         c.text(_font, AfterRight + 16.0f, number - 1, shown.status, 15, t.dim);
@@ -861,10 +860,6 @@ void App::drawMain(Canvas& c) {
         return;
     }
     auto rows = visibleRowsLocked(_tab);
-    // The end of Done's scale: the most any game on it takes, or took before compressing.
-    _doneMost = 1;
-    for (auto* row : rows)
-        _doneMost = std::max<i64>(_doneMost, row->now + std::max<i64>(row->freed, row->hasEstimate ? row->estimate.freedBytes : 0));
     drawColumns(c, rows);
 
     int count = (int)rows.size();
@@ -1452,7 +1447,21 @@ void App::drawFooter(Canvas& c, const std::vector<Row*>& rows) {
             second += (second.empty() ? "" : Dot) + std::string(a.measuring ? "Also measuring " : "Also analyzing ") + a.title;
         c.textFit(_font, Margin, Line2, second, 14.5f, Width, t.dim);
     } else if (!rows.empty()) {
-        c.text(_font, Margin, Line1, format("%d of %d ticked", ticked, (int)rows.size()), 17, t.text, true);
+        // On Done with nothing ticked, what compressing them came to, rather than how many are ticked.
+        int compressedCount = 0;
+        i64 freedAll = 0;
+        if (_view[_tab] == View::Done && ticked == 0) {
+            for (auto* row : rows) {
+                if (isCompressed(*row)) {
+                    compressedCount++;
+                    freedAll += std::max<i64>(row->freed, row->hasEstimate ? row->estimate.freedBytes : 0);
+                }
+            }
+        }
+        std::string first = compressedCount > 0
+            ? format("%d %s compressed", compressedCount, compressedCount == 1 ? "game" : "games") + (freedAll > 0 ? Dot + formatSize(freedAll) + " freed in all" : "")
+            : format("%d of %d ticked", ticked, (int)rows.size());
+        c.textFit(_font, Margin, Line1, first, 17, Width, t.text, true);
         std::string second;
         Color color = t.dim;
         bool frees = _tab == TabInstalled && replacesInstalled();
