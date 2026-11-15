@@ -177,7 +177,7 @@ The FS header's `CompressionInfo` (offset 0x178) points at the table, and the vi
 - A compressed block is at most 64 KiB on disk, which is why blocks are capped at 64 KiB.
 - Compressed blocks start on a 0x10 boundary.
 - Blocks that do not shrink are stored raw. Neighbouring raw blocks share one entry, because raw entries are random access and have no size limit.
-- Data held more than once is stored once: an entry for a place that holds it again points back at the very same LZ4 block, or at the raw bytes, stored before. Those places can be anywhere, and the blocks after one go on from where it ends, so most entries can start at places that aren't a multiple of 16. A Switch on 22.5.0 played a Minecraft copy laid out like that.
+- Data held more than once is stored once: an entry for a place that holds it again points back at the very same LZ4 block, or at the raw bytes, stored before. Those places can be anywhere, and the blocks after one go on from where it ends, so most entries can start at places that aren't a multiple of 16.
 - The all-zero entry type is not used. LZ4 handles zeros nearly as well, and it avoids an odd firmware path that requires such entries to have a non-zero physical size.
 
 Every compressed block is decoded again and compared with its input before it is accepted, so a compressor fault cannot alter game data.

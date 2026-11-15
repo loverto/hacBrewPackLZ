@@ -23,9 +23,7 @@ The lists come up straight away from what was there last time, and get brought u
 | A | Ticks or unticks a game |
 | X | Compresses what's ticked, after asking. It says Repack with compression off, and Install on Game files when they're installed, which compresses them as they're installed |
 | Y | Goes through ticking everything, nothing, or only what's worth it. The button's label says which is next |
-| ←, → | Go through what's to do, what's done, and everything on the list. The top of the list shows all three as one control, with how many games each has, and each can be tapped. The game you're on stays where it is on the screen, with the rest of the view around it. A view without it starts at its top. Pushed on the way up or down, as a stick often is going down a long list, they do nothing. Each list starts on what's to do every time the app opens |
-
-
+| ←, → | Go through what's to do, what's done, and everything on the list. The top of the list shows all three as one control, with how many games each has, and each can be tapped. The game you're on stays where it is on the screen, with the rest of the view around it. A view without it starts at its top. Pushed on the way up or down, as a stick often is going down a long list, they do nothing. Each list opens on the view it was last on |
 | + | The menu, in the middle of the screen |
 | B | Asks whether to quit, and A then does. Anywhere other than the lists, it goes back or up a folder |
 | L, R | Go between the overview and the lists |
@@ -171,7 +169,7 @@ make
 
 That gives `hacBrewPackLZ.nro`. Unlike libnx's template, the Makefile leaves exceptions and RTTI on, as the engine uses them.
 
-USB drives are read with [libusbhsfs](https://github.com/DarkMatterCore/libusbhsfs), [NTFS-3G](https://github.com/tuxera/ntfs-3g) and [lwext4](https://github.com/gkostka/lwext4), and the updater uses [curl](https://curl.se). libusbhsfs's source is in `third_party`, and the others come from [devkitPro's packages](https://github.com/devkitPro/pacman-packages). The first three are under the GPL, version 2 or later, which fits this tool's own GPL-2.0.
+USB drives are read with [libusbhsfs](https://github.com/DarkMatterCore/libusbhsfs), [NTFS-3G](https://github.com/tuxera/ntfs-3g) and [lwext4](https://github.com/gkostka/lwext4), and the updater and Report a problem use [curl](https://curl.se). libusbhsfs's source is in `third_party`, and the others come from [devkitPro's packages](https://github.com/devkitPro/pacman-packages). The first three are under the GPL, version 2 or later, which fits this tool's own GPL-2.0.
 
 ## Testing on a PC
 

@@ -39,7 +39,7 @@ It keeps itself up to date from then on.
 
 ## Installing from a PC
 
-Run **Send to Switch** in the PC version or the Android app. Its games come up on **Game files** on the Switch, over Wi-Fi when both are on the same network, or over a USB cable from Windows. Tick them and press X, which installs them, compressed as they go in. **Install games to**, in the settings, says whether they go on the SD card or the console.
+Run **Send to Switch** in the PC version or the Android app. Its games come up on **Game files** on the Switch, over Wi-Fi when both are on the same network, or over a USB cable from a PC. Tick them and press X, which installs them, compressed as they go in. **Install games to**, in the settings, says whether they go on the SD card or the console.
 
 ## Good to know
 
@@ -50,7 +50,7 @@ Run **Send to Switch** in the PC version or the Android app. Its games come up o
 - **It opens on the overview**, which says how much space you can free, and where: each place games go has a bar showing how full it is now and what compressing would free. Below that, each list has a card with what there is to do and a button that does it, such as **Compress 12 games**, beside **Choose games**, which opens the list. X does that button from anywhere on the card. The games that save the most are under it, and A opens the list on one.
 - **Analysis goes on by itself** while the app is open: after a quick first look at each game, it reads every game in full, writing nothing, the ones a first look isn't sure of first, so every figure ends up exact: to the byte for a game under 1 GB, and within a fraction of a percent for a bigger one. The overview says how far it's got and about how long that takes, at the speed your console reads, and it gives way to anything you start. Compressing does only the ticked games, and the ones not sure yet are ticked once they're measured to be worth it.
 - **Compressed games say what they freed**, and one compressed by a version before 1.5 stays under Done until compressing it again, smaller, as repeats are now stored once, is sure to be worth it. A game its developer compressed is measured too, and says what compressing it again saves, but it's only done if you tick it, as an update then needs its original game file.
-- **Each list starts on what's still to do**: what's worth compressing, and what isn't known yet. Installed games go once they're compressed, game files once they're installed, and a game measured to save less than the minimum, or with nothing to gain, is settled under Done, saying why. Left and right on the D-pad show what's done, or everything, and keep your place in the list.
+- **Each list starts on what's still to do**, and after that opens on the view you left it on. To do is what's worth compressing, and what isn't known yet. Installed games go once they're compressed, game files once they're installed, and a game measured to save less than the minimum, or with nothing to gain, is settled under Done, saying why. Left and right on the D-pad show what's done, or everything, and keep your place in the list.
 
 ## If something goes wrong
 

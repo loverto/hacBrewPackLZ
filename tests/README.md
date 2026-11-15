@@ -50,7 +50,7 @@ python tests\matrix.py batch analyze selection titles formats zstd engine diff o
 | `titles` | Names stored compressed in a `control.nacp`, as they can be since firmware 21, on both engines: every kind of Deflate block, languages the old format had no room for, damaged streams and formats nobody knows, and all the way through from folders to an NSP to the name it's listed under |
 | `formats` | `make_game_files.py` turns the generated titles into solid and block NSZ, XCI with and without a key area, and solid and block XCZ, using the real Zstandard library. Whatever form a game arrives in, the same NSP must come out byte for byte, the same files must be extracted, and damaged or cut short files must be refused |
 | `zstd` | The Zstandard decoder against files from the real library, covering every level, checksums, long distance matching, threads, several frames and many small blocks, whole and as a stream. Then damaged copies, which must be refused or decoded without crashing. Build `zstd_check` first |
-| `engine` | The C++ engine of the Switch version against this tool, on every format, level and block size: the same input has to give the same bytes, the same exact estimates and the same extracted files, and the same NSP has to come out of building from those files. Set `HBPTOOL` to its PC build, see `switch\README.md` |
+| `engine` | The C++ engine of the Switch version against this tool, on every format, level and block size: the same input has to give the same bytes, the same exact estimates and the same extracted files, and the same NSP has to come out of building from those files. Set `HBPTOOL` to its PC build, see `switch\DETAILS.md` |
 | `diff` | With `--nocompress`, every NCA is byte-identical to hacBrewPack's across its options. Input files stay untouched. The patched NPDM and NACP match hacBrewPack's, and NCA signature 2 verifies against the patched ACID key |
 | `options` | Crypto, key generation and title options work with compression on, and bad input is rejected cleanly |
 | `edges` | Empty RomFS, tiny files, all zeros, raw runs over the 64 MiB cap, Unicode names, 6000 files |
@@ -88,7 +88,7 @@ python tests\gui_drop.py <hacbrewpacklz-gui.exe> <folder with prod.keys> <small 
 
 `console_screen.py` opens the home screen in a real console window, drops a path on it, analyzes and compresses, and resizes the window from large to tiny, checking every time that nothing wrapped or reached the edge. With a big NSP, one that takes a while to compress, it stops a job part way through too. Every frame the program draws goes in a log (`HACBREWPACKLZ_SCREEN_LOG`), and no row may be cleared before it's written, as the row of a game being compressed flickered when it was. `gui_shots.py` walks through every window of the GUI with clicks sent directly to it, including a real job, Stop, and closing the window part way through, and saves a screenshot of each state to look over. The program must end with exit code 0 every time. `gui_drop.py` drags a file onto the GUI with a real OLE drag, which briefly moves the mouse pointer. They use temporary copies and their own settings, so they don't touch your files or your options.
 
-The Switch version has tests of its own, including one that pulls the plug at every step of replacing a game: see `switch\README.md`.
+The Switch version has tests of its own, including one that pulls the plug at every step of replacing a game: see `switch\DETAILS.md`.
 
 ## Reporting a problem
 
