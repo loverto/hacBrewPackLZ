@@ -93,7 +93,7 @@ static const char* plainForFileSystemCode(const std::string& failure) {
         if (code >= 4681 && code <= 4699)
             return "The SD card's file system is damaged. Check it on a PC.";
         if (code >= 4000 && code <= 4999)
-            return "The game's file is damaged.";
+            return "Damaged: dump or download it again.";
     }
     return nullptr;
 }
@@ -123,7 +123,7 @@ std::string plainReason(const std::string& failure) {
         return "This game's ticket is missing.";
     // A hash check that fails where an update is laid over its game can be either, as the failure says, so this says so too.
     if (has("doesn't belong to this base game"))
-        return "The game's file is damaged, or its update is for another version.";
+        return "Damaged, or its update is for another version: check both.";
     // An update over a game compressed or repacked with an earlier update in it and no map, which that update's file or the original game makes
     // up for (checkUpdateFits). A saved error from before can still say it "doesn't fit it by itself".
     if (has("in it already, so it doesn't have all of the original game") || has("doesn't fit it by itself"))
@@ -146,7 +146,7 @@ std::string plainReason(const std::string& failure) {
         return coded;
     if (has("damaged") || has("hash check failed") || has("doesn't match") || has("lies outside") || has("cut short") || has("BKTR") ||
         has("ended earlier than expected"))
-        return "The game's file is damaged.";
+        return "Damaged: dump or download it again.";
     return "Something went wrong. Its details say what.";
 }
 

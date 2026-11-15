@@ -538,7 +538,7 @@ def main():
         report('the next step is compressing it, said with its size', console.wait_for('Compress 1 game', 5), ' / '.join(console.rows()))
         time.sleep(0.5)
         rows = console.rows()
-        title_row = next((r for r in rows if 'base v' in r or 'DLC v' in r), '')
+        title_row = next((r for r in rows if 'version ' in r or 'DLC v' in r), '')
         report('the title is listed, ticked, with the pointer on it', '[x]' in title_row and '►' in title_row, ' / '.join(rows))
         report('the views are along the top, with how many each has', any('To do 1' in r and 'Done 0' in r and 'Everything 1' in r for r in rows), ' / '.join(rows))
         console.shot('home_title')

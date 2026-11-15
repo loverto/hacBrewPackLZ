@@ -285,7 +285,7 @@ public sealed class GameActivity : Activity
             items.Add(0, 1, 0, "Extract this game");
             items.Add(0, 2, 0, "Check this game for damage");
         }
-        items.Add(0, 3, 0, "Remove from the list");
+        items.Add(0, 3, 0, "Remove it from the list");
         menu.MenuItemClick += (_, e) =>
         {
             switch (e.Item!.ItemId)

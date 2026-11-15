@@ -754,7 +754,7 @@ internal sealed class MainWindow : AppWindow
         if (row.OutputPath is { } output)
             items.Add(("Show in folder", Glyph.FolderOpen, () => Explorer.Show(output)));
         if (free)
-            items.Add(("Remove from the list", Glyph.Close, () => _session.Remove(row)));
+            items.Add(("Remove it from the list", Glyph.Close, () => _session.Remove(row)));
         _ = new PopupList(this, at, items.ToArray());
     }
 

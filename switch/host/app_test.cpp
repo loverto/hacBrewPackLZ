@@ -1894,7 +1894,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
     auto plainReasons = [&] {
         const std::pair<const char*, const char*> seen[] = {
             {"f110b369185b0cf03a501931939e5dd1.nca section 1: hash check failed at offset 0x12e0000. The file is damaged. Dump or download it again, "
-             "and check that an update is for this game's version.", "The game's file is damaged."},
+             "and check that an update is for this game's version.", "Damaged: dump or download it again."},
             {"Couldn't create 'sdmc:/config/hacBrewPackLZ/analysis.txt' (2001-0123)", "The SD card stopped answering. Open the app again."},
             {"Couldn't create 'sdmc:/switch/hacBrewPackLZ/journal/journal.new' (2001-0106)", "The SD card was busy. Try again."},
             {"Couldn't write 'sdmc:/hacBrewPackLZ/x.nsp' (2002-4517). The system says the file system it was writing to is damaged, so nothing more "
@@ -1909,7 +1909,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             {"0100A00019C1A000 needs a title key, and its ticket isn't there", "This game's ticket is missing."},
             {"8d5340a7ab803fef0a84f3cb8da468fb.nca section 1: hash check failed at offset 0x20c96c000. The file is damaged, or this update doesn't belong "
              "to this base game. If the game was compressed with an earlier update in it before version 1.5, or its developer compressed it, the "
-             "original game is needed for this update.", "The game's file is damaged, or its update is for another version."},
+             "original game is needed for this update.", "Damaged, or its update is for another version: check both."},
             {"Program: the update needs a part of the original game that the compressed game doesn't have", "This update needs the original game."},
             {"Program: the update needs a part of the original game that the repacked game doesn't have", "This update needs the original game."},
             // An update that can't be made part of an installed game (checkUpdateFits), as it says it now.
@@ -1947,7 +1947,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             {"Couldn't open a game's record (2002-3201)", "There isn't enough memory."},
             {"Couldn't write the new copy (2002-3501)", "The console's own storage couldn't be reached. Restart it."},
             {"Couldn't read 'sdmc:/games/Game.nsp' (2002-4687)", "The SD card's file system is damaged. Check it on a PC."},
-            {"Couldn't read the installed game (2002-4517)", "The game's file is damaged."},
+            {"Couldn't read the installed game (2002-4517)", "Damaged: dump or download it again."},
             {"Couldn't rename 'sdmc:/games/a.nsp' (2002-0002)", "Something went wrong. Its details say what."},
             {"This console can't start compressed games yet, so nothing was changed. It needs sigpatches, and system version 12.0.0 or newer. The firmware reads /random.bin differently from what was written, so the original stays", "This console can't start compressed games yet."},
             {"This console can't start compressed games yet, so nothing was changed. It needs sigpatches, and system version 12.0.0 or newer. Couldn't mount the test copy (2002-4604)", "This console can't start compressed games yet."},
@@ -5056,7 +5056,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             person.waitUntilIdle();
             App::FullRow row = rowOf(app);
             report("a game that reads back damaged when it's read in full says so", row.state == "Failed" && !row.ticked, row.state + ": " + row.status);
-            report("in plain words on the list", row.second == "The game's file is damaged.", row.second);
+            report("in plain words on the list", row.second == "Damaged: dump or download it again.", row.second);
         }
         // Put right, as reinstalling the same update would, which doesn't change what the game is made of.
         flipProgram();

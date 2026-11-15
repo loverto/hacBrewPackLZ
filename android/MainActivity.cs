@@ -643,7 +643,7 @@ public sealed class MainActivity : Activity
                 var message = Look.Text(this, issue.Message, 15, Look.P.SubText);
                 message.SetTextIsSelectable(true);
                 body.AddView(message, Look.Fill(0, Look.Dp(6)));
-                Sheet.Show(this, body, ("Remove from the list", Style.Secondary, () => _session.Remove(issue)), ("Close", Style.Primary, null));
+                Sheet.Show(this, body, ("Remove it from the list", Style.Secondary, () => _session.Remove(issue)), ("Close", Style.Primary, null));
                 break;
         }
     }
@@ -671,7 +671,7 @@ public sealed class MainActivity : Activity
             items.Add(0, 5, 0, "Check this game for damage");
         }
         if (free)
-            items.Add(0, 6, 0, "Remove from the list");
+            items.Add(0, 6, 0, "Remove it from the list");
         menu.MenuItemClick += (_, e) =>
         {
             switch (e.Item!.ItemId)

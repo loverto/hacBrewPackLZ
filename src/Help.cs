@@ -67,7 +67,7 @@ internal static class Help
             : Has("not in your keys") || Has("not in the keyset") ? "Your keys are too old for this game."
             : Has("needs a title key") || Has("personalized ticket") ? "This game's ticket is missing."
             // A hash check that fails where an update is laid over its game can be either, as the failure says, so this says so too.
-            : Has("doesn't belong to this base game") ? "The game's file is damaged, or its update is for another version."
+            : Has("doesn't belong to this base game") ? "Damaged, or its update is for another version: check both."
             // A game compressed or repacked that doesn't have a part of the original an update reads. Before 1.5 the error said "the compressed
             // copy", which a saved error can still say.
             : Has("compressed game doesn't have") || Has("repacked game doesn't have") || Has("the compressed copy doesn't have") ? "This update needs the original game."
@@ -77,7 +77,7 @@ internal static class Help
             // The system's own code, where the words don't say.
             : FileSystemCodeReason(failure) is { } coded ? coded
             : Has("damaged") || Has("hash check failed") || Has("doesn't match") || Has("lies outside") || Has("cut short") || Has("BKTR")
-                || Has("ended earlier than expected") ? "The game's file is damaged."
+                || Has("ended earlier than expected") ? "Damaged: dump or download it again."
             : whereItSays is null ? "Something went wrong." : $"Something went wrong. {whereItSays}";
     }
 
@@ -102,7 +102,7 @@ internal static class Help
                 >= 3500 and <= 3999 => "The console's own storage couldn't be reached. Restart it.",
                 // The SD card's FAT itself, before the rest of what says data is corrupted.
                 >= 4681 and <= 4699 => "The SD card's file system is damaged. Check it on a PC.",
-                >= 4000 and <= 4999 => "The game's file is damaged.",
+                >= 4000 and <= 4999 => "Damaged: dump or download it again.",
                 _ => null,
             };
             if (said is not null)

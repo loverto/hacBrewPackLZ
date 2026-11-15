@@ -86,6 +86,9 @@ internal sealed class TitleJob
     /// <summary>The picture the Switch shows for it, as the JPEG it's kept as.</summary>
     public byte[]? Icon { get; init; }
 
+    /// <summary>The version the game shows people, such as 1.0.10, from its control data: the update's when it has one.</summary>
+    public string? DisplayVersion { get; init; }
+
     public bool IsBaseGame => Main.Meta.Type == Cnmt.MetaApplication;
 
     /// <summary>The game it's part of: itself for a base game, and the game a DLC is for.</summary>
@@ -111,13 +114,17 @@ internal sealed class TitleJob
             var meta = Main.Meta;
             if (!IsBaseGame)
                 return $"DLC v{meta.Version}";
+            // In the words the Switch app uses: the version people know the game by, and whether its update is in it.
             return Update is { } u
                 ? MadeHere
-                    ? $"compressed v{meta.Version} + update v{u.Meta.Version}, made one title"
-                    : $"base v{meta.Version} + update v{u.Meta.Version}, repacked as one title"
-                : $"base v{meta.Version}";
+                    ? $"compressed, version {Version} with its update"
+                    : $"version {Version} with its update"
+                : $"version {Version}";
         }
     }
+
+    /// <summary>The version people know the game by, or its number where its control data doesn't say.</summary>
+    public string Version => DisplayVersion ?? $"v{(Update ?? Main).Meta.Version}";
 
     public string Describe() => $"{DisplayName} [{Main.Meta.TitleId:X16}]: {Detail}";
 
@@ -806,8 +813,9 @@ internal sealed class TitleSet : IDisposable
             }
         }
 
-        var (name, icon, _) = ReadControl(contents);
-        return new TitleJob { Main = main, Update = update, Contents = contents, InputBytes = InputBytesOf(main, update), TitleName = name, Icon = icon, MadeHere = IsMadeHere(main) };
+        var (name, icon, displayVersion) = ReadControl(contents);
+        return new TitleJob { Main = main, Update = update, Contents = contents, InputBytes = InputBytesOf(main, update), TitleName = name, Icon = icon,
+            DisplayVersion = displayVersion is { Length: > 0 } ? displayVersion : null, MadeHere = IsMadeHere(main) };
     }
 
     /// <summary>The size of the files a title came from, or if a file holds other titles too, just this title's share of it.</summary>

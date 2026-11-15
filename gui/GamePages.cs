@@ -90,7 +90,7 @@ internal sealed class DetailsPage : Page
         var items = new List<(string, char, Action)>();
         if (Row(_session.Snapshot()) is { OutputPath: { } output })
             items.Add(("Show in folder", Glyph.FolderOpen, () => Explorer.Show(output)));
-        items.Add(("Remove from the list", Glyph.Close, () =>
+        items.Add(("Remove it from the list", Glyph.Close, () =>
         {
             if (Row(_session.Snapshot()) is { } row)
             {

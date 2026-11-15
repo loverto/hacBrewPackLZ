@@ -171,10 +171,10 @@ internal static class Program
         (string failure, string said)[] seen =
         [
             ("f110b369185b0cf03a501931939e5dd1.nca section 1: hash check failed at offset 0x12e0000. The file is damaged. Dump or download it again, " +
-             "and check that an update is for this game's version.", "The game's file is damaged."),
+             "and check that an update is for this game's version.", "Damaged: dump or download it again."),
             ("8d5340a7ab803fef0a84f3cb8da468fb.nca section 1: hash check failed at offset 0x20c96c000. The file is damaged, or this update doesn't belong " +
              "to this base game. If the game was compressed with an earlier update in it before version 1.5, or its developer compressed it, the " +
-             "original game is needed for this update.", "The game's file is damaged, or its update is for another version."),
+             "original game is needed for this update.", "Damaged, or its update is for another version: check both."),
             ("Program: the update needs a part of the original game that the compressed game doesn't have", "This update needs the original game."),
             ("Program: the update needs a part of the original game that the repacked game doesn't have", "This update needs the original game."),
             ("Program: the update needs a part of the original game that the compressed copy doesn't have", "This update needs the original game."),
@@ -185,7 +185,7 @@ internal static class Program
             ("0100A00019C1A000 needs a title key, and its ticket isn't there", "This game's ticket is missing."),
             ("There is not enough space on the disk.", "There isn't enough free space."),
             ("There isn't enough free memory to decode this file: it needs 2.00 GB", "There isn't enough memory."),
-            ("'Game.nsp' is cut short: a partition lies outside the file", "The game's file is damaged."),
+            ("'Game.nsp' is cut short: a partition lies outside the file", "Damaged: dump or download it again."),
             ("Cannot create 'E:\\\\out\\\\settings.txt' because a file or directory with the same name already exists.", "Something went wrong. The info button says what."),
             ("Couldn't open 'sdmc:/games/Game.nsp' (2002-0001)", "A file it needed isn't there any more."),
             ("Couldn't delete 'sdmc:/games/Game.nsp' (2002-0007)", "A file it needed was in use. Try again."),
@@ -196,7 +196,7 @@ internal static class Program
             ("Couldn't open a game's record (2002-3201)", "There isn't enough memory."),
             ("Couldn't write the new copy (2002-3501)", "The console's own storage couldn't be reached. Restart it."),
             ("Couldn't read 'sdmc:/games/Game.nsp' (2002-4687)", "The SD card's file system is damaged. Check it on a PC."),
-            ("Couldn't read the installed game (2002-4517)", "The game's file is damaged."),
+            ("Couldn't read the installed game (2002-4517)", "Damaged: dump or download it again."),
             ("Couldn't rename 'sdmc:/games/a.nsp' (2002-0002)", "Something went wrong. The info button says what."),
             ("This console can't start compressed games yet, so nothing was changed. It needs sigpatches, and system version 12.0.0 or newer. The firmware reads /random.bin differently from what was written, so the original stays", "This console can't start compressed games yet."),
             ("This console can't start compressed games yet, so nothing was changed. It needs sigpatches, and system version 12.0.0 or newer. Couldn't mount the test copy (2002-4604)", "This console can't start compressed games yet."),

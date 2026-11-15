@@ -1615,7 +1615,7 @@ internal sealed class Session : IUiSink, IDisposable
                 // A copy made since 1.5 says what the game came to before, so how much smaller it is.
                 long smaller = compressed ? jobs.Sum(j => CopyMark.In(j) is { } mark ? Math.Max(0, mark.OriginalBytes - j.InputBytes) : 0) : 0;
                 string what = !main.IsBaseGame ? "" : compressed || main.IsOwnOutput
-                    ? $"compressed, v{main.Main.Meta.Version}" + (smaller > 0 ? $", {ProgressReporter.Format(smaller)} smaller" : "") : main.Detail;
+                    ? $"compressed, version {main.Version}" + (smaller > 0 ? $", {ProgressReporter.Format(smaller)} smaller" : "") : main.Detail;
                 // An NSZ or XCZ counts at what it takes installed as it is, which any installer unpacks it to, as what's made of it goes on the
                 // console compressed as it is. Its files are smaller than that, which the row says.
                 long fileBytes = jobs.Sum(j => j.InputBytes);

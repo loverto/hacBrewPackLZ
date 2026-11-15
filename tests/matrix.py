@@ -783,7 +783,7 @@ def section_batch():
         # A base game cut down to what its update still reads from it, which has the same version as that update.
         sparse = os.path.join(d, 'base_sparse.nsp')
         rc, out = run([TOOL, 'analyze', '-k', KEYS, sparse, update])
-        report(f'{variant}: a cut down base game gets analyzed with its update', rc == 0 and 'repacked as one title' in out and 'section' not in out, out[-300:])
+        report(f'{variant}: a cut down base game gets analyzed with its update', rc == 0 and 'with its update' in out and 'section' not in out, out[-300:])
         rc, out = run([TOOL, 'convert', '-k', KEYS, sparse, update, '--nspdir', os.path.join(d, 'sparse_out'), '--verify'])
         names = os.listdir(os.path.join(d, 'sparse_out')) if rc == 0 else []
         report(f'{variant}: a cut down base game and its update become one NSP', rc == 0 and len(names) == 1 and 'OK: all checks passed' in out, names[0] if names else out[-400:])
@@ -847,7 +847,7 @@ def section_batch():
     made = os.listdir(os.path.join(d, 'drop')) if rc == 0 else []
     # These are the last variant's files, where the base is a compressed copy: known by what's in it, whatever its name, it's said to be
     # made one title with its update rather than repacked as one.
-    report('files with no command convert when nobody can answer the prompt', rc == 0 and len(made) == 1 and ('repacked as one title' in out or 'made one title' in out),
+    report('files with no command convert when nobody can answer the prompt', rc == 0 and len(made) == 1 and 'with its update' in out,
            out[-300:])
 
     # Slow settings, so the build is still running when it gets stopped.

@@ -832,7 +832,7 @@ def walk_failed(tool, keys, source, work):
             f.seek(size * tenth // 10)
             f.write(bytes([byte[0] ^ 0xFF]))
     write_settings()
-    fails(damaged, "The game's file is damaged.", 'a game whose file is damaged')
+    fails(damaged, "Damaged: dump or download it again.", 'a game whose file is damaged')
 
     # No folder can be made inside a file, which has nothing plainer to say than where to read it.
     nsp = os.path.join(folder, 'A Failing Game.nsp')
