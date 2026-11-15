@@ -24,6 +24,7 @@ switch-app:
   stage: build
   image: devkitpro/devkita64
   script:
-    # USB drives are read with NTFS and ext4, which libusbhsfs takes from these.
-    - dkp-pacman -Sy --noconfirm --needed switch-curl switch-ntfs-3g switch-lwext4
+    # The image has devkitPro's Switch libraries: curl for the network, and NTFS and ext4 for USB drives. devkitPro's own server
+    # turns builders like GitLab's away, so this only checks they're there.
+    - dkp-pacman -Q switch-curl switch-ntfs-3g switch-lwext4
     - make -C switch -j4
