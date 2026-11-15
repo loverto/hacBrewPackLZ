@@ -361,7 +361,8 @@ internal sealed class Session : IUiSink, IDisposable
             GamesShown view = ViewShownLocked();
             int done = _rows.Count(AlreadyDoneLocked);
             // What going through folders turned up that can't be used is only listed among everything, or with what's to do when asked for.
-            bool showUnusable = Settings.Get("--showunusable") == "1";
+            // With no game listed at all, they're shown anyway: hidden, they'd leave an empty list that says nothing about them.
+            bool showUnusable = Settings.Get("--showunusable") == "1" || _rows.Count == 0;
             var issues = _jobShown ? [] : _issues.Concat(_expansionIssues).Where(i => view == GamesShown.Everything || (view == GamesShown.ToDo && (showUnusable || !i.FoundInFolder))).ToArray();
             return new SessionSnapshot(_activity, shown.ToArray(), issues, _notes.Concat(_titleNotes).ToArray(), _log.ToArray(),
                 _progress, _keyProblem, _currentTitle, _currentIndex, _currentCount, _summary, _summaryLevel, _lastOutput, _updateNote, _sendWatch?.Snapshot(),

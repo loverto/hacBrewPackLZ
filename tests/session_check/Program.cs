@@ -93,6 +93,7 @@ internal static class Program
         Console.WriteLine($"Seed {seed}, starting with {Describe(session)}");
         CheckFailingJob(session);
         CheckEveryEstimate(session);
+        CheckUnusableAlone(session);
         int jobs = 0;
         for (int i = 1; i <= steps; i++)
         {
@@ -392,6 +393,35 @@ internal static class Program
                     $"it's {asked.InputBytes} bytes and its row says {asked.Estimate.OutputBytes}");
             }
         }
+    }
+
+    /// <summary>A folder holding only a file that can't be used, in a session of its own: the list says what's wrong with it, rather than
+    /// being empty as if nothing had been found, though such files found in folders are left out of To do.</summary>
+    private static void CheckUnusableAlone(Session running)
+    {
+        string folder = Path.Combine(s_work, "unusable only");
+        Directory.CreateDirectory(folder);
+        // The start of a real game file, cut short, as a download that stopped part way leaves it.
+        using (var whole = File.OpenRead(s_inputs[0]))
+        {
+            var start = new byte[Math.Min(700_000, whole.Length / 2)];
+            whole.ReadExactly(start);
+            File.WriteAllBytes(Path.Combine(folder, "Cut Short [0100ABCD00000000][v0].nsp"), start);
+        }
+        var lone = new Session();
+        Ui.Sink = lone;
+        lone.AddInputs([folder]);
+        WaitUntilIdle(lone);
+        // On To do, where such files found in folders are left out, and then back on the view that was saved.
+        var before = lone.Snapshot().View;
+        lone.SetView(GamesShown.ToDo);
+        var shown = lone.Snapshot();
+        lone.SetView(before);
+        lone.Dispose();
+        Ui.Sink = running;
+        Ui.Token = CancellationToken.None;
+        Report("a folder holding only a file that can't be used says so, rather than showing an empty list",
+            shown.Rows.Length == 0 && shown.Issues.Length == 1, $"{shown.Rows.Length} rows, {shown.Issues.Length} issues, on {shown.View}");
     }
 
     /// <summary>A new session with the same files and settings, analyzed as far as the running one was.</summary>
