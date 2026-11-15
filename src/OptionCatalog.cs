@@ -121,7 +121,7 @@ internal static class OptionCatalog
             CommandHelp = "Leave out games under 1 MB with no update or DLC, like shortcuts to homebrew apps (forwarders). On to begin with on the home screen and in the GUI",
         },
         new("--showunusable", "Hide files that can't be used", OptionKind.Toggle, 0,
-            "Leaves off what's to do what going through folders turned up that can't be used, like files that aren't games or can't be read. Everything, at the top of the list, still has them. A file added by itself always says what's wrong with it.")
+            "Files found in folders that aren't games, or can't be read, stay out of To do. Everything still lists them, at the top. A file you add by itself always says what's wrong with it.")
         {
             Inverted = true, CommandHelp = "On the home screen and in the GUI, list the files found in folders that can't be used",
         },

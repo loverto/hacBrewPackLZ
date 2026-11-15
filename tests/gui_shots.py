@@ -604,6 +604,8 @@ def walk_titles(tool, keys, nsp, extra):
     time.sleep(5)
     shot(window, 'titles')
     layout = Layout(window)
+    # Before Analyze, a game's figure says so in words, as a figure is never left blank.
+    report('a game not analyzed yet says Not yet', (layout.text('result_0') or '').endswith('|Not yet'), str(layout.text('result_0')))
     width, height = layout.size
 
     hover(window, width // 2, 62 + 34 + 28)
@@ -976,6 +978,9 @@ def walk_stop(tool, keys, large, work):
     click(window, *layout.compress())
     time.sleep(15)
     shot(window, 'progress')
+    report('during a job, Add, Options and the menu are hidden, not greyed out',
+           layout.text('add') is None and layout.text('options') is None and layout.text('more') is None,
+           f"{layout.text('add')} / {layout.text('options')} / {layout.text('more')}")
     said = layout.text('status') or ''
     report('what a job says below its name never parts a figure from its unit', bool(said) and not re.search(r'\d ', said), said)
     left = os.listdir(folder)

@@ -946,8 +946,9 @@ internal sealed partial class Tui
         // freed, "Nothing" alone would read as if it had saved nothing. The reason says why.
         Cells Nothing() => new(mark, Sgr.Accent, row.Name, nameStyle, reason, Sgr.Warn, row.Detail, now, now, on ? "" : Sgr.Dim,
             row.IsCompressed ? "Nothing more" : "Nothing", Sgr.Dim, null, "");
+        // Not analyzed yet: said in words, as a figure is never left blank.
         if (row.Estimate is not { } estimate)
-            return row.IsCompressed ? Nothing() : new Cells(mark, Sgr.Accent, row.Name, nameStyle, reason, Sgr.Warn, row.Detail, now, "", "", "", "", null, "");
+            return row.IsCompressed ? Nothing() : new Cells(mark, Sgr.Accent, row.Name, nameStyle, reason, Sgr.Warn, row.Detail, now, "", "", "Not yet", Sgr.Dim, null, "");
         // A first look can't vouch for it, so there's no figure to give until compressing has measured it.
         if (row.NotSure)
             return new Cells(mark, Sgr.Accent, row.Name, nameStyle, TitleRow.NotSureShort, Sgr.Dim, row.Detail, now, "", "", "", "", null, "");

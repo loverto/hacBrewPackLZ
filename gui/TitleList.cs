@@ -640,8 +640,9 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
         // Sure to save nothing: the size it stays at, and that in words, rather than 0% or a hair over its size. Beside what compressing it
         // freed, "Nothing" alone would read as if it had saved nothing.
         var nothing = (ProgressReporter.Format(row.InputBytes), p.SubText, row.IsCompressed ? "Nothing more" : "Nothing", p.SubText);
+        // Not analyzed yet: said in words, as a figure is never left blank.
         if (row.Estimate is not { } estimate)
-            return row.IsCompressed ? nothing : ("", p.Text, "", p.Text);
+            return row.IsCompressed ? nothing : ("", p.Text, "Not yet", p.SubText);
         // A first look can't vouch for it, so there's no figure to give until compressing has measured it.
         if (row.NotSure)
             return ("", p.Text, "Not sure", p.SubText);

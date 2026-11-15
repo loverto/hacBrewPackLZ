@@ -710,8 +710,9 @@ App::ShownRow App::shownLocked(const Row& row) const {
             shown.nothing = true;
         }
     } else if (!blocked && row.state != RowState::Failed) {
-        // Not looked at yet, so nothing is known about it.
-        shown.after = shown.saved = "\xE2\x80\x93";
+        // Not looked at yet, so nothing is known about it, which is said in words rather than left blank.
+        shown.saved = "Not yet";
+        shown.notSure = true;
     }
     return shown;
 }
@@ -1483,7 +1484,9 @@ void App::drawFooter(Canvas& c, const std::vector<Row*>& rows) {
     if (!rows.empty()) {
         hints.push_back({"A", "Tick", [this] { toggleRow(_focus[_tab]); }});
         hints.push_back({"Y", tickActionLabel(nextTickActionLocked()), [this] { cycleTicks(); }});
-        hints.push_back({"X", actionWord(), [this] { pressCompress(); }, ticked > 0});
+        // Only once something is ticked, rather than greyed out: the line above says to tick games.
+        if (ticked > 0)
+            hints.push_back({"X", actionWord(), [this] { pressCompress(); }});
     }
     hints.push_back({"+", "Menu", [this] { openMenu(); }});
     if (scanningThis)

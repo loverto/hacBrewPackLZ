@@ -347,7 +347,10 @@ internal sealed class MainWindow : AppWindow
 
         // An empty list is a drop area with the ways to add right in it, and needs nothing else.
         bool empty = _list.IsEmpty;
-        _add.Visible = !empty;
+        // While a job runs they can't be used, so they're not there rather than greyed out. Measuring gives way to them, so they stay.
+        bool held = busy && !(_state.Activity == SessionActivity.Measuring && !_state.ShowingJob);
+        _add.Visible = !empty && !held;
+        _options.Visible = _more.Visible = !held;
         // Only with something on the list to act on: a list with every game hidden just says so, with a way to show them.
         _barShown = _state.Rows.Length + _state.Issues.Length > 0 || busy && _state.Activity != SessionActivity.Reading;
 

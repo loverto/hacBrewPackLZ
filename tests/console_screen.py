@@ -540,6 +540,7 @@ def main():
         rows = console.rows()
         title_row = next((r for r in rows if 'version ' in r or 'DLC v' in r), '')
         report('the title is listed, ticked, with the pointer on it', '[x]' in title_row and '►' in title_row, ' / '.join(rows))
+        report('before Analyze, its figure says Not yet rather than being blank', 'Not yet' in title_row, title_row)
         report('the views are along the top, with how many each has', any('To do 1' in r and 'Done 0' in r and 'Everything 1' in r for r in rows), ' / '.join(rows))
         console.shot('home_title')
 
