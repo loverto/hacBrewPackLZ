@@ -731,12 +731,14 @@ void App::detailsOf(Inside& in, const Row& row) {
     }
     bool compressed = isCompressed(row);
 
+    // What's wrong comes first, in a few words with what to do.
+    DetailsSection wrong{"What's wrong"};
+    if (!in.problem.empty()) {
+        wrong.lines.push_back({"Opening it", "Couldn't be done", whyItFailed(in.problem)});
+        wrong.lines.back().bad = true;
+    }
     DetailsSection inIt{"What's in it"};
     std::string version = !displayVersion.empty() ? displayVersion : row.version;
-    if (!in.problem.empty()) {
-        inIt.lines.push_back({"Opening it", "Couldn't be done", whyItFailed(in.problem)});
-        inIt.lines.back().bad = true;
-    }
     if (main) {
         bool updated = main->update != nullptr;
         bool merged = !updated && main->main->meta.version > 0 && row.tab == TabInstalled;
@@ -762,9 +764,10 @@ void App::detailsOf(Inside& in, const Row& row) {
     if (row.tab == TabInstalled) {
         place.title = "On the console";
         i64 asSold = compressed && row.hasEstimate && row.estimate.freedBytes > 0 ? row.now + row.estimate.freedBytes : 0;
-        place.lines.push_back({"Takes", formatSize(row.now), asSold > 0 ? formatSize(asSold) + " as sold" : ""});
-        place.lines.push_back({"Where", row.storage == Storage::Nand ? "The console's own storage" : row.storage == Storage::Sd ? "SD card" : "The game card"});
-        place.lines.push_back({"Compressed", compressed ? (row.hasEstimate && row.estimate.byMakers ? "By its developer" : "Yes") : "Not yet"});
+        place.lines.push_back({"Where", row.storage == Storage::Nand ? "The console's own storage" : row.storage == Storage::Sd ? "SD card" : "The game card",
+                               asSold > 0 ? formatSize(asSold) + " as sold" : ""});
+        if (compressed && row.hasEstimate && row.estimate.byMakers)
+            place.lines.push_back({"Compressed", "By its developer"});
     } else {
         place.title = "The file";
         std::string ext = extensionOf(row.mainFile);
@@ -789,10 +792,13 @@ void App::detailsOf(Inside& in, const Row& row) {
         if (main->update)
             required = std::max(required, main->update->meta.requiredSystemVersion());
         u32 console = _platform.systemVersion();
-        needs.lines.push_back({"System", required == 0 ? std::string("Any version") : versionName(required) + " or newer",
-                               console >= (12u << 26) ? "Yours is " + versionName(console) : ""});
-        if (console >= (12u << 26) && required > console)
-            needs.lines.back().bad = true;
+        if (console >= (12u << 26) && required > console) {
+            wrong.lines.push_back({"System", "Needs " + versionName(required) + ", yours is " + versionName(console), "Update the console to play it"});
+            wrong.lines.back().bad = true;
+        } else {
+            needs.lines.push_back({"System", required == 0 ? std::string("Any version") : versionName(required) + " or newer",
+                                   console >= (12u << 26) ? "Yours is " + versionName(console) : ""});
+        }
         int generation = 0;
         bool rights = false;
         for (auto& content : main->contents) {
@@ -800,9 +806,11 @@ void App::detailsOf(Inside& in, const Row& row) {
             rights = rights || content.primary().hasRightsId();
         }
         bool ours = rights ? _keyset.titleKek(generation) != nullptr : _keyset.keyAreaKey(0, generation) != nullptr;
-        needs.lines.push_back({"Keys", "From system " + firstSystemWith(generation) + " on", ours ? "Yours are new enough" : "Yours are too old for it"});
-        needs.lines.back().bad = !ours;
-        needs.lines.push_back({"Ticket", !rights ? std::string("Not needed") : row.tab == TabInstalled ? std::string("On the console") : std::string("In the file")});
+        if (!ours) {
+            wrong.lines.push_back({"Keys", "Yours are too old: it needs keys from system " + firstSystemWith(generation) + " on",
+                                   "Update the console, then run Lockpick_RCM again"});
+            wrong.lines.back().bad = true;
+        }
     } else {
         needs.lines.push_back({"Not known", "It couldn't be opened to tell"});
     }
@@ -821,20 +829,16 @@ void App::detailsOf(Inside& in, const Row& row) {
             compressing.lines.push_back({"Done", "It's compressed already", "Installing it copies it across"});
     } else {
         compressing.title = "Compressing it";
-        if (row.hasEstimate && row.notSure) {
-            compressing.lines.push_back({"Saves", "Not sure yet", "Measuring it in full says"});
-        } else if (row.hasEstimate && row.estimate.sureSavedBytes() > 0 && row.belowMinimum.empty()) {
-            compressing.lines.push_back({"Saves", "At least " + formatSize(row.estimate.sureSavedBytes())});
-            compressing.lines.back().good = true;
-        } else if (row.hasEstimate) {
-            compressing.lines.push_back({"Saves", "Nothing worth it", row.belowMinimum});
-        } else {
-            compressing.lines.push_back({"Saves", "Not worked out yet"});
-        }
         if (_settings.compress)
             compressing.lines.push_back({"Then", "Needs sigpatches to start", "As every compressed game does"});
     }
-    in.sections = {inIt, place, needs, compressing};
+    // What's wrong goes at the top of what it needs, which then comes first, so the four boxes there's room for are enough.
+    if (!wrong.lines.empty()) {
+        wrong.lines.insert(wrong.lines.end(), needs.lines.begin(), needs.lines.end());
+        in.sections = {wrong, inIt, place, compressing};
+    } else {
+        in.sections = {inIt, place, needs, compressing};
+    }
 
     // The one figure that decides, on the left: what it's said to be, the figure, and a line saying what the figure is beside.
     in.share = -1;

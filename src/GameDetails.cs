@@ -18,9 +18,14 @@ internal static class GameDetails
     /// <param name="inside">The game opened, or null while it's opening, or when it couldn't be, which <paramref name="problem"/> then says why.</param>
     public static List<DetailsSection> Sections(TitleRow row, GameInside? inside, string? problem, bool compressing)
     {
-        var inIt = new DetailsSection("What's in it", []);
+        // What's wrong comes first, in a few words with what to do, with the full error under it.
+        var wrong = new DetailsSection("What's wrong", []);
         if (problem is not null)
-            inIt.Lines.Add(new("Opening it", "Couldn't be done", problem, Bad: true));
+            wrong.Lines.Add(new("Opening it", Help.PlainReason(problem, null), problem, Bad: true));
+        if (inside is { KeysNewEnough: false })
+            wrong.Lines.Add(new("Keys", $"Yours are too old: it needs keys from system {FirstSystemWith(inside.Generation)} on",
+                "Update the console's system, then run Lockpick_RCM again", Bad: true));
+        var inIt = new DetailsSection("What's in it", []);
         if (inside is not null)
         {
             string version = inside.DisplayVersion ?? $"v{inside.GameVersion}";
@@ -70,9 +75,6 @@ internal static class GameDetails
         if (inside is not null)
         {
             needs.Lines.Add(new("System", inside.RequiredSystem == 0 ? "Any version" : $"{VersionName(inside.RequiredSystem)} or newer"));
-            needs.Lines.Add(new("Keys", $"From system {FirstSystemWith(inside.Generation)} on", inside.KeysNewEnough ? "Yours are new enough" : "Yours are too old for it",
-                Bad: !inside.KeysNewEnough));
-            needs.Lines.Add(new("Ticket", inside.NeedsTicket ? "In the file" : "Not needed"));
         }
         else
         {
@@ -81,7 +83,7 @@ internal static class GameDetails
         if (row.IsCompressed && row.Estimate?.ByMakers != true)
             needs.Lines.Add(new("To start", "Sigpatches", "As every compressed game does"));
 
-        return [inIt, place, needs, Doing(row, compressing)];
+        return wrong.Lines.Count > 0 ? [wrong, inIt, place, needs, Doing(row, compressing)] : [inIt, place, needs, Doing(row, compressing)];
     }
 
     /// <summary>What compressing it does, or did, or with compression off, what a repack does.</summary>
@@ -99,14 +101,6 @@ internal static class GameDetails
             doing.Lines.Add(new("Done", "Compressed here", row.OutputPath is { } output ? Path.GetFileName(output) : "", Good: true));
         else if (row.IsCompressed)
             doing.Lines.Add(new("Done", estimate?.ByMakers == true ? "Its developer compressed it" : "It's compressed already", "Sent to the Switch, it installs as it is"));
-        else if (estimate is null)
-            doing.Lines.Add(new("Saves", "Not worked out yet"));
-        else if (row.NotSure)
-            doing.Lines.Add(new("Saves", "Not sure yet", "Thorough analysis measures it"));
-        else if (estimate.SureSavedBytes > 0 && row.BelowMinimum is null)
-            doing.Lines.Add(new("Saves", (estimate.AtLeast ? "At least " : "") + ProgressReporter.Format(estimate.SureSavedBytes), Good: true));
-        else
-            doing.Lines.Add(new("Saves", "Nothing worth it", Capitalized(row.BelowMinimum ?? "")));
         if (!row.IsCompressed && !row.IsDone(BatchMode.Convert))
             doing.Lines.Add(new("Then", "Needs sigpatches to start", "As every compressed game does"));
         return doing;

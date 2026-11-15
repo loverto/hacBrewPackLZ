@@ -2568,10 +2568,14 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         App::Snapshot s = app.snapshot();
         std::string facts = joinedUp(s.details);
         report("and says what's in it, where it is, what it needs and what compressing it does", ready && s.insideProblem.empty() &&
-               facts.find("What's in it: Game ID: ") != std::string::npos && facts.find("On the console: Takes: ") != std::string::npos &&
-               facts.find("What it needs: System: ") != std::string::npos && facts.find("Yours is 17.0.0") != std::string::npos &&
+               facts.find("What's in it: Game ID: ") != std::string::npos && facts.find("On the console: Where: ") != std::string::npos &&
+               facts.find("What's wrong: System: Needs ") != std::string::npos && facts.find("yours is 17.0.0") != std::string::npos &&
                (facts.find("Compressing it: ") != std::string::npos || facts.find("Updates: ") != std::string::npos), s.insideProblem + " " + facts);
         report("with the one figure that decides", s.detailsState.size() > 4, s.detailsState);
+        // The pretend console is on 17.0.0 and the game needs newer: that comes first, with what to do, and the size isn't said again.
+        report("what's wrong comes first, with what to do", facts.rfind("What's wrong: System: Needs ", 0) == 0 && facts.find("Update the console to play it") != std::string::npos,
+               facts.substr(0, 160));
+        report("and what it saves is said once, by the figure", facts.find("Compressing it: Saves") == std::string::npos && facts.find("Takes: ") == std::string::npos, facts);
         person.shot("real_details_installed");
 
         person.press(ButtonA);
