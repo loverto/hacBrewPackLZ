@@ -150,7 +150,7 @@ internal sealed class TitleAdapter(MainActivity screen) : BaseAdapter
         if (working)
             share = _state?.Progress is { Total: > 0 } step ? (double)step.Done / step.Total : 0;
         // On Done, what each game freed says it all, with no bar.
-        holder.Bar.Set(share, !shown ? p.Faint : working ? p.Accent : Look.SavingColor(share));
+        holder.Bar.Set(share, !shown ? p.Faint : working ? p.Accent : Look.SavingColor(share), row.Key);
         holder.Bar.Visibility = (isSize || working) && share > 0 && !OnDone ? ViewStates.Visible : ViewStates.Gone;
         return holder;
     }
@@ -333,15 +333,36 @@ internal sealed class TitleAdapter(MainActivity screen) : BaseAdapter
 internal sealed class ShareBar(Android.Content.Context context) : View(context)
 {
     private readonly Paint _paint = new(PaintFlags.AntiAlias);
-    private double _share;
+    private double _share, _shown;
     private Color _color;
+    private string? _key;
+    private Android.Animation.ValueAnimator? _glide;
 
-    public void Set(double share, Color color)
+    /// <summary>The bar of a game it showed already glides to its new figure, as on Windows and the Switch. Given another game, as the list
+    /// reuses it, it's there at once.</summary>
+    public void Set(double share, Color color, string? key = null)
     {
-        if (share == _share && color == _color)
+        bool same = key is not null && key == _key;
+        if (same && share == _share && color == _color)
             return;
-        _share = share;
+        _key = key;
         _color = color;
+        _glide?.Cancel();
+        if (same && share != _share && Android.Animation.ValueAnimator.AreAnimatorsEnabled())
+        {
+            double from = _shown;
+            _glide = Look.Move(along =>
+            {
+                _shown = from + (share - from) * along;
+                Invalidate();
+            });
+            _glide.Start();
+        }
+        else
+        {
+            _shown = share;
+        }
+        _share = share;
         Invalidate();
     }
 
@@ -350,9 +371,9 @@ internal sealed class ShareBar(Android.Content.Context context) : View(context)
         float radius = Height / 2f;
         _paint.Color = Look.P.Border;
         canvas.DrawRoundRect(0, 0, Width, Height, radius, radius, _paint);
-        if (_share <= 0)
+        if (_shown <= 0)
             return;
         _paint.Color = _color;
-        canvas.DrawRoundRect(0, 0, Math.Max(Height, (float)(Width * Math.Min(_share, 1))), Height, radius, radius, _paint);
+        canvas.DrawRoundRect(0, 0, Math.Max(Height, (float)(Width * Math.Min(_shown, 1))), Height, radius, radius, _paint);
     }
 }

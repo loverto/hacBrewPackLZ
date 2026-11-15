@@ -1,3 +1,4 @@
+using Android.Animation;
 using Android.Content;
 using Android.Content.Res;
 using Android.Graphics;
@@ -285,4 +286,86 @@ internal static class Look
     {
         public WindowInsets OnApplyWindowInsets(View view, WindowInsets insets) => apply(view, insets);
     }
+
+    /// <summary>A movement from 0 to 1 over as long as the view shown and a game's bar take on Windows and the Switch, slowing towards its end.
+    /// Android's own animation setting scales it, and with animations removed there's none: it's at its end at once.</summary>
+    public static ValueAnimator Move(Action<float> along)
+    {
+        var move = ValueAnimator.OfFloat(0f, 1f)!;
+        move.SetDuration(160);
+        move.SetInterpolator(new Android.Views.Animations.DecelerateInterpolator(1.5f));
+        move.Update += (_, e) => along(e.Animation.AnimatedFraction);
+        return move;
+    }
+}
+
+/// <summary>Behind the views, the filled box of the one shown, which slides to the next one shown, as on Windows and the Switch.</summary>
+internal sealed class ViewPill : Drawable
+{
+    private readonly Paint _fill = new(PaintFlags.AntiAlias), _edge = new(PaintFlags.AntiAlias);
+    private View? _to;
+    private RectF _from = new();
+    private float _along = 1;
+    private ValueAnimator? _slide;
+
+    public ViewPill()
+    {
+        _edge.SetStyle(Paint.Style.Stroke);
+        _edge.StrokeWidth = Math.Max(Look.Dp(1), 1);
+    }
+
+    /// <summary>To the view now shown: from where it was, if it was on the screen, and otherwise there at once.</summary>
+    public void MoveTo(View chip)
+    {
+        if (chip == _to)
+            return;
+        _slide?.Cancel();
+        bool from = _to is { Visibility: ViewStates.Visible, Width: > 0 } && ValueAnimator.AreAnimatorsEnabled();
+        if (from)
+            _from = Where();
+        _to = chip;
+        _along = from ? 0 : 1;
+        if (from)
+        {
+            _slide = Look.Move(along =>
+            {
+                _along = along;
+                InvalidateSelf();
+            });
+            _slide.Start();
+        }
+        InvalidateSelf();
+    }
+
+    /// <summary>Where it's drawn now: on its way, or on the view shown wherever that is, as its count changes its width.</summary>
+    private RectF Where()
+    {
+        var to = new RectF(_to!.Left, _to.Top, _to.Right, _to.Bottom);
+        if (_along >= 1)
+            return to;
+        float Mix(float a, float b) => a + (b - a) * _along;
+        return new RectF(Mix(_from.Left, to.Left), Mix(_from.Top, to.Top), Mix(_from.Right, to.Right), Mix(_from.Bottom, to.Bottom));
+    }
+
+    public override void Draw(Canvas canvas)
+    {
+        if (_to is not { Visibility: ViewStates.Visible, Width: > 0 })
+            return;
+        var box = Where();
+        float radius = box.Height() / 2;
+        // Greyed out with the views while they can't be used.
+        int alpha = (int)(255 * _to.Alpha);
+        _fill.Color = Look.P.Hover;
+        _fill.Alpha = _fill.Alpha * alpha / 255;
+        canvas.DrawRoundRect(box, radius, radius, _fill);
+        float half = _edge.StrokeWidth / 2;
+        box.Inset(half, half);
+        _edge.Color = Look.P.Accent;
+        _edge.Alpha = _edge.Alpha * alpha / 255;
+        canvas.DrawRoundRect(box, radius - half, radius - half, _edge);
+    }
+
+    public override int Opacity => (int)Format.Translucent;
+    public override void SetAlpha(int alpha) { }
+    public override void SetColorFilter(ColorFilter? colorFilter) { }
 }

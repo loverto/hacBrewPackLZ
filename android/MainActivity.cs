@@ -44,6 +44,7 @@ public sealed class MainActivity : Activity
     private readonly TextView[] _viewChips = new TextView[3];
     private static readonly GamesShown[] Views = [GamesShown.ToDo, GamesShown.Done, GamesShown.Everything];
     private View _chipsRow = null!;
+    private readonly ViewPill _viewPill = new();
     /// <summary>On a job's own view, what it's doing to how many games, in place of the views.</summary>
     private TextView _jobHeadline = null!;
     /// <summary>What an empty view says, in place of the list.</summary>
@@ -253,6 +254,9 @@ public sealed class MainActivity : Activity
             chips.AddView(chip, Look.Wrap(0, 0, Look.Dp(8)));
             _viewChips[i] = chip;
         }
+        // The one shown is filled in behind it, and slides to the next one shown.
+        chips.Background = _viewPill;
+        chips.LayoutChange += (_, _) => _viewPill.InvalidateSelf();
         part.AddView(chips, Look.Fill());
         _chipsRow = chips;
         _jobHeadline = Look.Text(this, "", 15, p.Text);
@@ -393,7 +397,9 @@ public sealed class MainActivity : Activity
             _viewChips[i].Text = $"{(Views[i] switch { GamesShown.Done => "Done", GamesShown.Everything => "Everything", _ => "To do" })} {s.CountOf(Views[i])}";
             _viewChips[i].SetTextColor(shown ? p.Text : p.SubText);
             _viewChips[i].SetTypeface(null, shown ? TypefaceStyle.Bold : TypefaceStyle.Normal);
-            _viewChips[i].Background = Look.Rounded(shown ? p.Hover : Color.Transparent, 18, shown ? p.Accent : p.StrongBorder);
+            _viewChips[i].Background = shown ? Look.Rounded(Color.Transparent, 18) : Look.Rounded(Color.Transparent, 18, p.StrongBorder);
+            if (shown)
+                _viewPill.MoveTo(_viewChips[i]);
             Look.Enable(_viewChips[i], !blocked);
             Show(_viewChips[i], s.ViewsOffered.Contains(Views[i]));
         }
