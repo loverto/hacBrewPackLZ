@@ -221,12 +221,13 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
             }
         }
         var header = new Rect(0, Bounds.Y, 0, S(HeaderHeight));
+        // On Done: what each was, what it takes now and what was freed, as on the Switch.
         if (columnNow > 0)
-            g.Text("Now", header with { X = columnNow, W = S(ColumnNow) }, Fonts.Small, p.Faint, TextFlags.Line | TextFlags.Right);
+            g.Text(OnDone ? "Was" : "Now", header with { X = columnNow, W = S(ColumnNow) }, Fonts.Small, p.Faint, TextFlags.Line | TextFlags.Right);
         // Extracting and checking change no game's size, so what each came to has no heading over it.
         bool sizeOnly = _job is { Kind: SessionActivity.Extracting or SessionActivity.Verifying };
         if (!sizeOnly)
-            g.Text("After", header with { X = columnAfter, W = S(ColumnAfter) }, Fonts.Small, p.Faint, TextFlags.Line | TextFlags.Right);
+            g.Text(OnDone ? "Now" : "After", header with { X = columnAfter, W = S(ColumnAfter) }, Fonts.Small, p.Faint, TextFlags.Line | TextFlags.Right);
         // Where what's saved is an estimate, it's what each is sure to save, and the column says so.
         if (columnSaved > 0 && !sizeOnly)
             g.Text(OnDone ? "Freed" : _rows.Any(r => r.State != RowState.Done && r.Estimate is { AtLeast: true }) ? "Saves at least" : "Saved", header with { X = columnSaved, W = S(ColumnSaved) },
@@ -353,7 +354,7 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
 
         var numbers = new Rect(0, r.Y, 0, r.H);
         if (columnNow > 0)
-            g.Text(ProgressReporter.Format(row.InputBytes), numbers with { X = columnNow, W = S(ColumnNow) }, Fonts.Body, p.SubText, TextFlags.Line | TextFlags.Right);
+            g.Text(Was(row), numbers with { X = columnNow, W = S(ColumnNow) }, Fonts.Body, p.SubText, TextFlags.Line | TextFlags.Right);
 
         var (after, afterColor, saved, savedColor) = Result(row);
         bool shown = row.Selected || _job is not null;
@@ -634,9 +635,11 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
             case RowState.Done:
                 return (ProgressReporter.Format(row.OutputBytes), p.Good, Percent(row.InputBytes, row.OutputBytes), p.Good);
         }
-        // On Done, what compressing it freed, when it's known, as on the Switch, and nothing about what it would save.
+        // On Done, what it takes and what compressing it freed, as on the Switch: in words where that isn't known, or where it was settled there
+        // without being compressed.
         if (OnDone)
-            return (ProgressReporter.Format(row.InputBytes), p.SubText, row.Estimate is { FreedBytes: > 0 } freed ? ProgressReporter.Format(freed.FreedBytes) : "", p.Good);
+            return row.Estimate is { FreedBytes: > 0 } freed ? (ProgressReporter.Format(row.InputBytes), p.Text, ProgressReporter.Format(freed.FreedBytes), p.Good)
+                : (ProgressReporter.Format(row.InputBytes), p.Text, row.IsCompressed ? "Not known" : "Nothing", p.SubText);
         // Sure to save nothing: the size it stays at, and that in words, rather than 0% or a hair over its size. Beside what compressing it
         // freed, "Nothing" alone would read as if it had saved nothing.
         var nothing = (ProgressReporter.Format(row.InputBytes), p.SubText, row.IsCompressed ? "Nothing more" : "Nothing", p.SubText);
@@ -652,6 +655,11 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
         string approximately = estimate.MarginBytes > 0 ? "~" : "";
         return (approximately + ProgressReporter.Format(estimate.MostBytes), p.Text, Percent(estimate.InputBytes, estimate.MostBytes), estimate.SavedBytes >= 0 ? p.Good : p.Warn);
     }
+
+    /// <summary>The first figure: what it takes, or on Done what it took before compressing, when that's known.</summary>
+    private string Was(TitleRow row) => !OnDone || row.State == RowState.Done ? ProgressReporter.Format(row.InputBytes)
+        : row.Estimate is { FreedBytes: > 0 } freed ? ProgressReporter.Format(row.InputBytes + freed.FreedBytes)
+        : row.IsCompressed ? "Not known" : ProgressReporter.Format(row.InputBytes);
 
     /// <summary>The list shows Done, where each game says what's become of it.</summary>
     private bool OnDone => _view == GamesShown.Done && _job is null;
