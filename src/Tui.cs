@@ -836,40 +836,43 @@ internal sealed partial class Tui
                 rows.Add(GameRow(c, width, IssueCells(s.Issues[i - s.Rows.Length], chosen), "", chosen));
         }
 
-        void Block(List<string> lines, string style)
-        {
-            if (lines.Count == 0 || rows.Count >= bottom - 1)
-                return;
-            rows.Add("");
-            foreach (string text in lines.TakeWhile(_ => rows.Count < bottom))
-                rows.Add(new Line(width).To(Margin).Add(text, style).ToString());
-        }
         if (anySaid && rows.Count < bottom - 1)
         {
             rows.Add("");
-            var below = BelowRow(s, _selected, width);
-            for (int i = 0; i < Math.Min(below.Count, NotesRoom) && rows.Count < bottom; i++)
-            {
-                var (text, style) = below[i];
-                var line = new Line(width).To(Margin);
-                if (i == NotesRoom - 1 && below.Count > NotesRoom)
-                {
-                    // The start of what's left, as far as it goes, and where the rest is.
-                    const string Rest = " shows all of it";
-                    int room = Math.Max(width - Margin * 2 - Terminal.DisplayWidth(Rest) - 3, 1);
-                    string start = Terminal.Fit(text, room - 1);
-                    if (!start.EndsWith(Terminal.Ellipsis))
-                        start += Terminal.Ellipsis;
-                    line.Add(start, style).Add("  ").Add("I", Sgr.Accent).Add(Rest, Sgr.Dim);
-                }
-                else
-                {
-                    line.Add(text, style);
-                }
-                rows.Add(line.ToString());
-            }
+            rows.AddRange(UpTo(BelowRow(s, _selected, width), Math.Min(NotesRoom, bottom - rows.Count), width, "I"));
         }
-        Block(general, Sgr.Dim);
+        if (general.Count > 0 && rows.Count < bottom - 1)
+        {
+            rows.Add("");
+            foreach (string text in general.TakeWhile(_ => rows.Count < bottom))
+                rows.Add(new Line(width).To(Margin).Add(text, Sgr.Dim).ToString());
+        }
+    }
+
+    /// <summary>As many of the lines as there's room for. When some don't fit, the last one there is the start of it and the key that shows
+    /// all of it, so nothing is cut off without a word.</summary>
+    private static List<string> UpTo(List<(string text, string style)> lines, int room, int width, string key)
+    {
+        const string Rest = " shows all of it";
+        var rows = new List<string>();
+        for (int i = 0; i < Math.Min(lines.Count, room); i++)
+        {
+            var (text, style) = lines[i];
+            var line = new Line(width).To(Margin);
+            if (i == room - 1 && lines.Count > room)
+            {
+                string start = Terminal.Fit(text, Math.Max(width - Margin * 2 - Terminal.DisplayWidth(Rest) - 4, 1));
+                if (!start.EndsWith(Terminal.Ellipsis))
+                    start += Terminal.Ellipsis;
+                line.Add(start, style).Add("  ").Add(key, Sgr.Accent).Add(Rest, Sgr.Dim);
+            }
+            else
+            {
+                line.Add(text, style);
+            }
+            rows.Add(line.ToString());
+        }
+        return rows;
     }
 
     /// <summary>How many lines below the list are for the game the pointer's on.</summary>
@@ -1153,8 +1156,7 @@ internal sealed partial class Tui
         if (below.Count > 0 && rows.Count < footer - 1)
         {
             rows.Add("");
-            foreach (var (text, style) in below.TakeWhile(_ => rows.Count < footer))
-                rows.Add(new Line(width).To(Margin).Add(text, style).ToString());
+            rows.AddRange(UpTo(below, footer - rows.Count, width, "D"));
         }
 
         Pad(rows, footer);

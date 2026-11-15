@@ -698,6 +698,10 @@ def main():
             console.resize(width, height)
             check_layout(console, 'finished job', ['hacBrewPackLZ'])
             console.shot(f'job_finished_{width}x{height}')
+            # What's said about the job is all there, or ends in where the rest is: never cut off without a word.
+            said = ' '.join(' '.join(console.rows()).split())
+            report(f'at {width}x{height}, what the job says is all there or says where the rest is',
+                   'they come out as one title' in said or 'D shows all of it' in said, ' / '.join(console.rows()))
         console.resize(900, 500)
         made = [f for f in os.listdir(work) if '[LZ4]' in f and f.endswith('.nsp')]
         report('the compressed NSP is beside the input', len(made) == 1, str(os.listdir(work)))
