@@ -10,8 +10,8 @@ namespace HacBrewPackLz;
 /// </summary>
 internal static class ReportSender
 {
-    /// <summary>Where reports go. Until the service is set up, it's empty, and reports are saved as files.</summary>
-    public const string ServiceUrl = "";
+    /// <summary>Where reports go: the report service in report-service/. With no address, reports are saved as files.</summary>
+    public const string ServiceUrl = "https://hacbrewpacklz-reports.hacbrewpacklz.workers.dev";
 
     /// <summary>Somewhere else to send them, for testing, or "none" for nowhere, so a test never reaches the real service.</summary>
     private static string Address => Environment.GetEnvironmentVariable("HACBREWPACKLZ_REPORT_SITE") is { Length: > 0 } test ? (test == "none" ? "" : test) : ServiceUrl;

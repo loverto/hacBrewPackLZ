@@ -357,8 +357,8 @@ void App::showHelpTopic(size_t index) {
 
 namespace app {
 
-/// Where reports go. Until the report service is set up, it's empty, and reports are saved on the SD card, as they always were.
-constexpr const char* ReportServiceUrl = "";
+/// Where reports go: the report service in report-service/. With no address, reports are saved on the SD card.
+constexpr const char* ReportServiceUrl = "https://hacbrewpacklz-reports.hacbrewpacklz.workers.dev";
 
 /// Somewhere else to send them, for testing, or "none" for nowhere.
 std::string reportAddress() {
