@@ -449,17 +449,18 @@ internal sealed partial class Tui
     }
 
     /// <summary>Where what's saved is an estimate, it's what each is sure to save, and the column says so.</summary>
-    private static string HeadingRow(Columns c, int width, bool atLeast = false, bool sizeOnly = false)
+    private static string HeadingRow(Columns c, int width, bool atLeast = false, bool sizeOnly = false, bool done = false)
     {
         var line = new Line(width);
+        // On Done: what each was, what it takes now and what was freed, as on the Switch and in the Windows app.
         if (c.ShowNow)
-            line.To(c.NowEnd - 3).Add("Now", Sgr.Faint);
+            line.To(c.NowEnd - 3).Add(done ? "Was" : "Now", Sgr.Faint);
         // Extracting and checking change no game's size, so there's nothing to go under After and Saved.
         if (sizeOnly)
             return line.ToString();
-        line.To(c.AfterEnd - 5).Add("After", Sgr.Faint);
+        line.To(c.AfterEnd - (done ? 3 : 5)).Add(done ? "Now" : "After", Sgr.Faint);
         if (c.ShowSaved)
-            line.To(c.SavedEnd - (atLeast ? 8 : 5)).Add(atLeast ? "At least" : "Saved", Sgr.Faint);
+            line.To(c.SavedEnd - (done ? 5 : atLeast ? 8 : 5)).Add(done ? "Freed" : atLeast ? "At least" : "Saved", Sgr.Faint);
         return line.ToString();
     }
 
@@ -815,7 +816,7 @@ internal sealed partial class Tui
         _selected = Math.Clamp(_selected, 0, Math.Max(count - 1, 0));
         rows.Add(ViewsLine(s, width));
         rows.Add("");
-        rows.Add(HeadingRow(c, width, s.Rows.Any(r => r.State != RowState.Done && r.Estimate is { AtLeast: true })));
+        rows.Add(HeadingRow(c, width, s.Rows.Any(r => r.State != RowState.Done && r.Estimate is { AtLeast: true }), done: s.View == GamesShown.Done && s.Job is null));
 
         // Below the list, what the row of the game the pointer's on has no room for: why it couldn't be done, or its notes, such as other
         // copies of it left aside. Every game gets the same two lines for it, so the list doesn't jump about while moving through it, and one
@@ -937,8 +938,11 @@ internal sealed partial class Tui
         {
             long freed = row.Estimate?.FreedBytes ?? 0;
             string by = row.Estimate?.ByMakers == true ? "compressed by its developer" : "";
-            return new Cells(mark, Sgr.Accent, row.Name, nameStyle, by, Sgr.Good, row.Detail, now, now, on ? "" : Sgr.Dim,
-                freed > 0 ? ProgressReporter.Format(freed) : "", Sgr.GoodStrong, null, "");
+            // What it was, in words where a copy doesn't know; what one settled here without being compressed freed is nothing.
+            string was = freed > 0 ? ProgressReporter.Format(row.InputBytes + freed) : row.IsCompressed ? "Not known" : now;
+            string freedSaid = freed > 0 ? ProgressReporter.Format(freed) : row.IsCompressed ? "Not known" : "Nothing";
+            return new Cells(mark, Sgr.Accent, row.Name, nameStyle, by, Sgr.Good, row.Detail, was, now, on ? "" : Sgr.Dim,
+                freedSaid, freed > 0 ? Sgr.GoodStrong : Sgr.Dim, null, "");
         }
         // Why it's unticked, when the minimum saving left it out, comes before what it is.
         string reason = row.BelowMinimum ?? "";
@@ -1074,6 +1078,14 @@ internal sealed partial class Tui
             return Done(Flow(width, 0, Cap("S", "Send to Switch", next: true), Words("the Switch installs the ticked games from this PC", Sgr.Dim)));
         // Games a first look isn't sure of aren't ticked, and may save more than it seems: a thorough analysis reads them in full, and ticks the
         // ones worth it.
+        // On Done with nothing ticked, what compressing them came to, as on the Switch and in the Windows app.
+        int compressed = s.View == GamesShown.Done && s.Job is null ? s.Rows.Count(r => r.IsCompressed || r.IsDone(BatchMode.Convert)) : 0;
+        if (compressed > 0 && !s.Rows.Any(r => r.Selected))
+        {
+            long freedAll = s.Rows.Sum(r => r.State == RowState.Done && r.OutputBytes < r.InputBytes ? r.InputBytes - r.OutputBytes : r.Estimate?.FreedBytes > 0 ? r.Estimate.FreedBytes : 0);
+            return Done(Flow(width, 0, Words($"{Games(compressed)} compressed{(freedAll > 0 ? $", {ProgressReporter.Format(freedAll)} freed in all" : "")}", Sgr.Strong),
+                Words("Space ticks a game, to extract or check it", Sgr.Dim)));
+        }
         if (s.Rows.Length > 0 && !s.Rows.Any(r => r.Selected))
             return Done(Flow(width, 0, Words("Nothing is ticked", Sgr.Strong),
                 Words(NotSureCount(s) is var notSure && notSure > 0 ? $"{Games(notSure)} not sure yet may save more: tick one, or let Thorough analysis read them" : "Space ticks the game the pointer's on", Sgr.Dim)));

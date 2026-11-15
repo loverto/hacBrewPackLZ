@@ -727,6 +727,14 @@ def main():
         report('right shows it under Done, compressed, with what it saved', wait_until(lambda: any('[x]' in r and 'compressed, ' in r and ' saved' in r for r in console.rows()), 3),
                ' / '.join(console.rows()))
         console.shot('done_view')
+        report('Done says what it was, what it takes now and what was freed', any('Was' in r and 'Now' in r and 'Freed' in r for r in console.rows()),
+               ' / '.join(console.rows()))
+        # With nothing ticked, the line below says what compressing came to; ticked again for what follows.
+        console.type(' ')
+        report('and with nothing ticked, how many were compressed and what that freed', wait_until(lambda: any('1 game compressed, ' in r and 'freed in all' in r for r in console.rows()), 3),
+               ' / '.join(console.rows()))
+        console.type(' ')
+        wait_until(lambda: any('[x]' in r for r in console.rows()), 3)
 
         # V checks the game the pointer's on for damage, reading all of it back, which changes nothing about it.
         console.type('v')
