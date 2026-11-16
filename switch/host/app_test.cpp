@@ -1644,8 +1644,13 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             return said.empty() ? std::string("nothing saved") : said;
         };
         u64 game = titlesIn(from + "/base.nsp").at(0), dlc = titlesIn(from + "/dlc.nsp").at(0), smallDlc = titlesIn(from + "/dlc_small.nsp").at(0);
-        auto settingsWith = [&](const std::string& more) {
-            wipeData(root);
+        // Settings, and with keepData, what the app found out and remembered before, as when it's opened again.
+        auto settingsWith = [&](const std::string& more, bool keepData = false) {
+            // The app's backup of its settings ends the way the app writes it, so it would be read before these: it goes either way.
+            if (!keepData)
+                wipeData(root);
+            else
+                sys::removeFile(root + "/config/settings.txt");
             writeText(root + "/data/settings.txt", "welcomed=1\nproblemsasked=1\nmeasureall=0\ndeleteasked=1\nminimumsaving=0\nhidecompressed=0\nmoresettings=1\nwritelog=1\n"
                                                    "frompcnetwork=0\nfrompccable=0\nfilesfolder=" + games + "\nnspfolder=" + saved + "\n" + more);
         };
@@ -1685,7 +1690,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         // it counts as compressed.
         struct Listed {
             bool one = false, toDo = false, done = false, ticked = false, compressed = false;
-            std::string mainFile, second, detail, said;
+            std::string mainFile, second, detail, said, state, note;
         };
         auto gameIn = [](const App::Snapshot& s) {
             Listed got;
@@ -1699,14 +1704,16 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
                 got.ticked = row.ticked;
                 got.mainFile = row.mainFile;
                 got.second = row.second;
+                got.state = row.state;
                 for (auto& shown : s.rows) {
                     if (shown.name == row.name) {
                         got.detail = shown.detail;
                         got.compressed = shown.compressed;
+                        got.note = shown.note;
                     }
                 }
                 got.said += row.name + ": \"" + got.detail + "\", \"" + row.second + "\"" + (row.inDone ? " (Done)" : "") + (row.inToDo ? " (To do)" : "") +
-                            (row.ticked ? " (ticked)" : "") + (got.compressed ? " (compressed)" : "") + ", " + app::fileNameOf(row.mainFile) + "; ";
+                            (row.ticked ? " (ticked)" : "") + (got.compressed ? " (compressed)" : "") + " (" + row.state + "), " + app::fileNameOf(row.mainFile) + "; ";
             }
             got.one = count == 1;
             return got;
@@ -1883,11 +1890,57 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         Listed damaged = gameIn(listedAfter);
         report("and its row says a DLC is damaged, in a few words", damaged.second == "A DLC is damaged: get it again, or turn off Game and DLC in one file.",
                damaged.said);
+        // Opened again, with what it remembered, the game is still failed and unticked, saying why, so doing what's ticked does nothing: its
+        // file isn't written and thrown away each time. What it shows, and what doing what's ticked came to.
+        auto openedAgain = [&](const std::string& shot) {
+            SimConsole console(consoleHere, keyset);
+            HostPlatform platform(root, keys, &console);
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            person.waitUntilIdle();
+            goToTab(person, app, 1);
+            person.waitUntilIdle();
+            person.settle();
+            person.shot(shot);
+            Listed got = gameIn(app.snapshot());
+            person.press(ButtonX);
+            person.settle();
+            if (!app.snapshot().dialog.empty())
+                person.press(ButtonA);
+            person.waitUntilIdle();
+            return std::make_pair(got, app.snapshot().resultsTitle);
+        };
+        std::string damagedSaid = "A DLC is damaged: get it again, or turn off Game and DLC in one file.";
+        auto [failedAgain, didAgain] = openedAgain("dlcfile_damaged_again");
+        report("opened again, it's still failed and unticked, saying why, and doing what's ticked writes nothing",
+               failedAgain.one && failedAgain.state == "Failed" && !failedAgain.ticked && failedAgain.second == damagedSaid && didAgain.empty() && savedFiles().empty(),
+               failedAgain.said + "done: " + didAgain + "; " + savedSaid());
+        // With the setting off, the game's file can be made without its DLC, so it's tried again.
+        settingsWith("installgamefiles=0\ndlcingamefile=0\n", true);
+        Listed triedAgain = openedAgain("dlcfile_damaged_off").first;
+        report("and with Game and DLC in one file off, it's to do again", triedAgain.one && triedAgain.state != "Failed" && triedAgain.ticked, triedAgain.said);
+
+        // The same for DLC without their game, which go into one file: the damaged one is the first in it, so it's just damaged.
+        fresh();
+        copyTo(from + "/dlc_small.nsp", games + "/dlc_small.nsp");
+        {
+            Bytes bytes = readWhole(from + "/dlc.nsp");
+            bytes[bytes.size() - 30000] ^= 0xFF;
+            sys::File out(games + "/dlc.nsp", sys::File::Mode::Create);
+            out.write(0, bytes.data(), bytes.size());
+        }
+        settingsWith("installgamefiles=0\n");
         {
             SimConsole console(consoleHere, keyset);
-            outcome = doTicked(console, 1, "dlcfile_damaged_again");
+            outcome = doTicked(console, 1, "dlcfile_damaged_alone");
         }
-        report("and the same files a second time leave nothing saved either", savedFiles().empty(), outcome + "; " + savedSaid());
+        Listed alone = gameIn(listedAfter);
+        auto [aloneAgain, aloneDid] = openedAgain("dlcfile_damaged_alone_again");
+        report("DLC without their game, one of them damaged, fail, and opened again they're still failed and unticked, and nothing is written",
+               alone.state == "Failed" && aloneAgain.one && aloneAgain.state == "Failed" && !aloneAgain.ticked && aloneAgain.second == "Damaged: dump or download it again." &&
+                   aloneDid.empty() && savedFiles().empty(),
+               alone.said + " then " + aloneAgain.said + "done: " + aloneDid + "; " + savedSaid());
 
         // DLC without their game go together into one file, named after the first, and the same files a second time make nothing new. With it
         // off, the DLC with something to compress gets a file of its own, and the one with nothing to compress, a file of its own already, stays

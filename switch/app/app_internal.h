@@ -29,6 +29,9 @@ constexpr int JobIconSize = 128;
 
 /// How a remembered answer says that there wasn't one, and why.
 constexpr const char* RememberedFailure = "failed ";
+/// After a game's remembered answer, what says its one file, with its DLC or with the other DLC of a game that isn't there, was found damaged
+/// as it was saved.
+constexpr const char* OneFileFailure = "|one file";
 
 /// What every remembered answer starts with. It changes when answers from before can't be gone by, because more games can be read than could be
 /// then, or because they weren't right, and they all get worked out again.

@@ -455,6 +455,16 @@ bool App::stillGoodFromBefore(const Row& row, const std::string& answer) const {
 
 bool App::recallEstimateLocked(Row& row) {
     std::string key = cacheKey(row);
+    // One file of a game and its DLC, or of DLC without their game, found damaged as it was saved, isn't written and thrown away again each
+    // time this opens, while they go in one file, until its files change or it's analyzed again.
+    if (row.tab == TabFiles && _settings.dlcInGameFile && !installsGameFiles()) {
+        auto failed = _cache.find(key + OneFileFailure);
+        if (failed != _cache.end()) {
+            row.state = RowState::Failed;
+            row.message = failed->second.substr(strlen(RememberedFailure));
+            return false;
+        }
+    }
     auto remembered = _cache.find(key);
     if (remembered == _cache.end()) {
         // An installed game as it was last time is only known to have DLC or not once it's been looked at again.

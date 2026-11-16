@@ -823,6 +823,7 @@ void App::analyzeAgain() {
         sys::Lock lock(_mutex);
         for (auto* row : chosenLocked(anyTicked)) {
             _cache.erase(cacheKey(*row));
+            _cache.erase(cacheKey(*row) + OneFileFailure);
             _previousAnswers.erase(cacheKey(*row));
             // It keeps its place until its new answer, rather than the list going by name until every game on it has one.
             if (row->hasEstimate)
