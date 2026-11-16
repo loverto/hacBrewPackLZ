@@ -2,6 +2,13 @@
 
 Newest first. Each release's page on [GitLab](https://gitlab.com/ismaellozanoperezserrano/hacbrewpacklz/-/releases) has its downloads.
 
+## 1.5.1, 2026-11-16
+
+- Game and DLC in one file, a new setting, on to begin with: a game's DLC go into its new file. Turned off, each DLC gets a file of its own.
+- No DLC is left out: one that can't be made smaller is saved as it is.
+- Games compressed by 1.5.0 stay done, and ticking one puts its DLC into its file.
+- Switch: games holding more than one program compress again.
+
 ## 1.5.0, 2026-11-15
 
 - Smaller games: what a game holds more than once is stored once.
