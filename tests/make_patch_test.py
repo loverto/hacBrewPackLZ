@@ -15,6 +15,10 @@ menu for three languages, which end the same but differ in size, two unrelated f
 Two more kinds of file retail games come as: base_sparse.nsp, a base game cut down to what update.nsp still reads from it, with the same version
 as that update, and update_same.nsp, an update that changes nothing in the game data, which has no data of its own and an empty AES-CTR-Ex table.
 update_v2.nsp and update_same_v2.nsp are the same two as a newer version (131072), for a game that has update.nsp in it already.
+
+A last, programs (0100ABCD9AC20000, "Two Programs Test"), writes only programs.nsp: a collection, one game with two programs in it, which
+have different program IDs and the same content index, each with a RomFS of its own. Both hold data/same.bin with different bytes, and only
+the second holds data/only_in_two.bin.
 """
 import hashlib, os, random, shutil, struct, subprocess, sys
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
@@ -308,9 +312,9 @@ def meta_nca(title_id, cnmt_name, cnmt):
     return make_nca(1, title_id, {0: (bytes(fs), ctr(KEY_AREA_KEY, data, 0xC00, 0))})
 
 
-def record(nca, content_type):
+def record(nca, content_type, id_offset=0):
     digest = hashlib.sha256(nca).digest()
-    return digest + digest[:16] + len(nca).to_bytes(6, 'little') + bytes([content_type, 0])
+    return digest + digest[:16] + len(nca).to_bytes(6, 'little') + bytes([content_type, id_offset])
 
 
 def nca_name(nca, extension='.nca'):
@@ -321,11 +325,46 @@ def cnmt(title_id, version, meta_type, extended, records):
     return struct.pack('<QIBBHHHBBBBII', title_id, version, meta_type, 0, len(extended), len(records), 0, 0, 0, 0, 0, 0, 0) + extended + b''.join(records) + b'\0' * 0x20
 
 
+def make_programs():
+    """A collection: one game with two programs, which have the same content index (0) and the same kinds of files, as in a collection of
+    games, and a RomFS each. data/same.bin is in both with different bytes, so a program read against the other one's files is caught."""
+    rnd = random.Random(0x5A1A)
+    words = [('word%04d ' % i).encode() for i in range(2000)]
+    built = []
+    for offset in (0, 1):
+        romfs = os.path.join(work, f'romfs_program{offset}')
+        os.makedirs(os.path.join(romfs, 'data'))
+        open(os.path.join(romfs, 'data', 'same.bin'), 'wb').write(b''.join(rnd.choice(words) for _ in range(160_000))[:1_300_000])
+        if offset:
+            open(os.path.join(romfs, 'data', 'only_in_two.bin'), 'wb').write(b''.join(rnd.choice(words) for _ in range(160_000))[:1_100_000])
+        args = [TOOL, '-k', KEYS_PATH, '--exefsdir', os.path.join(TITLE, 'exefs'), '--romfsdir', romfs, '--logodir', os.path.join(TITLE, 'logo'),
+                '--controldir', os.path.join(TITLE, 'control'), '--nosignncasig2', '--nopatchnacplogo', '--nocompress', '--titleid',
+                f'0100ABCD9AC2000{offset}', '--titlename', 'Two Programs Test', '--nspdir', os.path.join(work, f'program{offset}')]
+        subprocess.check_call(args, stdout=subprocess.DEVNULL)
+        built.append(read_nsp(os.path.join(work, f'program{offset}', os.listdir(os.path.join(work, f'program{offset}'))[0])))
+    ncas = [[v for k, v in files.items() if k.endswith('.nca') and not k.endswith('.cnmt.nca')] for files in built]
+    programs = [next(v for v in group if Nca(v).content_type == 0) for group in ncas]
+    control = next(v for v in ncas[0] if Nca(v).content_type == 2)
+    title_id = 0x0100ABCD9AC20000
+    for offset, program in enumerate(programs):
+        assert struct.unpack_from('<Q', Nca(program).header, 0x210)[0] == title_id + offset
+    meta = meta_nca(title_id, f'Application_{title_id:016x}.cnmt',
+                    cnmt(title_id, 0, 0x80, struct.pack('<QII', title_id + 0x800, 0, 0),
+                         [record(programs[0], 1, 0), record(programs[1], 1, 1), record(control, 3)]))
+    open(os.path.join(OUT, 'programs.nsp'), 'wb').write(write_pfs0(
+        [(nca_name(n), n) for n in (programs[0], programs[1], control)] + [(nca_name(meta, '.cnmt.nca'), meta)]))
+
+
 last_runs = []
 os.makedirs(OUT, exist_ok=True)
 work = os.path.join(OUT, 'work')
 shutil.rmtree(work, ignore_errors=True)
 os.makedirs(work)
+if VARIANT == 'programs':
+    make_programs()
+    shutil.rmtree(work, ignore_errors=True)
+    print('ready', OUT)
+    sys.exit(0)
 
 # The update changes some files, adds one and removes one: most of the RomFS stays the same.
 romfs_old = os.path.join(TITLE, 'romfs')

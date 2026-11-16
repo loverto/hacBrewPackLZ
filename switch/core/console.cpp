@@ -690,7 +690,9 @@ void checkNewCopy(ConsoleApi& console, const TitleJob& job, const Journal& journ
             SourcePtr raw = console.openContent(journal.storage, candidate.id, candidate.size);
             TicketStore none(keyset);
             NcaFile rebuilt(raw, candidate.id.hex() + ".nca", keyset, none);
-            if (rebuilt.contentType() != original.contentType() || rebuilt.contentIndex() != original.contentIndex())
+            // A game with several programs has a Program for each, all with content index 0, so the program ID tells them apart.
+            if (rebuilt.contentType() != original.contentType() || rebuilt.contentIndex() != original.contentIndex() ||
+                rebuilt.programId() != original.programId())
                 continue;
             found = true;
 

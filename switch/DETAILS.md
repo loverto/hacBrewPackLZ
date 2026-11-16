@@ -178,11 +178,12 @@ USB drives are read with [libusbhsfs](https://github.com/DarkMatterCore/libusbhs
 | Program | What it's for |
 |---|---|
 | `hbptool` | The engine on its own, with commands like the PC tool's. `tests\matrix.py engine` compares its output with the PC tool's, byte for byte, on every format and setting. Point `HBPTOOL` at it |
-| `replace_test` | Replaces games on the pretend console, and loses power at every step along the way, and again during the recovery. Whenever that happens, the game has to stay whole, nothing can be left behind, and it has to work when tried again |
+| `replace_test` | Replaces games on the pretend console, and loses power at every step along the way, and again during the recovery. Whenever that happens, the game has to stay whole, nothing can be left behind, and it has to work when tried again. With `--once` it replaces what's given a single time, with no power cuts, and fails if that throws or leaves the game not whole: for a big game, or one with more than one program in it |
 | `app_test` | The whole app with a pretend person pressing the buttons, against the pretend console, with screenshots to look at |
 
 ```
 replace_test -k prod.keys <folder> [--stride N] base.nsp update.nsp [dlc.nsp]
+replace_test -k prod.keys <folder> --once game.nsp [update.nsp...]
 app_test -k prod.keys <folder> <screenshots> demo
 app_test -k prod.keys <folder> <screenshots> real base.nsp update.nsp [other.nsp]
 app_test -k prod.keys <folder> <screenshots> check [seed] [steps] base.nsp update.nsp dlc.nsp other.nsp [more game files...]

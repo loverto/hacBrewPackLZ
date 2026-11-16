@@ -1,5 +1,6 @@
 // Replaces installed games on the pretend console, and pulls the plug at every step along the way.
 //   replace_test -k keys folder base.nsp update.nsp [dlc.nsp...]
+//   replace_test -k keys folder --once file.nsp [more.nsp...]   one replace, no power cuts: for a game that's too big or slow to cut at every step
 //
 // Whatever happens, and whenever the power goes, the game has to stay playable: every content its records list has to be there and
 // be right, nothing may be left lying around after the next start, and the job has to go through when tried again.
@@ -81,10 +82,13 @@ int main(int argc, char** argv) {
     std::string keys, folder, highRequired;
     std::vector<std::string> inputs;
     int stride = 1;
+    bool once = false;
     for (int i = 1; i < argc; i++) {
         std::string arg = argv[i];
         if (arg == "-k")
             keys = argv[++i];
+        else if (arg == "--once")
+            once = true;
         else if (arg == "--stride")
             stride = atoi(argv[++i]);
         // The base game made again to ask for system version 23.0.0, as newer games do.
@@ -112,6 +116,26 @@ int main(int argc, char** argv) {
         console->install(inputs, Storage::Sd);
         return console;
     };
+
+    // One replace and the checks that come with it, for a game too big to cut the power at every step.
+    if (once) {
+        auto console = freshConsole("once");
+        auto list = console->listApplications();
+        report("the game is installed", list.size() == 1);
+        std::string error;
+        try {
+            replaceAll(*console, keyset, journal, list.at(0), options);
+        } catch (const ToolError& e) {
+            error = e.what();
+        }
+        report("replacing it goes through", error.empty(), error);
+        std::string problem = console->checkConsistent(keyset);
+        report("and leaves it whole", problem.empty(), problem);
+        auto stray = console->strayFiles();
+        report("with nothing lying around", stray.empty(), stray.empty() ? "" : stray[0]);
+        printf("%d passed, %d failed\n", g_passes, g_failures);
+        return g_failures > 0 ? 1 : 0;
+    }
 
     // The plain case, and how many steps it takes.
     u64 application;
