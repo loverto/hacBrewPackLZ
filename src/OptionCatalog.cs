@@ -453,7 +453,7 @@ internal static class HelpText
         Paragraph("Dropping game files or folders onto the program opens them on the home screen. Put prod.keys beside the program, or use -k.");
 
         Heading("Converting, analyzing and extracting");
-        Paragraph("Folders are searched for .nsp, .nsz, .xci and .xcz files, including subfolders, and for games extracted to folders, which convert builds into NSPs as the home screen does. An update given with its base game is applied to it, so the result is one title: the newest update wins and a repacked title holds no ticket. DLC stays separate. An update without its base game can't be processed. Output goes beside the input unless you choose otherwise.");
+        Paragraph("Folders are searched for .nsp, .nsz, .xci and .xcz files, including subfolders, and for games extracted to folders, which convert builds into NSPs as the home screen does. An update given with its base game is applied to it, so the result is one title: the newest update wins and a repacked title holds no ticket. DLC goes into its game's file, unless --separatedlc asks for files of their own. An update without its base game can't be processed. Output goes beside the input unless you choose otherwise.");
         lines.Add(("", UiLevel.Info));
         Flag("--only <list>", "Only these titles, by title ID or part of the name, separated by commas");
         Flag("--skip <list>", "Leave these titles out, by title ID or part of the name, separated by commas");

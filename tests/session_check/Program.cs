@@ -85,6 +85,7 @@ internal static class Program
             lines.Add("--measure=0");
         File.WriteAllLines(settings, lines);
         s_keyset = Keyset.Load(keys);
+        CheckDlcInGameFile(keys, settings);
 
         var session = new Session();
         Ui.Sink = session;
@@ -424,6 +425,86 @@ internal static class Program
             shown.Rows.Length == 0 && shown.Issues.Length == 1, $"{shown.Rows.Length} rows, {shown.Issues.Length} issues, on {shown.View}");
     }
 
+    /// <summary>
+    /// Put DLC in the game's file: on, a game, its update and a DLC with nothing to compress come out as one file holding both titles. Off,
+    /// they come out as two. A file made with it on and opened again from its folder is one row, compressed, under Done, with its DLC, and
+    /// isn't compressed again. The DLC in it had nothing to compress, so its headers don't say this tool made it. Runs in sessions and
+    /// settings of its own, before anything else.
+    /// </summary>
+    private static void CheckDlcInGameFile(string keys, string settings)
+    {
+        string? inputs = Environment.GetEnvironmentVariable("HBP_TEST_DLC_INPUTS");
+        if (string.IsNullOrEmpty(inputs))
+        {
+            Console.WriteLine("skipped: a game's DLC in its file, as HBP_TEST_DLC_INPUTS isn't set");
+            return;
+        }
+        string[] files = new[] { "base.nsp", "update.nsp", "dlc_small.nsp" }.Select(f => Path.Combine(inputs, f)).ToArray();
+        string folder = Path.Combine(s_work, "dlc");
+        string own = Path.Combine(folder, "settings.txt");
+        Directory.CreateDirectory(folder);
+        Environment.SetEnvironmentVariable("HACBREWPACKLZ_SETTINGS", own);
+        try
+        {
+            string[] Made(string name, params string[] more)
+            {
+                string output = Path.Combine(folder, name);
+                File.WriteAllLines(own, ["welcomed=1", $"--keyset={keys}", "--noautoupdate=1", "--minsaving=Off", $"--nspdir={output}", .. more]);
+                var session = new Session();
+                Ui.Sink = session;
+                session.AddInputs(files);
+                WaitUntilIdle(session);
+                session.Compress();
+                WaitUntilIdle(session);
+                session.Dispose();
+                Ui.Token = CancellationToken.None;
+                return Directory.Exists(output) ? Directory.GetFiles(output) : [];
+            }
+            var together = Made("together");
+            string holds = "";
+            if (together.Length == 1)
+            {
+                using var set = TitleSet.Load(together, s_keyset!);
+                holds = string.Join(", ", set.Jobs.Select(j => j.IsBaseGame ? "the game" : "a DLC").Order());
+            }
+            Report("Put DLC in the game's file on: a game, its update and a DLC with nothing to compress come out as one file holding both titles",
+                together.Length == 1 && holds == "a DLC, the game", $"{together.Length} files, the first holding {(holds.Length > 0 ? holds : "nothing read")}");
+            var apart = Made("apart", "--separatedlc=1");
+            Report("and off, as two files", apart.Length == 2, string.Join(", ", apart.Select(Path.GetFileName)));
+
+            // Made with the setting on by TitleConverter itself, so this checks the file whatever the list did.
+            string copy = Path.Combine(folder, "copy");
+            Ui.Sink = new QuietSink();
+            using (var set = TitleSet.Load(files, s_keyset!))
+            {
+                var game = set.Jobs.First(j => j.IsBaseGame);
+                new TitleConverter(Options.Parse(["--nspdir", copy]), s_keyset!).Run(game, set, set.Jobs.Where(j => !j.IsBaseGame).ToList());
+            }
+            File.WriteAllLines(own, ["welcomed=1", $"--keyset={keys}", "--noautoupdate=1"]);
+            var again = new Session();
+            Ui.Sink = again;
+            // Opened by its folder: a file added by itself counts as asked for and ready to send, so it would be to do.
+            again.AddInputs([copy]);
+            WaitUntilIdle(again);
+            again.SetView(GamesShown.Done);
+            var shown = again.Snapshot();
+            again.SetView(GamesShown.Everything);
+            bool offered = again.Compress();
+            WaitUntilIdle(again);
+            again.Dispose();
+            Ui.Token = CancellationToken.None;
+            var row = shown.Rows.FirstOrDefault();
+            Report("that file opened again is one row, compressed, under Done, with its DLC, and isn't compressed again",
+                shown.EverythingCount == 1 && shown.DoneCount == 1 && shown.ToDoCount == 0 && row is { IsCompressed: true } && row.Detail.Contains("1 DLC") && !offered,
+                $"{shown.EverythingCount} rows, {shown.DoneCount} under Done, {shown.ToDoCount} to do, "
+                + $"{(row is null ? "none shown there" : $"\"{row.Detail}\", {(row.IsCompressed ? "" : "not ")}compressed")}, {(offered ? "" : "not ")}compressed again");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("HACBREWPACKLZ_SETTINGS", settings);
+        }
+    }
+
     /// <summary>A new session with the same files and settings, analyzed as far as the running one was.</summary>
     private static SessionSnapshot Fresh(Session running, SessionSnapshot shown)
     {
@@ -667,12 +748,20 @@ internal static class Program
                 {
                     using var set = TitleSet.Load(row.Files, s_keyset!);
                     var converter = new TitleConverter(options, s_keyset!);
-                    foreach (var job in set.Jobs)
+                    // The same as the list makes it: once the game's file is made, its DLC goes into it, or each into a file of its own.
+                    bool gameMade = false;
+                    foreach (var job in set.Jobs.OrderBy(j => j.IsBaseGame ? 0 : 1))
                     {
-                        if (options.Compress && (job.IsOwnOutput || Analyzer.IsAlreadyCompressed(job, options)))
+                        if (!gameMade && options.Compress && (job.IsOwnOutput || Analyzer.IsAlreadyCompressed(job, options)))
+                        {
                             real += job.InputBytes;
-                        else
-                            real += converter.Run(job, set).bytes;
+                            continue;
+                        }
+                        var dlc = job.IsBaseGame && !options.SeparateDlc ? set.Jobs.Where(j => !j.IsBaseGame).ToList() : [];
+                        real += converter.Run(job, set, dlc).bytes;
+                        gameMade |= job.IsBaseGame;
+                        if (dlc.Count > 0)
+                            break;
                     }
                     s_foundSizes[key] = converter.FoundBytes;
                 }

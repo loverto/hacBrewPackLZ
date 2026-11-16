@@ -864,19 +864,25 @@ internal sealed class Session : IUiSink, IDisposable
                     path = builder.OutputPath!;
                     bytes = new FileInfo(path).Length;
                 }
-                // The game first and then its DLC, each its own NSP. Whatever of it is already compressed stays as it is.
+                // The game first. Once its file is made, all its DLC goes into that file, or each into a file of its own with --separatedlc, as
+                // on the command line. Otherwise whatever of it is already compressed stays as it is.
+                bool gameMade = false;
                 foreach (var job in jobs)
                 {
-                    if (options.Compress && (job.IsOwnOutput || Analyzer.IsAlreadyCompressed(job, options)))
+                    if (!gameMade && options.Compress && (job.IsOwnOutput || Analyzer.IsAlreadyCompressed(job, options)))
                     {
                         Ui.Info($"{job.DisplayName}: already compressed");
                         bytes += job.InputBytes;
                         continue;
                     }
                     Ui.Heading(job.Describe());
-                    var (made, size) = converter.Run(job, _set!);
+                    var dlc = job.IsBaseGame && !options.SeparateDlc ? jobs.Where(j => !j.IsBaseGame).ToList() : [];
+                    var (made, size) = converter.Run(job, _set!, dlc);
                     path ??= made;
                     bytes += size;
+                    gameMade |= job.IsBaseGame;
+                    if (dlc.Count > 0)
+                        break;
                 }
                 lock (_gate)
                     _lastOutput = path;
@@ -1614,6 +1620,8 @@ internal sealed class Session : IUiSink, IDisposable
             _set = set;
             _jobs.Clear();
             _rows = [];
+            // Whether a row is compressed is a fact about its files, so it's worked out with compression on whatever the setting is.
+            var compressing = new Options();
             // A game, its update and its DLC are one row, as they are on the Switch.
             foreach (var game in set.Jobs.GroupBy(j => j.ApplicationId))
             {
@@ -1622,7 +1630,10 @@ internal sealed class Session : IUiSink, IDisposable
                 int dlc = jobs.Count(j => !j.IsBaseGame);
                 string key = $"game|{game.Key:X16}";
                 var paths = jobs.SelectMany(j => j.Update is { } update ? new[] { j.Main.Archive.FilePath, update.Archive.FilePath } : [j.Main.Archive.FilePath]).ToArray();
-                bool compressed = jobs.All(j => j.IsOwnOutput);
+                // A DLC with nothing to compress goes into its game's file as it is, so its headers don't say this tool made it. Beside a game
+                // this tool made, it counts as done too.
+                bool gameOurs = main.IsBaseGame && main.IsOwnOutput;
+                bool compressed = jobs.All(j => j.IsOwnOutput || (gameOurs && Analyzer.IsAlreadyCompressed(j, compressing)));
                 // A copy made since 1.5 says what the game came to before, so how much smaller it is.
                 long smaller = compressed ? jobs.Sum(j => CopyMark.In(j) is { } mark ? Math.Max(0, mark.OriginalBytes - j.InputBytes) : 0) : 0;
                 string what = !main.IsBaseGame ? "" : compressed || main.IsOwnOutput

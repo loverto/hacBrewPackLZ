@@ -937,7 +937,7 @@ def section_batch():
     rc, out, left = made('room', '--nocompress', env={'HACBREWPACKLZ_TEST_FREE_SPACE': str(free)})
     game_left = [p for p in left if not os.path.basename(p).startswith('dlc')]
     report("dlcs: with no room for the game and its DLC, it says so before anything is written, and what to do",
-           rc != 0 and 'It needs about' in out and 'Putting each DLC in a file of its own (--separatedlc) makes it smaller.' in out and not game_left, f'{left} {out[-300:]}')
+           rc != 0 and 'It needs about' in out and "Turning off Put DLC in the game's file (--separatedlc) makes it smaller." in out and not game_left, f'{left} {out[-300:]}')
     rc, out, alone = made('room_alone', '--nocompress', inputs=(base, update), env={'HACBREWPACKLZ_TEST_FREE_SPACE': str(free)})
     report('dlcs: and the game alone fits', rc == 0 and len(alone) == 1, out[-300:])
 
