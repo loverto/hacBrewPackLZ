@@ -98,7 +98,7 @@ internal sealed class TitleJob
     public bool MadeHere { get; init; }
 
     /// <summary>With Game and DLC in one file on, DLC of its game are in the files that the file it's in doesn't hold, so that file is made
-    /// again with them: a copy this tool made of the game, or DLC without their game that no file this tool made holds together.</summary>
+    /// again with them: a copy this tool made of the game, or DLC without their game that no one file holds together.</summary>
     public bool DlcNotInFile { get; init; }
 
     /// <summary>Something this tool made, which only gets made once there's nothing newer to make it from, or its DLC to put in its file.</summary>
@@ -195,7 +195,7 @@ internal sealed class TitleSet : IDisposable
     /// <summary>The DLC of each game in the files, by title ID, at the newest version there.</summary>
     private readonly Dictionary<ulong, Dictionary<ulong, uint>> _dlcOf = [];
 
-    /// <summary>Games given only as DLC, two or more, which a file this tool made holds together, and those no such file does.</summary>
+    /// <summary>Games given only as DLC, two or more, which one file holds together, and those no file does.</summary>
     private readonly HashSet<ulong> _dlcHeld = [], _dlcApart = [];
 
     private TitleSet(Keyset keyset)
@@ -204,7 +204,8 @@ internal sealed class TitleSet : IDisposable
         _tickets = new TicketStore(keyset);
     }
 
-    /// <summary>DLC given without their game that a file this tool made holds together, so there's nothing to make of them.</summary>
+    /// <summary>DLC given without their game that one file holds together, made by this tool or with nothing to compress, so there's nothing
+    /// to make of them.</summary>
     public bool DlcHeld(ulong game) => _dlcHeld.Contains(game);
 
     /// <summary>Whether the game's file holds this DLC, at least as new.</summary>
@@ -507,17 +508,33 @@ internal sealed class TitleSet : IDisposable
     /// </summary>
     private void Group()
     {
+        // Each DLC whose contents open, as making it opens them, and whether it has nothing to compress. One that can't be made isn't looked
+        // for in a game's file, or that file would be made again every time.
+        var plain = new Dictionary<TitleItem, bool>();
+        var compressing = new Options();
         foreach (var dlc in _items.Where(i => i.Meta.Type == Cnmt.MetaAddOnContent))
         {
+            try
+            {
+                plain[dlc] = Analyzer.AllCompressed(dlc.Meta.Records.Where(IsCopied).Select(r => new ContentPair(r.Type, r.IdOffset, OpenContent(dlc, r), null)).ToList(), compressing);
+            }
+            catch (Exception e) when (e is ToolException or IOException or UnauthorizedAccessException or CryptographicException)
+            {
+                continue;
+            }
             if (!_dlcOf.TryGetValue(dlc.Meta.LinkedId, out var of))
                 _dlcOf[dlc.Meta.LinkedId] = of = [];
             of[dlc.Meta.TitleId] = Math.Max(of.GetValueOrDefault(dlc.Meta.TitleId), dlc.Meta.Version);
         }
-        // DLC without their game go together into one file, which is done once a file this tool made holds them all.
+        // A file holds a game's DLC together when it has each at least as new, and this tool made something in it, or none of its DLC has
+        // anything to compress, as they go into a file as they are.
+        bool HoldsAll(GameArchive archive, ulong game) => HoldsDlc(archive, game) && (_items.Any(i => i.Archive == archive && IsMadeHere(i))
+            || _items.Where(i => i.Archive == archive && i.Meta.Type == Cnmt.MetaAddOnContent).All(i => plain.GetValueOrDefault(i)));
+        // DLC without their game go together into one file, which is done once a file holds them all.
         foreach (ulong game in _dlcOf.Where(g => _dlcInGameFile && g.Value.Count > 1).Select(g => g.Key)
                      .Where(game => !_items.Any(i => i.Meta.Type == Cnmt.MetaApplication && i.Meta.TitleId == game)))
         {
-            bool held = _items.Where(i => i.Meta.Type == Cnmt.MetaAddOnContent && i.Meta.LinkedId == game && IsMadeHere(i)).Any(i => HoldsDlc(i.Archive, game));
+            bool held = _items.Where(i => i.Meta.Type == Cnmt.MetaAddOnContent && i.Meta.LinkedId == game).Select(i => i.Archive).Distinct().Any(a => HoldsAll(a, game));
             (held ? _dlcHeld : _dlcApart).Add(game);
         }
 
@@ -576,8 +593,9 @@ internal sealed class TitleSet : IDisposable
         {
             var notes = new List<string>();
             var originals = group.Where(i => !IsMadeHere(i)).ToList();
-            // A DLC passed through into a file this tool made, as one with nothing to compress is, goes before the same DLC in a file of its own.
-            var main = originals.Count > 0 ? NewestAndNoteOthers(originals, "DLC", notes, _dlcInGameFile ? InMadeFile : null) : null;
+            // A DLC in a file that holds its game's DLC together, as one with nothing to compress is passed through into it, goes before the
+            // same DLC in a file of its own.
+            var main = originals.Count > 0 ? NewestAndNoteOthers(originals, "DLC", notes, _dlcInGameFile ? i => HoldsAll(i.Archive, i.Meta.LinkedId) : null) : null;
             wanted.Add(PreferCompressed(group, main, null, notes));
         }
 
@@ -768,9 +786,6 @@ internal sealed class TitleSet : IDisposable
     /// <summary>A copy this tool made of a game, without DLC of it that's in the files, while they go in one file.</summary>
     private bool LacksDlc(TitleItem copy) =>
         _dlcInGameFile && copy.Meta.Type == Cnmt.MetaApplication && IsMadeHere(copy) && !HoldsDlc(copy.Archive, copy.Meta.TitleId);
-
-    /// <summary>In a file this tool made.</summary>
-    private bool InMadeFile(TitleItem item) => _items.Any(i => i.Archive == item.Archive && IsMadeHere(i));
 
     /// <summary>An update is newer than the base game it's for, unless that base game was cut down to go with it, in which case they have the same version.</summary>
     private bool UpdateGoesWith(TitleItem update, TitleItem main)

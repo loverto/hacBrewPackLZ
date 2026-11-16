@@ -136,13 +136,16 @@ int runTitles(const char* mode, const Args& args) {
                 ExtractResult result = extractTitle(job, set, args.outDir);
                 printf("  Extracted %lld files, %lld bytes, to %s\n", (long long)result.files, (long long)result.bytes, result.path.c_str());
             } else {
+                u64 application = job.isBaseGame() ? job.main->meta.titleId : job.main->meta.linkedId();
+                // A game's DLC go into its file, and DLC without their game into one file, named after the first of them.
+                bool alone = !job.isBaseGame() && std::none_of(set.jobs.begin(), set.jobs.end(),
+                    [&](const TitleJob& other) { return other.isBaseGame() && other.main->meta.titleId == application; });
                 if (inGameFile.count(&job)) {
-                    printf(job.isBaseGame() ? "  In the game's file\n" : "  In one file with the other DLC\n");
+                    printf(alone ? "  In one file with the other DLC\n" : "  In the game's file\n");
                     continue;
                 }
                 ConvertOptions options = args.options;
                 options.tempDir = args.temp.empty() ? args.nspDir : args.temp;
-                u64 application = job.isBaseGame() ? job.main->meta.titleId : job.main->meta.linkedId();
                 if (SavingRule::applies(options) && !gamesMade.count(application)) {
                     SizeEstimate e = estimateTitle(job, options);
                     if (!SavingRule::worthCompressing(e, options)) {
@@ -160,12 +163,9 @@ int runTitles(const char* mode, const Args& args) {
                         }
                     }
                 }
-                // A game's DLC go into its file, and DLC without their game into one file, named after the first of them.
-                bool alone = !job.isBaseGame() && std::none_of(set.jobs.begin(), set.jobs.end(),
-                    [&](const TitleJob& other) { return other.isBaseGame() && other.main->meta.titleId == application; });
                 std::vector<const TitleJob*> titles{&job};
                 for (auto& other : set.jobs) {
-                    if (&other != &job && (job.isBaseGame() || alone) && options.dlcInGameFile && !other.isBaseGame() && other.main->meta.linkedId() == application)
+                    if (&other > &job && (job.isBaseGame() || alone) && options.dlcInGameFile && !other.isBaseGame() && other.main->meta.linkedId() == application)
                         titles.push_back(&other);
                 }
                 std::sort(titles.begin() + (job.isBaseGame() ? 1 : 0), titles.end(),

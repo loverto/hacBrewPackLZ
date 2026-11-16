@@ -104,8 +104,8 @@ internal static class Batch
                         ownCopies.Add(job.ApplicationId);
                     continue;
                 }
-                // This tool's copy of its game, or of DLC without their game, isn't made again, and a DLC with nothing to compress would come out
-                // just as it went in, likely next to the same DLC in that copy's file.
+                // This tool's copy of its game, or a file holding DLC without their game together, isn't made again, and a DLC with nothing to
+                // compress would come out just as it went in, likely next to the same DLC in that file.
                 if (converter is not null && !job.IsBaseGame && (ownCopies.Contains(job.ApplicationId) || set.DlcHeld(job.ApplicationId))
                     && Analyzer.IsAlreadyCompressed(job, options))
                 {
@@ -115,9 +115,11 @@ internal static class Batch
                 }
                 if (converter is not null)
                 {
+                    // Games come first, then DLC in title ID order, so the DLC still to come go in order, after this one, and a file of DLC is
+                    // named after the first of them.
                     bool alone = !job.IsBaseGame && !set.Jobs.Any(j => j.IsBaseGame && j.ApplicationId == job.ApplicationId);
                     if (!options.SeparateDlc && (job.IsBaseGame || alone))
-                        oneFile = [job, .. set.Jobs.Where(j => j != job && !j.IsBaseGame && j.ApplicationId == job.ApplicationId)];
+                        oneFile = [job, .. set.Jobs.Skip(i + 1).Where(j => !j.IsBaseGame && j.ApplicationId == job.ApplicationId)];
                     // A copy made again so its DLC goes into its file saves nothing. It's made anyway, as that's what was asked for.
                     bool remade = job.IsBaseGame && job.DlcNotInFile;
                     if (remade)

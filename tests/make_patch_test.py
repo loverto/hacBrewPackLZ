@@ -20,8 +20,9 @@ A last, programs (0100ABCD9AC20000, "Two Programs Test"), writes only programs.n
 have different program IDs and the same content index, each with a RomFS of its own. Both hold data/same.bin with different bytes, and only
 the second holds data/only_in_two.bin.
 
-dlcs writes what plain does, plus dlc_small.nsp, a second DLC (0100ABCD12341002) with under 64 KB of game data, too little to compress, and
-merged.nsp, which holds the game, its update and both DLC in one file, the small DLC first.
+dlcs writes what plain does, plus dlc_small.nsp, a second DLC (0100ABCD12341002) with under 64 KB of game data, too little to compress,
+merged.nsp, which holds the game, its update and both DLC in one file, the small DLC first, and dlc_small2.nsp, a third DLC
+(0100ABCD12341003) as small as the second.
 """
 import hashlib, os, random, shutil, struct, subprocess, sys
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
@@ -546,6 +547,10 @@ if VARIANT == 'dlcs':
     make_dlc('dlc_small', title_id + 0x1002, small_dir)
     open(os.path.join(OUT, 'merged.nsp'), 'wb').write(write_pfs0(
         [f for name in ('dlc_small', 'base', 'update', 'dlc') for f in read_nsp(os.path.join(OUT, name + '.nsp')).items()]))
+    small2_dir = os.path.join(work, 'dlc_small2_romfs')
+    shutil.copytree(os.path.join(TITLE, 'control'), small2_dir)
+    open(os.path.join(small2_dir, 'dlc_small2.bin'), 'wb').write(b'Another small DLC. ' * 100)
+    make_dlc('dlc_small2', title_id + 0x1003, small2_dir)
 
 shutil.rmtree(work, ignore_errors=True)
 print('ready', OUT)

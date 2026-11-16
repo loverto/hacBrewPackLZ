@@ -135,7 +135,7 @@ internal static class LookCommand
         using var opened = inside;
 
         // A row as the screens' lists have it: its figures from a first look, or from reading all of it.
-        using var set = TitleSet.Load(files, keyset);
+        using var set = TitleSet.Load(files, keyset, dlcInGameFile: !options.SeparateDlc);
         var jobs = set.Jobs.ToList();
         var estimate = jobs.Count == 0 ? null
             : SizeEstimate.Together(jobs.Select(job => measure ? Analyzer.Measure(job, options.MeasuringGameOf(job.InputBytes)) : Analyzer.Estimate(job, options)).ToList()).AsInstalled();

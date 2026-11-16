@@ -362,11 +362,13 @@ internal static class Analyzer
     /// with nothing compressing would touch, such as one that keeps all its data in its program, counts too: it's as small as it gets, and
     /// otherwise its compressed copy would come back on the list each time it's analyzed. One whose file is made again to hold its game's DLC
     /// makes something new too.</summary>
-    public static bool IsAlreadyCompressed(TitleJob job, Options options)
+    public static bool IsAlreadyCompressed(TitleJob job, Options options) =>
+        options.Compress && job.Update is null && !job.DlcNotInFile && AllCompressed(job.Contents, options);
+
+    /// <summary>The same for a title's contents as they are, with no update: every part compressing would compress is compressed already.</summary>
+    public static bool AllCompressed(IReadOnlyList<ContentPair> contents, Options options)
     {
-        if (!options.Compress || job.Update is not null || job.DlcNotInFile)
-            return false;
-        foreach (var content in job.Contents)
+        foreach (var content in contents)
         {
             foreach (int i in content.SectionsInFileOrder())
             {
@@ -377,7 +379,7 @@ internal static class Analyzer
                     return false;
             }
         }
-        return job.Contents.Count > 0;
+        return contents.Count > 0;
     }
 
     /// <summary>The same for building from folders. Nothing here depends on the keys. Measured, the game data is read in full, as

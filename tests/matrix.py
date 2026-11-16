@@ -906,7 +906,7 @@ def section_batch():
     d = fresh('batch_dlcs')
     rc, out = run([sys.executable, '-I', os.path.join(S, 'make_patch_test.py'), KEYS, TOOL, T1, d, 'dlcs'])
     report('dlcs: test titles generated', rc == 0, out[-600:] if rc else '')
-    base, update, dlc, small, merged = [os.path.join(d, n + '.nsp') for n in ('base', 'update', 'dlc', 'dlc_small', 'merged')]
+    base, update, dlc, small, merged, small2 = [os.path.join(d, n + '.nsp') for n in ('base', 'update', 'dlc', 'dlc_small', 'merged', 'dlc_small2')]
 
     def made(name, *args, inputs=(small, base, update, dlc), env=None):
         target = os.path.join(d, name)
@@ -985,6 +985,30 @@ def section_batch():
         rc2, out2 = run([TOOL, 'convert', '-k', KEYS, folder, '--nosignncasig2'])
         report('dlcs: and converting that folder again makes nothing new', rc1 == 0 and rc2 == 0 and sorted(os.listdir(folder)) == first,
                f'{sorted(os.listdir(folder))} {out2[-300:]}')
+        # Given with the original base game, which is older than it, and a DLC: the copy is newer, so it's made again with the DLC.
+        rc, out, one = made('copy_base', inputs=(copy, base, small))
+        ok, detail = whole(one[0], 1) if rc == 0 and len(one) == 1 else (False, out[-400:])
+        report('dlcs: a copy newer than the original given beside it is made again with its DLC', ok and "Its DLC isn't in its file" in out, f'{one} {detail}')
+
+    # The same twice for things that would otherwise be made again on every run: DLC without their game that have nothing to compress, which
+    # go into one file as they are, and a DLC that can't be made, as its file lacks an NCA its content meta lists.
+    def twice(name, files, wanted):
+        folder = os.path.join(d, name)
+        os.makedirs(folder)
+        for each in files:
+            if isinstance(each, tuple):
+                open(os.path.join(folder, each[0]), 'wb').write(each[1])
+            else:
+                shutil.copy(each, folder)
+        rc1, out1 = run([TOOL, 'convert', '-k', KEYS, folder, '--nosignncasig2'])
+        first = sorted(os.listdir(folder))
+        rc2, out2 = run([TOOL, 'convert', '-k', KEYS, folder, '--nosignncasig2'])
+        return len(first) == wanted and sorted(os.listdir(folder)) == first, f'{first} {sorted(os.listdir(folder))} {out1[-200:]} {out2[-300:]}', out1
+
+    ok, detail, out = twice('small_folder', (small, small2), 3)
+    report('dlcs: DLC without their game and with nothing to compress go into one file, and a second run makes nothing new', ok, detail)
+    ok, detail, out = twice('broken_folder', (base, update, dlc, ('dlc_small.nsp', without_tickets(small, keep=lambda n: n.endswith('.cnmt.nca')))), 5)
+    report("dlcs: a DLC that can't be made is said to be, and a second run makes nothing new", ok and 'is missing' in out, detail)
 
     rc, out, older = made('older', inputs=(dlc,))
     if rc == 0 and len(older) == 1:
@@ -1345,8 +1369,9 @@ def section_l2():
     shutil.rmtree(os.path.join(WORK, 'l2'), ignore_errors=True)
 
 
-def without_tickets(path):
-    """An NSP's files less its tickets and certificates, as an NSP: an update that can't be read for want of its title key."""
+def without_tickets(path, keep=lambda name: not name.endswith(('.tik', '.cert'))):
+    """An NSP's files less its tickets and certificates, as an NSP: an update that can't be read for want of its title key. keep says which
+    files stay, otherwise."""
     with open(path, 'rb') as f:
         data = f.read()
     count, size = struct.unpack_from('<II', data, 4)
@@ -1356,7 +1381,7 @@ def without_tickets(path):
     for i in range(count):
         offset, length, name_at, _ = struct.unpack_from('<QQII', data, 0x10 + i * 0x18)
         name = strings[name_at:strings.index(b'\0', name_at)].decode()
-        if not name.endswith(('.tik', '.cert')):
+        if keep(name):
             files.append((name, data[start + offset:start + offset + length]))
     names = bytearray()
     places = []
