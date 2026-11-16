@@ -657,7 +657,8 @@ internal static class Program
             Report("off, a copy whose other DLC is only inside its merged original is to do and ticked, analyzed",
                 apartShown.ToDoCount == 1 && apart1 is { IsCompressed: false, Selected: true }, $"{apartShown.ToDoCount} to do, {Said(apart1)}");
             Report("and doing it makes a file of that DLC", Holds(apartMade) == "a DLC", Holds(apartMade));
-            var apart2 = ApartRow([mergedIn, mergedOut], out var apartAgain, out bool apartOffered);
+            // Given the same files: the new file is found in the NSP folder, as it would be opened again.
+            var apart2 = ApartRow([mergedIn], out var apartAgain, out bool apartOffered);
             int outFiles = Directory.Exists(mergedOut) ? Directory.GetFiles(mergedOut).Length : 0;
             Report("which opened again with that file is done, and nothing new is made",
                 apartAgain.ToDoCount == 0 && apart2 is { IsCompressed: true } && !apartOffered && outFiles == apartMade.Length,
