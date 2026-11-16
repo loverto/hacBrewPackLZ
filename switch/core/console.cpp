@@ -925,24 +925,7 @@ ReplaceResult Replacer::run(const InstalledGame& game, const TitleJob& job, cons
     inPlace.consoleRequiredSystem = recordedRequiredSystem(_console, game, job);
     ReplaceResult result = replaceTitle(
         _console, _journalFolder, game, job.main->meta.titleId, job.main->meta.type, job.isBaseGame() ? job.main->meta.linkedId() : 0, inPlace, installTo,
-        [&](const ConvertOptions& own, TitleOutput& output) {
-            try {
-                TitleConverter(own, keyset).run(job, output);
-            } catch (const DamagedFileSystem&) {
-                throw;
-            } catch (const ToolError& e) {
-                // Part of the game on the card reading back wrong is the card's doing as likely as the game's, and "dump it again" would blame the game.
-                if (strstr(e.what(), "the file is damaged")) {
-                    for (auto& meta : game.metas) {
-                        for (auto& content : meta.contents) {
-                            if (strstr(e.what(), content.id.hex().c_str()))
-                                throw ToolError(format("What's on the card doesn't read back the same (%s). The card may be failing", content.id.hex().c_str()));
-                        }
-                    }
-                }
-                throw;
-            }
-        },
+        [&](const ConvertOptions& own, TitleOutput& output) { TitleConverter(own, keyset).run(job, output); },
         [&](const Journal& journal) { checkNewCopy(_console, job, journal, keyset); },
         [&] { job.releaseMemory(); });
     letItStart(_console, game.applicationId);
