@@ -198,6 +198,10 @@ internal sealed class TitleSet : IDisposable
     /// <summary>Games given only as DLC, two or more, which one file holds together, and those no file does.</summary>
     private readonly HashSet<ulong> _dlcHeld = [], _dlcApart = [];
 
+    /// <summary>DLC with no file of their own here, by title ID: no copy at the newest version is alone in its file or in a file this tool made,
+    /// as with one only inside a merged original or another tool's DLC pack.</summary>
+    private readonly HashSet<ulong> _noFile = [];
+
     private TitleSet(Keyset keyset)
     {
         _keyset = keyset;
@@ -207,6 +211,9 @@ internal sealed class TitleSet : IDisposable
     /// <summary>DLC given without their game that one file holds together, made by this tool or with nothing to compress, so there's nothing
     /// to make of them.</summary>
     public bool DlcHeld(ulong game) => _dlcHeld.Contains(game);
+
+    /// <summary>A DLC with no file of its own here. Beside this tool's copy of its game, it gets one with Game and DLC in one file off.</summary>
+    public bool HasNoFileOfItsOwn(TitleJob dlc) => !dlc.IsBaseGame && _noFile.Contains(dlc.Main.Meta.TitleId);
 
     /// <summary>Whether the game's file holds this DLC, at least as new.</summary>
     public bool InFileOf(TitleJob game, TitleJob dlc) => _items.Any(i => i.Archive == game.Main.Archive && i.Meta.Type == Cnmt.MetaAddOnContent
@@ -504,7 +511,7 @@ internal sealed class TitleSet : IDisposable
     /// One job for each base game, with its newest update, and for each DLC, in title ID order. Of several copies of the same one, the newest is
     /// used, and the others are noted on the job. What this tool already compressed takes the place of what it was made from when it's as new, so
     /// it isn't done twice. With Game and DLC in one file on, a copy that holds the game's DLC goes before one that doesn't, and one that doesn't
-    /// goes only when it's newer than the original, and is made again with them.
+    /// is made again with them. It gives way to the original, unless it's newer, when one of them has no file of its own.
     /// </summary>
     private void Group()
     {
@@ -525,6 +532,14 @@ internal sealed class TitleSet : IDisposable
             if (!_dlcOf.TryGetValue(dlc.Meta.LinkedId, out var of))
                 _dlcOf[dlc.Meta.LinkedId] = of = [];
             of[dlc.Meta.TitleId] = Math.Max(of.GetValueOrDefault(dlc.Meta.TitleId), dlc.Meta.Version);
+        }
+        // Only headers say what this tool made, so a file of DLC it put together with nothing to compress counts as no file of their own: each
+        // gets one once with the setting off, or the copy gives way to its original once with it on, and after that they have one.
+        bool OwnFile(TitleItem copy) => _items.All(i => i.Archive != copy.Archive || i == copy) || _items.Any(i => i.Archive == copy.Archive && IsMadeHere(i));
+        foreach (var (id, newest) in _dlcOf.Values.SelectMany(dlc => dlc))
+        {
+            if (!_items.Any(i => i.Meta.Type == Cnmt.MetaAddOnContent && i.Meta.TitleId == id && i.Meta.Version >= newest && OwnFile(i)))
+                _noFile.Add(id);
         }
         // A file holds a game's DLC together when it has each at least as new, and this tool made something in it, or none of its DLC has
         // anything to compress, as they go into a file as they are.
@@ -754,12 +769,12 @@ internal sealed class TitleSet : IDisposable
     }
 
     /// <summary>The newest compressed copy, if it's at least as new as what there is to make one from, and of those one that holds the game's DLC.
-    /// One without DLC of the game in the files goes only when it's newer. Otherwise what to make one from.</summary>
+    /// One that gives way to its original (<see cref="GivesWay"/>) goes only when it's newer. Otherwise what to make one from.</summary>
     private (TitleItem Main, TitleItem? Update, List<string> Notes) PreferCompressed(IEnumerable<TitleItem> group, TitleItem? main, TitleItem? update, List<string> notes)
     {
         var compressed = group.Where(IsMadeHere).OrderByDescending(i => i.Meta.Version).ThenBy(LacksDlc).ToList();
         uint madeFrom = Math.Max(main?.Meta.Version ?? 0, update?.Meta.Version ?? 0);
-        if (compressed.Count > 0 && (main is null || compressed[0].Meta.Version > madeFrom || (compressed[0].Meta.Version == madeFrom && !LacksDlc(compressed[0]))))
+        if (compressed.Count > 0 && (main is null || compressed[0].Meta.Version > madeFrom || (compressed[0].Meta.Version == madeFrom && !GivesWay(compressed[0]))))
         {
             foreach (var older in compressed.Skip(1))
                 notes.Add($"Another compressed copy, v{older.Meta.Version}, is in '{Path.GetFileName(older.Archive.FilePath)}'");
@@ -786,6 +801,10 @@ internal sealed class TitleSet : IDisposable
     /// <summary>A copy this tool made of a game, without DLC of it that's in the files, while they go in one file.</summary>
     private bool LacksDlc(TitleItem copy) =>
         _dlcInGameFile && copy.Meta.Type == Cnmt.MetaApplication && IsMadeHere(copy) && !HoldsDlc(copy.Archive, copy.Meta.TitleId);
+
+    /// <summary>A copy without a DLC of its game that has no file of its own here, which only its original, given too, can put in the new file.
+    /// One whose DLC all have a file of their own, as 1.5.0 left them, is kept and made again with them.</summary>
+    private bool GivesWay(TitleItem copy) => LacksDlc(copy) && _dlcOf[copy.Meta.TitleId].Keys.Any(_noFile.Contains);
 
     /// <summary>An update is newer than the base game it's for, unless that base game was cut down to go with it, in which case they have the same version.</summary>
     private bool UpdateGoesWith(TitleItem update, TitleItem main)

@@ -105,8 +105,10 @@ internal static class Batch
                     continue;
                 }
                 // This tool's copy of its game, or a file holding DLC without their game together, isn't made again, and a DLC with nothing to
-                // compress would come out just as it went in, likely next to the same DLC in that file.
-                if (converter is not null && !job.IsBaseGame && (ownCopies.Contains(job.ApplicationId) || set.DlcHeld(job.ApplicationId))
+                // compress would come out just as it went in, likely next to the same DLC in that file. Beside the copy, a DLC with no file of its
+                // own, such as one only inside a merged original, gets one, whatever it saves.
+                bool needsFile = ownCopies.Contains(job.ApplicationId) && set.HasNoFileOfItsOwn(job);
+                if (converter is not null && !job.IsBaseGame && ((ownCopies.Contains(job.ApplicationId) && !needsFile) || set.DlcHeld(job.ApplicationId))
                     && Analyzer.IsAlreadyCompressed(job, options))
                 {
                     leftOut++;
@@ -127,7 +129,7 @@ internal static class Batch
                     // What it saves on the console, which for an NSZ isn't what the file comes to. A game goes by itself, DLC without their game
                     // together.
                     List<TitleJob> judged = job.IsBaseGame ? [job] : oneFile;
-                    if (SavingRule.Applies(options) && !gamesMade.Contains(job.ApplicationId) && !remade
+                    if (SavingRule.Applies(options) && !gamesMade.Contains(job.ApplicationId) && !remade && !needsFile
                         && Judge(judged, measure: false) is var estimate && !SavingRule.WorthCompressing(estimate, options))
                     {
                         // A first look can say a game is worth it, but not that it isn't. One it can't vouch for is left out, as everywhere

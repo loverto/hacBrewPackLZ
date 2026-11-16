@@ -67,8 +67,12 @@ internal sealed record TitleRow(string Key, string Name, string Detail, long Inp
     /// <summary>All of it is what this tool already made, as new as what it was made from.</summary>
     public bool AlreadyCompressed { get; init; }
 
+    /// <summary>Beside this tool's copy of its game, a DLC of it has no file of its own, such as one only inside a merged original, which
+    /// compressing gives one with Game and DLC in one file off. Until then it's to do, whatever that saves.</summary>
+    public bool DlcWithoutFile { get; init; }
+
     /// <summary>There's nothing for compressing to do: it already was, or all of it is stored that way.</summary>
-    public bool IsCompressed => AlreadyCompressed || Estimate?.AlreadyCompressed == true;
+    public bool IsCompressed => !DlcWithoutFile && (AlreadyCompressed || Estimate?.AlreadyCompressed == true);
 
     /// <summary>Whether jobs include this title. Everything starts out included.</summary>
     public bool Selected { get; init; } = true;
@@ -745,10 +749,10 @@ internal sealed class Session : IUiSink, IDisposable
     private TitleRow Judged(TitleRow row, Options options)
     {
         // What a first look can't vouch for isn't left out on its say, but it isn't ticked either until it's been read in full (SavingRule.NotSure).
-        bool notSure = row.Estimate is { } first && SavingRule.NotSure(first, options);
+        bool notSure = row.Estimate is { } first && SavingRule.NotSure(first, options) && !row.DlcWithoutFile;
         string? reason = !options.Compress && row.Estimate is { } grown && Grows(grown) ? $"would grow by {-grown.SavedFraction * 100:0}%, as compression is off"
             : !options.Compress && NothingToGainRepacked(row) && !PickedOnItsOwnLocked(row) ? "nothing to gain: no update to make part of it"
-            : row.Estimate is not { } estimate || notSure ? null
+            : row.Estimate is not { } estimate || notSure || row.DlcWithoutFile ? null
             : !SavingRule.WorthCompressing(estimate, options) ? (SavingRule.UnderMinimum(estimate, options) ? "not worth it: " : "") + SavingRule.Reason(estimate, options) : null;
         return row with { BelowMinimum = reason, NotSure = notSure, Selected = row.ChosenByHand ? row.Selected : reason is null && !notSure };
     }
@@ -850,7 +854,7 @@ internal sealed class Session : IUiSink, IDisposable
                 // compressed never needs doing again, whoever ticked it. One a first look can't vouch for is read in full first, writing nothing,
                 // and done only if that finds it worth it. One ticked by hand is done whatever it saves.
                 bool byHand = row.ChosenByHand || only is not null;
-                bool judging = options.Compress && !byHand && (SavingRule.Applies(options) || row.Estimate is not null);
+                bool judging = options.Compress && !byHand && !row.DlcWithoutFile && (SavingRule.Applies(options) || row.Estimate is not null);
                 if (judging || (options.Compress && row.IsCompressed))
                 {
                     var estimate = row.Estimate ?? EstimateRow(jobs, row, options);
@@ -873,14 +877,16 @@ internal sealed class Session : IUiSink, IDisposable
                     path = builder.OutputPath!;
                     bytes = new FileInfo(path).Length;
                 }
-                // The game first. Once its file is made, all its DLC goes into that file, or each into a file of its own with --separatedlc, as
-                // on the command line, apart from a DLC this tool compressed before, which is a file of its own already. DLC without their game
-                // go together into one file. Otherwise whatever of it is already compressed stays as it is.
+                // The game first, as on the command line. Once its file is made, all its DLC goes into it, one this tool compressed before too.
+                // With --separatedlc each DLC gets a file of its own instead, apart from one this tool compressed before, which is one already.
+                // DLC without their game go together into one file. Otherwise whatever of it is already compressed stays as it is, apart from a
+                // DLC with no file of its own beside this tool's copy of its game, which gets one.
                 bool gameMade = false;
                 for (int at = 0; at < jobs.Count; at++)
                 {
                     var job = jobs[at];
-                    if (options.Compress && (job.IsOwnOutput || (!gameMade && Analyzer.IsAlreadyCompressed(job, options))))
+                    bool needsFile = row.DlcWithoutFile && _set!.HasNoFileOfItsOwn(job);
+                    if (options.Compress && (job.IsOwnOutput || (!gameMade && !needsFile && Analyzer.IsAlreadyCompressed(job, options))))
                     {
                         Ui.Info($"{job.DisplayName}: already compressed");
                         bytes += job.InputBytes;
@@ -1646,8 +1652,10 @@ internal sealed class Session : IUiSink, IDisposable
                 var paths = jobs.SelectMany(j => j.Update is { } update ? new[] { j.Main.Archive.FilePath, update.Archive.FilePath } : [j.Main.Archive.FilePath]).ToArray();
                 // A DLC with nothing to compress goes into its game's file as it is, so its headers don't say this tool made it. Beside a game
                 // this tool made, or in a file that holds DLC without their game together, it counts as done too.
+                // One with no file of its own, such as one only inside a merged original, is to do until it has one.
                 bool gameOurs = main.IsBaseGame && main.IsOwnOutput;
-                bool compressed = jobs.All(j => j.IsOwnOutput || ((gameOurs || set.DlcHeld(game.Key)) && Analyzer.IsAlreadyCompressed(j, compressing)));
+                bool withoutFile = gameOurs && jobs.Any(set.HasNoFileOfItsOwn);
+                bool compressed = !withoutFile && jobs.All(j => j.IsOwnOutput || ((gameOurs || set.DlcHeld(game.Key)) && Analyzer.IsAlreadyCompressed(j, compressing)));
                 // A copy made since 1.5 says what the game came to before, so how much smaller it is.
                 long smaller = compressed ? jobs.Sum(j => CopyMark.In(j) is { } mark ? Math.Max(0, mark.OriginalBytes - j.InputBytes) : 0) : 0;
                 // A copy without DLC of its game that's here is to do: its file is made again with them.
@@ -1674,6 +1682,7 @@ internal sealed class Session : IUiSink, IDisposable
                     Icon = jobs.Select(j => j.Icon).FirstOrDefault(i => i is not null),
                     Notes = rowNotes,
                     AlreadyCompressed = compressed,
+                    DlcWithoutFile = withoutFile,
                     Smaller = smaller,
                     // A compressed game starts unticked, as there's nothing for compressing to do, unless it was chosen on
                     // its own: then it's ticked, ready to send to the Switch.
@@ -1684,7 +1693,7 @@ internal sealed class Session : IUiSink, IDisposable
                 if (!CompressingLocked() && NothingToGainRepacked(row) && !PickedOnItsOwnLocked(row))
                     row = row with { Selected = false, BelowMinimum = "nothing to gain: no update to make part of it" };
                 if (previous.TryGetValue(key, out var known))
-                    row = known with { Name = row.Name, Detail = row.Detail, ShortDetail = row.ShortDetail, InputBytes = row.InputBytes, PackedBytes = row.PackedBytes, Files = paths, Icon = row.Icon, Notes = rowNotes, AlreadyCompressed = compressed, Smaller = row.Smaller };
+                    row = known with { Name = row.Name, Detail = row.Detail, ShortDetail = row.ShortDetail, InputBytes = row.InputBytes, PackedBytes = row.PackedBytes, Files = paths, Icon = row.Icon, Notes = rowNotes, AlreadyCompressed = compressed, DlcWithoutFile = withoutFile, Smaller = row.Smaller };
                 _rows.Add(row);
                 _jobs[key] = jobs;
             }
