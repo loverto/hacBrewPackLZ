@@ -865,11 +865,12 @@ internal sealed class Session : IUiSink, IDisposable
                     bytes = new FileInfo(path).Length;
                 }
                 // The game first. Once its file is made, all its DLC goes into that file, or each into a file of its own with --separatedlc, as
-                // on the command line. Otherwise whatever of it is already compressed stays as it is.
+                // on the command line, apart from a DLC this tool compressed before, which is a file of its own already. Otherwise whatever of
+                // it is already compressed stays as it is.
                 bool gameMade = false;
                 foreach (var job in jobs)
                 {
-                    if (!gameMade && options.Compress && (job.IsOwnOutput || Analyzer.IsAlreadyCompressed(job, options)))
+                    if (options.Compress && (job.IsOwnOutput || (!gameMade && Analyzer.IsAlreadyCompressed(job, options))))
                     {
                         Ui.Info($"{job.DisplayName}: already compressed");
                         bytes += job.InputBytes;

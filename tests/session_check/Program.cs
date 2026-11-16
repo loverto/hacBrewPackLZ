@@ -446,13 +446,13 @@ internal static class Program
         Environment.SetEnvironmentVariable("HACBREWPACKLZ_SETTINGS", own);
         try
         {
-            string[] Made(string name, params string[] more)
+            string[] Made(string name, string[] given, params string[] more)
             {
                 string output = Path.Combine(folder, name);
                 File.WriteAllLines(own, ["welcomed=1", $"--keyset={keys}", "--noautoupdate=1", "--minsaving=Off", $"--nspdir={output}", .. more]);
                 var session = new Session();
                 Ui.Sink = session;
-                session.AddInputs(files);
+                session.AddInputs(given);
                 WaitUntilIdle(session);
                 session.Compress();
                 WaitUntilIdle(session);
@@ -460,17 +460,32 @@ internal static class Program
                 Ui.Token = CancellationToken.None;
                 return Directory.Exists(output) ? Directory.GetFiles(output) : [];
             }
-            var together = Made("together");
-            string holds = "";
-            if (together.Length == 1)
+            // What the one file made holds.
+            string Holds(string[] made)
             {
-                using var set = TitleSet.Load(together, s_keyset!);
-                holds = string.Join(", ", set.Jobs.Select(j => j.IsBaseGame ? "the game" : "a DLC").Order());
+                if (made.Length != 1)
+                    return $"{made.Length} files";
+                using var set = TitleSet.Load(made, s_keyset!);
+                return string.Join(", ", set.Jobs.Select(j => j.IsBaseGame ? "the game" : "a DLC").Order());
             }
+            var together = Made("together", files);
             Report("Put DLC in the game's file on: a game, its update and a DLC with nothing to compress come out as one file holding both titles",
-                together.Length == 1 && holds == "a DLC, the game", $"{together.Length} files, the first holding {(holds.Length > 0 ? holds : "nothing read")}");
-            var apart = Made("apart", "--separatedlc=1");
+                Holds(together) == "a DLC, the game", Holds(together));
+            var apart = Made("apart", files, "--separatedlc=1");
             Report("and off, as two files", apart.Length == 2, string.Join(", ", apart.Select(Path.GetFileName)));
+
+            // A DLC this tool compressed before is a file of its own already. With the setting off it's left as it is, as on the command line,
+            // and with it on it goes into the game's file.
+            string older = Path.Combine(folder, "older");
+            Ui.Sink = new QuietSink();
+            using (var set = TitleSet.Load([Path.Combine(inputs, "dlc.nsp")], s_keyset!))
+                new TitleConverter(Options.Parse(["--nspdir", older]), s_keyset!).Run(set.Jobs[0], set);
+            string[] withOlder = [files[0], files[1], .. Directory.GetFiles(older)];
+            var olderApart = Made("older apart", withOlder, "--separatedlc=1");
+            Report("off, a DLC this tool compressed before is left as it is, and only the game's file is made",
+                Holds(olderApart) == "the game", $"{Holds(olderApart)}: {string.Join(", ", olderApart.Select(Path.GetFileName))}");
+            var olderTogether = Made("older together", withOlder);
+            Report("and on, it goes into the game's file", Holds(olderTogether) == "a DLC, the game", Holds(olderTogether));
 
             // Made with the setting on by TitleConverter itself, so this checks the file whatever the list did.
             string copy = Path.Combine(folder, "copy");
@@ -752,7 +767,7 @@ internal static class Program
                     bool gameMade = false;
                     foreach (var job in set.Jobs.OrderBy(j => j.IsBaseGame ? 0 : 1))
                     {
-                        if (!gameMade && options.Compress && (job.IsOwnOutput || Analyzer.IsAlreadyCompressed(job, options)))
+                        if (options.Compress && (job.IsOwnOutput || (!gameMade && Analyzer.IsAlreadyCompressed(job, options))))
                         {
                             real += job.InputBytes;
                             continue;
