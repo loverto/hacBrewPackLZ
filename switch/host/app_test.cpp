@@ -6185,7 +6185,22 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             TitleSet set(keyset);
             set.add(std::make_shared<FileArchive>(repacked));
             set.group();
-            report("that opens as a game", set.jobs.size() == 1 && set.problems.empty());
+            // With Game and DLC in one file on, as it starts, the game's file holds every DLC installed with it.
+            int games = 0, dlcs = 0, installed = 0;
+            u64 gameId = 0;
+            for (auto& job : set.jobs) {
+                if (job.isBaseGame()) {
+                    games++;
+                    gameId = job.main->meta.titleId;
+                }
+            }
+            for (auto& job : set.jobs)
+                dlcs += job.main->meta.type == Cnmt::MetaAddOnContent && job.main->meta.linkedId() == gameId;
+            for (auto& meta : console->describe(gameId).metas)
+                installed += meta.key.type == Cnmt::MetaAddOnContent;
+            report("that opens as the game and the DLC installed with it", set.problems.empty() && games == 1 && dlcs == installed &&
+                   (int)set.jobs.size() == 1 + dlcs, format("%d jobs, %d game, %d DLC of it, %d installed, %d problems", (int)set.jobs.size(), games,
+                   dlcs, installed, (int)set.problems.size()));
         }
         std::string log = readText(root + "/data/log.txt");
         report("with no need for the console's check", log.find("files of the test copy back") == std::string::npos);
