@@ -648,7 +648,8 @@ App::ShownRow App::shownLocked(const Row& row) const {
         // its updates then need its original. Not worth it, or not sure yet, it says so as any other game does, below.
         shown.second = whichFile.empty() ? std::string("Compressed by its developer: updating it then needs its original") : "Compressed by its developer" + whichFile;
         shown.secondKind = ShownRow::Warn;
-    } else if (!row.belowMinimum.empty()) {
+    } else if (!row.belowMinimum.empty() && !row.dlcNotInFile) {
+        // One whose DLC isn't in its file keeps its details, which say so. Its Saved column says what that saves.
         shown.second = whichFile.empty() ? row.belowMinimum : row.belowMinimum.substr(0, row.belowMinimum.find(':')) + whichFile;
         shown.secondKind = ShownRow::Warn;
     } else if (row.notSure) {
