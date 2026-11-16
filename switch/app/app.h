@@ -422,6 +422,8 @@ private:
         int blockSize = 0x10000;
         bool replaceInstalled = true;
         bool installFiles = true;
+        /// An NSP saved of a game holds its DLC too, after it in title ID order. Off, each DLC gets a file of its own.
+        bool dlcInGameFile = true;
         /// Where a game that isn't installed yet goes. One that is stays where it is.
         bool installToConsole = false;
         bool deleteInstalled = false;
@@ -925,6 +927,8 @@ private:
     void compressInstalled(const Row& row, const SizeEstimate& estimate, const ConvertOptions& options, ResultLine& result);
     void buildExtracted(const Row& row, const SizeEstimate& estimate, const ConvertOptions& options, ResultLine& result);
     void compressFiles(const Row& row, const SizeEstimate& estimate, const ConvertOptions& options, ResultLine& result);
+    void saveNsps(const std::vector<const TitleJob*>& jobs, const TitleSet& set, const SizeEstimate& estimate, const ConvertOptions& options, bool leaveCompressed,
+                  ResultLine& result);
     void deleteInstalledFiles(const std::vector<std::string>& installed, std::string& detail);
     static ResultLine resultFor(const Row& row);
     void workThrough(const std::vector<std::string>& keys, const char* whenItFails, const std::function<void(const Row&, ResultLine&)>& work, const std::function<std::string(int, double)>& summary);

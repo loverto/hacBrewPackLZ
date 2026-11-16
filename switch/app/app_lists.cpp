@@ -1152,9 +1152,16 @@ App::IndexedCopy App::newestCopy(std::vector<IndexedCopy> copies, const char* ki
 /// Which copy of a title, and of its update, goes on the list. What this tool already compressed takes the place of what it was made from
 /// when it's as new, and then there's no update to go with it. True if what's chosen is compressed.
 bool App::chooseCopy(const std::vector<IndexedCopy>& all, const std::vector<IndexedCopy>& updatesFor, const char* kind, std::vector<std::string>& notes, IndexedCopy& main, IndexedCopy& update) {
+    // A DLC with nothing to compress goes into its game's file as it is, so its headers don't say this tool made it. In the same file as a
+    // game this tool made, this tool put it there, as small as it gets, and it counts as compressed with it.
+    auto madeHere = [](const IndexedCopy& copy) {
+        return copy.title->madeHere || (copy.title->type == Cnmt::MetaAddOnContent && std::any_of(copy.file->titles.begin(), copy.file->titles.end(), [&](const IndexedTitle& title) {
+                                            return title.type == Cnmt::MetaApplication && title.id == copy.title->linked && title.madeHere;
+                                        }));
+    };
     std::vector<IndexedCopy> originals, compressed;
     for (auto& copy : all)
-        (copy.title->madeHere ? compressed : originals).push_back(copy);
+        (madeHere(copy) ? compressed : originals).push_back(copy);
     update = IndexedCopy();
     u32 madeFrom = 0;
     if (!originals.empty()) {

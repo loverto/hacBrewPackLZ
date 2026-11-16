@@ -1400,17 +1400,13 @@ static std::string freeOutputPath(const std::string& folder, const std::string& 
 
 void App::compressInstalled(const Row& row, const SizeEstimate& estimate, const ConvertOptions& options, ResultLine& result) {
     if (!replacesInstalled()) {
-        std::string folder = nspFolder();
-        needRoomIn(folder, estimate.outputBytes + estimate.marginBytes);
+        needRoomIn(nspFolder(), estimate.outputBytes + estimate.marginBytes);
         auto loaded = loadGame(row.application);
-        for (auto& job : loaded->set->jobs) {
-            std::string path = freeOutputPath(folder, outputFileName(job, *loaded->set, options));
-            NspOutput nsp(path, (int)job.contents.size(), sizeHintFor(estimate, job.inputBytes));
-            TitleConverter(options, _keyset).run(job, nsp);
-            result.after += nsp.outputBytes();
-            logLine("Saved " + path);
-            noteSaved(path);
-        }
+        std::vector<const TitleJob*> jobs;
+        for (auto& job : loaded->set->jobs)
+            jobs.push_back(&job);
+        // All of an installed game is saved, whatever of it is compressed already, as before.
+        saveNsps(jobs, *loaded->set, estimate, options, false, result);
         return;
     }
 
@@ -1490,23 +1486,71 @@ void App::compressFiles(const Row& row, const SizeEstimate& estimate, const Conv
         needRoomIn(folder, estimate.outputBytes + estimate.marginBytes, besideIt ? copy : 0);
     if (copy > 0 && !besideIt)
         needRoom(Storage::Sd, 0, copy);
+    if (!installing) {
+        saveNsps(opened.jobs, *opened.set, estimate, options, true, result);
+        return;
+    }
     for (const TitleJob* job : opened.jobs) {
         checkStop();
-        if (installing) {
-            u32 version = job->update ? job->update->meta.version : job->main->meta.version;
-            InstalledGame game = whatsInstalled(row.application, version, job->isBaseGame(), job->main->meta.titleId);
-            result.after += replacer().run(game, *job, options, _keyset, installTarget()).after;
-            _rescanInstalled = true;
-            continue;
-        }
-        // What's already compressed stays where it is, as it is.
-        if (isAlreadyCompressed(*job, options)) {
+        u32 version = job->update ? job->update->meta.version : job->main->meta.version;
+        InstalledGame game = whatsInstalled(row.application, version, job->isBaseGame(), job->main->meta.titleId);
+        result.after += replacer().run(game, *job, options, _keyset, installTarget()).after;
+        _rescanInstalled = true;
+    }
+}
+
+/// A game and its DLC saved as NSPs, as on the PC. The game's new file holds its DLC too, after it in title ID order, or with Put DLC in the
+/// game's file off, each DLC gets a file of its own. Once the game's file is made, none of its DLC is left out, apart from one this tool
+/// compressed before with the setting off, which is a file of its own already. For game files (leaveCompressed), what's already compressed
+/// otherwise stays where it is, as it is.
+void App::saveNsps(const std::vector<const TitleJob*>& jobs, const TitleSet& set, const SizeEstimate& estimate, const ConvertOptions& options, bool leaveCompressed,
+                   ResultLine& result) {
+    auto gameAt = std::find_if(jobs.begin(), jobs.end(), [](const TitleJob* job) { return job->isBaseGame(); });
+    const TitleJob* game = gameAt == jobs.end() ? nullptr : *gameAt;
+    bool gameMade = game && !(leaveCompressed && isAlreadyCompressed(*game, options));
+    std::vector<const TitleJob*> dlc;
+    for (const TitleJob* job : jobs) {
+        if (job != game)
+            dlc.push_back(job);
+    }
+    std::sort(dlc.begin(), dlc.end(), [](const TitleJob* a, const TitleJob* b) { return a->main->meta.titleId < b->main->meta.titleId; });
+    // Each file to make, with the titles that go into it.
+    std::vector<std::vector<const TitleJob*>> files;
+    if (gameMade)
+        files.push_back({game});
+    for (const TitleJob* job : gameMade ? dlc : jobs) {
+        bool asItIs = gameMade ? leaveCompressed && !options.dlcInGameFile && isMadeByThisTool(*job) : leaveCompressed && isAlreadyCompressed(*job, options);
+        if (asItIs)
             result.after += job->inputBytes;
-            continue;
+        else if (gameMade && options.dlcInGameFile)
+            files[0].push_back(job);
+        else
+            files.push_back({job});
+    }
+
+    std::string folder = nspFolder();
+    for (auto& titles : files) {
+        checkStop();
+        int contents = 0;
+        i64 bytes = 0;
+        for (const TitleJob* title : titles) {
+            contents += (int)title->contents.size();
+            bytes += title->inputBytes;
         }
-        std::string path = freeOutputPath(folder, outputFileName(*job, *opened.set, options));
-        NspOutput nsp(path, (int)job->contents.size(), sizeHintFor(estimate, job->inputBytes));
-        TitleConverter(options, _keyset).run(*job, nsp);
+        std::string path = freeOutputPath(folder, outputFileName(*titles[0], set, options));
+        NspOutput nsp(path, contents, sizeHintFor(estimate, bytes), false, (int)titles.size());
+        TitleConverter converter(options, _keyset);
+        converter.run(*titles[0], nsp);
+        for (size_t i = 1; i < titles.size(); i++) {
+            try {
+                converter.run(*titles[i], nsp);
+            } catch (const DamagedFileSystem&) {
+                throw;
+            } catch (const ToolError& e) {
+                // The game's file fails with it, so the message names the DLC.
+                throw ToolError(format("Its DLC %016llX in '%s': %s", (unsigned long long)titles[i]->main->meta.titleId, fileNameOf(titles[i]->main->archive->path()).c_str(), e.what()));
+            }
+        }
         result.after += nsp.outputBytes();
         logLine("Saved " + path);
         noteSaved(path);
