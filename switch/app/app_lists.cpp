@@ -979,11 +979,16 @@ std::vector<App::Row> App::rowsFromIndexLocked(const std::vector<std::string>& p
         }
     }
 
+    // A file the card turned down this time, or one not read yet, may be a DLC's own file: a refusal never means it isn't there.
+    bool unsure = false;
     for (auto& path : paths) {
         auto found = _fileIndex.find(path);
-        if (found == _fileIndex.end())
+        if (found == _fileIndex.end()) {
+            unsure = true;
             continue;
+        }
         const IndexedFile& file = found->second;
+        unsure = unsure || passingProblem(file.problem);
         if (file.extracted) {
             if (!file.titles.empty())
                 rows.push_back(rowForExtracted(path, file.titles[0], madeFromFolders.count(file.titles[0].id) > 0));
@@ -1043,7 +1048,8 @@ std::vector<App::Row> App::rowsFromIndexLocked(const std::vector<std::string>& p
         }
         // A DLC has no file of its own when no copy of it at its newest version is alone in its file or in a file this tool made, as with one
         // only inside a merged original or another tool's DLC pack. Only headers say what this tool made, so its own file of DLC with nothing
-        // to compress counts as none, which settles once they have one. Worked out from the index, writing nothing.
+        // to compress counts as none, which settles once they have one. Worked out from the index, writing nothing, and only once every file
+        // has been read: until then nothing gives way or is made on its say.
         std::set<u64> withoutFile;
         for (auto& dlc : newest) {
             const auto& copies = dlcsHere.at(dlc.first);
@@ -1052,7 +1058,7 @@ std::vector<App::Row> App::rowsFromIndexLocked(const std::vector<std::string>& p
                 return copy.title->version >= dlc.second &&
                        (titles.size() == 1 || std::any_of(titles.begin(), titles.end(), [](const IndexedTitle& title) { return title.madeHere; }));
             });
-            if (!own)
+            if (!own && !unsure)
                 withoutFile.insert(dlc.first);
         }
         if (together) {
