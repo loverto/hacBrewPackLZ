@@ -700,9 +700,9 @@ App::ShownRow App::shownLocked(const Row& row) const {
             double saves = 1 - after;
             shown.share = saves < 0 ? format("+%.0f%%", -saves * 100) : saves < 0.01 ? format("\xE2\x88\x92%.1f%%", saves * 100)
                                                                             : format("\xE2\x88\x92%.0f%%", saves * 100);
-        } else if (_settings.compress && !row.estimate.measured) {
+        } else if (_settings.compress && !row.estimate.measured && !row.estimate.alreadyCompressed) {
             // A first look can't say a game saves nothing, as for one its developer compressed, made again here: it may save more, which
-            // reading it in full finds out.
+            // reading it in full finds out. One all compressed already, made again to put its DLC in its file, saves nothing.
             shown.saved = "Not sure";
             shown.notSure = true;
         } else {

@@ -345,6 +345,10 @@ private:
         bool hasDlc = false;
         /// A file this compressed, which repacking with compression off only makes bigger.
         bool compressedFile = false;
+        /// With Game and DLC in one file, while game files are saved as NSPs: a copy this tool made whose DLC here isn't all in its file, or DLC
+        /// without their game that no one file holds. Saving makes their file again with all of them. The usual rules say whether that's worth
+        /// it, and until then it doesn't count as compressed.
+        bool dlcNotInFile = false;
         /// It's known to be there as described, rather than only remembered from last time.
         bool ready = false;
         bool ticked = true;
@@ -816,10 +820,13 @@ private:
     void showIndexRowsLocked(const std::vector<std::string>& paths, bool ready);
     std::vector<Row> rowsFromIndexLocked(const std::vector<std::string>& paths);
     int placeRank(const std::string& path);
-    IndexedCopy newestCopy(std::vector<IndexedCopy> copies, const char* kind, std::vector<std::string>& notes);
-    bool chooseCopy(const std::vector<IndexedCopy>& all, const std::vector<IndexedCopy>& updatesFor, const char* kind, std::vector<std::string>& notes, IndexedCopy& main, IndexedCopy& update);
+    IndexedCopy newestCopy(std::vector<IndexedCopy> copies, const char* kind, std::vector<std::string>& notes, const std::function<bool(const IndexedCopy&)>& first = nullptr);
+    /// holdsAll, given with Game and DLC in one file while NSPs are saved, says whether a file holds every DLC of the game, at least as new.
+    bool chooseCopy(const std::vector<IndexedCopy>& all, const std::vector<IndexedCopy>& updatesFor, const char* kind, std::vector<std::string>& notes, IndexedCopy& main, IndexedCopy& update,
+                    const std::function<bool(const IndexedFile&)>& holdsAll);
     Row rowForExtracted(const std::string& path, const IndexedTitle& title, bool done);
-    Row rowForGame(const IndexedCopy& main, const IndexedCopy* update, const std::vector<IndexedCopy>& dlcs, std::vector<std::string> notes, bool compressed);
+    /// apart: how many of its DLC aren't in the file of a copy this tool made.
+    Row rowForGame(const IndexedCopy& main, const IndexedCopy* update, const std::vector<IndexedCopy>& dlcs, std::vector<std::string> notes, bool compressed, int apart);
     Row rowForUpdate(const IndexedCopy& update, const Row& installed);
     OpenedJob openJobOverInstalled(const Row& row);
     OpenedJob openJob(const Row& row);
@@ -928,7 +935,7 @@ private:
     void buildExtracted(const Row& row, const SizeEstimate& estimate, const ConvertOptions& options, ResultLine& result);
     void compressFiles(const Row& row, const SizeEstimate& estimate, const ConvertOptions& options, ResultLine& result);
     void saveNsps(const std::vector<const TitleJob*>& jobs, const TitleSet& set, const SizeEstimate& estimate, const ConvertOptions& options, bool leaveCompressed,
-                  ResultLine& result);
+                  bool remake, ResultLine& result);
     void deleteInstalledFiles(const std::vector<std::string>& installed, std::string& detail);
     static ResultLine resultFor(const Row& row);
     void workThrough(const std::vector<std::string>& keys, const char* whenItFails, const std::function<void(const Row&, ResultLine&)>& work, const std::function<std::string(int, double)>& summary);
@@ -1325,6 +1332,8 @@ private:
     std::set<std::string> _hidden;
     std::map<std::string, IndexedFile> _fileIndex;
     bool _fileIndexChanged = false;
+    /// What the list of game files was last made from, which it's made from again when a setting changes which copy of a game is used.
+    std::vector<std::string> _listedPaths;
     FoundGames _found;
     bool _listChanged = false;
     sys::Mutex _listSaving;
