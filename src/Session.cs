@@ -877,8 +877,9 @@ internal sealed class Session : IUiSink, IDisposable
                 // on the command line, apart from a DLC this tool compressed before, which is a file of its own already. DLC without their game
                 // go together into one file. Otherwise whatever of it is already compressed stays as it is.
                 bool gameMade = false;
-                foreach (var job in jobs)
+                for (int at = 0; at < jobs.Count; at++)
                 {
+                    var job = jobs[at];
                     if (options.Compress && (job.IsOwnOutput || (!gameMade && Analyzer.IsAlreadyCompressed(job, options))))
                     {
                         Ui.Info($"{job.DisplayName}: already compressed");
@@ -886,7 +887,8 @@ internal sealed class Session : IUiSink, IDisposable
                         continue;
                     }
                     Ui.Heading(job.Describe());
-                    var dlc = !options.SeparateDlc && (job.IsBaseGame || !jobs[0].IsBaseGame) ? jobs.Where(j => j != job && !j.IsBaseGame).ToList() : [];
+                    // The game, then its DLC in title ID order: the DLC still to come go in order after this one.
+                    var dlc = !options.SeparateDlc && (job.IsBaseGame || !jobs[0].IsBaseGame) ? jobs.Skip(at + 1).Where(j => !j.IsBaseGame).ToList() : [];
                     var (made, size) = converter.Run(job, _set!, dlc);
                     path ??= made;
                     bytes += size;
@@ -1643,7 +1645,7 @@ internal sealed class Session : IUiSink, IDisposable
                 string key = $"game|{game.Key:X16}";
                 var paths = jobs.SelectMany(j => j.Update is { } update ? new[] { j.Main.Archive.FilePath, update.Archive.FilePath } : [j.Main.Archive.FilePath]).ToArray();
                 // A DLC with nothing to compress goes into its game's file as it is, so its headers don't say this tool made it. Beside a game
-                // this tool made, or other DLC without their game in a file this tool made, it counts as done too.
+                // this tool made, or in a file that holds DLC without their game together, it counts as done too.
                 bool gameOurs = main.IsBaseGame && main.IsOwnOutput;
                 bool compressed = jobs.All(j => j.IsOwnOutput || ((gameOurs || set.DlcHeld(game.Key)) && Analyzer.IsAlreadyCompressed(j, compressing)));
                 // A copy made since 1.5 says what the game came to before, so how much smaller it is.

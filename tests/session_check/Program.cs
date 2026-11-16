@@ -602,6 +602,42 @@ internal static class Program
             Report("turning Game and DLC in one file off makes the copy compressed, and on again it's to do with its DLC not in its file",
                 on is { IsCompressed: false } && off is { IsCompressed: true } && back is { IsCompressed: false } && back.Detail.Contains("1 DLC not in its file"),
                 $"{Said(on)}; off {Said(off)}; on again {Said(back)}");
+
+            // DLC without their game that have nothing to compress go into one file as they are, and opened again with it, they're done.
+            string small2 = Path.Combine(inputs, "dlc_small2.nsp");
+            Report("the DLC inputs have make_patch_test.py's dlc_small2.nsp", File.Exists(small2), small2);
+            if (File.Exists(small2))
+            {
+                string tiny = Path.Combine(folder, "tiny"), tinyOut = Path.Combine(folder, "tiny out");
+                Directory.CreateDirectory(tiny);
+                File.Copy(files[2], Path.Combine(tiny, Path.GetFileName(files[2])));
+                File.Copy(small2, Path.Combine(tiny, Path.GetFileName(small2)));
+                File.WriteAllLines(own, ["welcomed=1", $"--keyset={keys}", "--noautoupdate=1", "--minsaving=Off", $"--nspdir={tinyOut}"]);
+                var tinyFirst = new Session();
+                Ui.Sink = tinyFirst;
+                tinyFirst.AddInputs([tiny]);
+                WaitUntilIdle(tinyFirst);
+                tinyFirst.Compress();
+                WaitUntilIdle(tinyFirst);
+                tinyFirst.Dispose();
+                Ui.Token = CancellationToken.None;
+                var tinyMade = Directory.Exists(tinyOut) ? Directory.GetFiles(tinyOut) : [];
+                Report("DLC without their game and with nothing to compress come out as one file holding both", Holds(tinyMade) == "a DLC, a DLC", Holds(tinyMade));
+                var tinyAgain = new Session();
+                Ui.Sink = tinyAgain;
+                tinyAgain.AddInputs([tiny]);
+                WaitUntilIdle(tinyAgain);
+                tinyAgain.SetView(GamesShown.Done);
+                var tinyShown = tinyAgain.Snapshot();
+                tinyAgain.SetView(GamesShown.Everything);
+                bool tinyOffered = tinyAgain.Compress();
+                WaitUntilIdle(tinyAgain);
+                tinyAgain.Dispose();
+                Ui.Token = CancellationToken.None;
+                Report("and opened again with that file, they're under Done and not made again",
+                    tinyShown.DoneCount == 1 && tinyShown.ToDoCount == 0 && !tinyOffered && Directory.GetFiles(tinyOut).Length == 1,
+                    $"{tinyShown.DoneCount} under Done, {tinyShown.ToDoCount} to do, {(tinyOffered ? "" : "not ")}compressed again, {Directory.GetFiles(tinyOut).Length} files");
+            }
         }
         finally
         {
@@ -856,14 +892,15 @@ internal static class Program
                     // without their game go into one file.
                     bool gameMade = false;
                     var jobs = set.Jobs.OrderBy(j => j.IsBaseGame ? 0 : 1).ToList();
-                    foreach (var job in jobs)
+                    for (int at = 0; at < jobs.Count; at++)
                     {
+                        var job = jobs[at];
                         if (options.Compress && (job.IsOwnOutput || (!gameMade && Analyzer.IsAlreadyCompressed(job, options))))
                         {
                             real += job.InputBytes;
                             continue;
                         }
-                        var dlc = !options.SeparateDlc && (job.IsBaseGame || !jobs[0].IsBaseGame) ? jobs.Where(j => j != job && !j.IsBaseGame).ToList() : [];
+                        var dlc = !options.SeparateDlc && (job.IsBaseGame || !jobs[0].IsBaseGame) ? jobs.Skip(at + 1).Where(j => !j.IsBaseGame).ToList() : [];
                         real += converter.Run(job, set, dlc).bytes;
                         gameMade |= job.IsBaseGame;
                         if (dlc.Count > 0)
