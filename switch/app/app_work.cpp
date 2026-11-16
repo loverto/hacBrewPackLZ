@@ -1378,9 +1378,9 @@ void App::compressOne(const Row& row, ResultLine& result, bool& leftOut) {
         compressFiles(row, estimate, options, result);
 }
 
-/// A little over what one title's file is expected to come to, which decides what kind of file it gets: on a FAT32 card, one of 4 GB or more
-/// has to be split. The estimate is for the whole row, a game with its update and DLC, so each file gets its own share of it, and never less
-/// than what goes into it, as a DLC can compress less than the game does.
+/// A little over what a file is expected to come to, which decides what kind of file it gets: on a FAT32 card, one of 4 GB or more has to be
+/// split. The estimate is for the whole row, a game with its update and DLC, so a file gets the share of it of the titles that go into it, one
+/// or several, and never less than they come to now, as a DLC can compress less than the game does.
 static i64 sizeHintFor(const SizeEstimate& estimate, i64 titleBytes) {
     i64 expected = estimate.outputBytes + estimate.marginBytes;
     if (estimate.inputBytes > 0 && titleBytes > 0)
@@ -1418,7 +1418,7 @@ void App::compressInstalled(const Row& row, const SizeEstimate& estimate, const 
         for (auto& job : loaded->set->jobs)
             jobs.push_back(&job);
         // All of an installed game is saved, whatever of it is compressed already, as before.
-        saveNsps(jobs, *loaded->set, estimate, options, false, false, result);
+        saveNsps(jobs, *loaded->set, estimate, options, false, false, {}, result);
         return;
     }
 
@@ -1499,7 +1499,7 @@ void App::compressFiles(const Row& row, const SizeEstimate& estimate, const Conv
     if (copy > 0 && !besideIt)
         needRoom(Storage::Sd, 0, copy);
     if (!installing) {
-        saveNsps(opened.jobs, *opened.set, estimate, options, true, row.dlcNotInFile, result);
+        saveNsps(opened.jobs, *opened.set, estimate, options, true, row.dlcNotInFile, row.dlcWithoutFile, result);
         return;
     }
     for (const TitleJob* job : opened.jobs) {
@@ -1515,12 +1515,16 @@ void App::compressFiles(const Row& row, const SizeEstimate& estimate, const Conv
 /// order, and DLC without their game go together into one file, named after the first. Off, each DLC gets a file of its own. Once the game's
 /// file is made, none of its DLC is left out, apart from one this tool compressed before with the setting off, which is a file of its own
 /// already. For game files (leaveCompressed), what's already compressed otherwise stays where it is, as it is, unless their file is made again
-/// to hold all of them (remake), and a file of DLC without their game holds all of them once any of them is made.
+/// to hold all of them (remake), or it's a DLC with no file of its own (needFile), and a file of DLC without their game holds all of them once
+/// any of them is made.
 void App::saveNsps(const std::vector<const TitleJob*>& jobs, const TitleSet& set, const SizeEstimate& estimate, const ConvertOptions& options, bool leaveCompressed,
-                   bool remake, ResultLine& result) {
+                   bool remake, const std::vector<u64>& needFile, ResultLine& result) {
     auto gameAt = std::find_if(jobs.begin(), jobs.end(), [](const TitleJob* job) { return job->isBaseGame(); });
     const TitleJob* game = gameAt == jobs.end() ? nullptr : *gameAt;
-    auto asItWas = [&](const TitleJob* job) { return leaveCompressed && !remake && isAlreadyCompressed(*job, options); };
+    auto asItWas = [&](const TitleJob* job) {
+        return leaveCompressed && !remake && isAlreadyCompressed(*job, options) &&
+               std::find(needFile.begin(), needFile.end(), job->main->meta.titleId) == needFile.end();
+    };
     bool gameMade = game && !asItWas(game);
     std::vector<const TitleJob*> dlc;
     for (const TitleJob* job : jobs) {

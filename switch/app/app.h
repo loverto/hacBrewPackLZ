@@ -349,6 +349,9 @@ private:
         /// without their game that no one file holds. Saving makes their file again with all of them. The usual rules say whether that's worth
         /// it, and until then it doesn't count as compressed.
         bool dlcNotInFile = false;
+        /// With Game and DLC in one file off, while game files are saved as NSPs: beside this tool's copy of its game, its DLC with no file of
+        /// their own, such as one only inside a merged original. Saving gives each one, whatever that saves, and until then the row is to do.
+        std::vector<u64> dlcWithoutFile;
         /// It's known to be there as described, rather than only remembered from last time.
         bool ready = false;
         bool ticked = true;
@@ -822,8 +825,9 @@ private:
     int placeRank(const std::string& path);
     IndexedCopy newestCopy(std::vector<IndexedCopy> copies, const char* kind, std::vector<std::string>& notes, const std::function<bool(const IndexedCopy&)>& first = nullptr);
     /// holdsAll, given with Game and DLC in one file while NSPs are saved, says whether a file holds every DLC of the game, at least as new.
+    /// dlcWithoutFile: a DLC of the game has no file of its own.
     bool chooseCopy(const std::vector<IndexedCopy>& all, const std::vector<IndexedCopy>& updatesFor, const char* kind, std::vector<std::string>& notes, IndexedCopy& main, IndexedCopy& update,
-                    const std::function<bool(const IndexedFile&)>& holdsAll);
+                    const std::function<bool(const IndexedFile&)>& holdsAll, bool dlcWithoutFile = false);
     Row rowForExtracted(const std::string& path, const IndexedTitle& title, bool done);
     /// apart: how many of its DLC aren't in the file of a copy this tool made.
     Row rowForGame(const IndexedCopy& main, const IndexedCopy* update, const std::vector<IndexedCopy>& dlcs, std::vector<std::string> notes, bool compressed, int apart);
@@ -935,7 +939,7 @@ private:
     void buildExtracted(const Row& row, const SizeEstimate& estimate, const ConvertOptions& options, ResultLine& result);
     void compressFiles(const Row& row, const SizeEstimate& estimate, const ConvertOptions& options, ResultLine& result);
     void saveNsps(const std::vector<const TitleJob*>& jobs, const TitleSet& set, const SizeEstimate& estimate, const ConvertOptions& options, bool leaveCompressed,
-                  bool remake, ResultLine& result);
+                  bool remake, const std::vector<u64>& needFile, ResultLine& result);
     void deleteInstalledFiles(const std::vector<std::string>& installed, std::string& detail);
     static ResultLine resultFor(const Row& row);
     void workThrough(const std::vector<std::string>& keys, const char* whenItFails, const std::function<void(const Row&, ResultLine&)>& work, const std::function<std::string(int, double)>& summary);

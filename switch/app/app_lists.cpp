@@ -1035,13 +1035,27 @@ std::vector<App::Row> App::rowsFromIndexLocked(const std::vector<std::string>& p
         std::vector<std::pair<u64, u32>> newest;
         std::map<const IndexedFile*, bool> holding;
         std::function<bool(const IndexedFile&)> holdsAll;
+        for (auto& dlc : dlcsHere) {
+            u32 version = 0;
+            for (auto& copy : dlc.second)
+                version = std::max(version, copy.title->version);
+            newest.emplace_back(dlc.first, version);
+        }
+        // A DLC has no file of its own when no copy of it at its newest version is alone in its file or in a file this tool made, as with one
+        // only inside a merged original or another tool's DLC pack. Only headers say what this tool made, so its own file of DLC with nothing
+        // to compress counts as none, which settles once they have one. Worked out from the index, writing nothing.
+        std::set<u64> withoutFile;
+        for (auto& dlc : newest) {
+            const auto& copies = dlcsHere.at(dlc.first);
+            bool own = std::any_of(copies.begin(), copies.end(), [&](const IndexedCopy& copy) {
+                const auto& titles = copy.file->titles;
+                return copy.title->version >= dlc.second &&
+                       (titles.size() == 1 || std::any_of(titles.begin(), titles.end(), [](const IndexedTitle& title) { return title.madeHere; }));
+            });
+            if (!own)
+                withoutFile.insert(dlc.first);
+        }
         if (together) {
-            for (auto& dlc : dlcsHere) {
-                u32 version = 0;
-                for (auto& copy : dlc.second)
-                    version = std::max(version, copy.title->version);
-                newest.emplace_back(dlc.first, version);
-            }
             holdsAll = [&newest, &holding](const IndexedFile& file) {
                 auto known = holding.find(&file);
                 if (known != holding.end())
@@ -1061,7 +1075,7 @@ std::vector<App::Row> App::rowsFromIndexLocked(const std::vector<std::string>& p
                 if (candidate.title->linked == application)
                     updatesFor.push_back(candidate);
             }
-            compressed = chooseCopy(basesOf[application], updatesFor, "base game", notes, main, update, holdsAll);
+            compressed = chooseCopy(basesOf[application], updatesFor, "base game", notes, main, update, holdsAll, !withoutFile.empty());
         }
         std::vector<IndexedCopy> chosenDlcs;
         for (auto& dlc : dlcsHere) {
@@ -1083,6 +1097,13 @@ std::vector<App::Row> App::rowsFromIndexLocked(const std::vector<std::string>& p
         remake = remake && apart > 0;
         rows.push_back(rowForGame(main, update.title ? &update : nullptr, chosenDlcs, std::move(notes), compressed && !remake, hasBase && remake ? apart : 0));
         rows.back().dlcNotInFile = remake;
+        // With it off, while NSPs are saved, a DLC with no file of its own beside this tool's copy of its game gets one.
+        if (!_settings.dlcInGameFile && !installsGameFiles() && hasBase && main.title->madeHere && !update.title) {
+            for (auto& dlc : chosenDlcs) {
+                if (withoutFile.count(dlc.title->id))
+                    rows.back().dlcWithoutFile.push_back(dlc.title->id);
+            }
+        }
         // Made again or not, what this tool made only grows repacked with compression off.
         rows.back().compressedFile = compressed;
     }
@@ -1190,10 +1211,10 @@ App::IndexedCopy App::newestCopy(std::vector<IndexedCopy> copies, const char* ki
 
 /// Which copy of a title, and of its update, goes on the list. What this tool already compressed takes the place of what it was made from
 /// when it's as new, and then there's no update to go with it. With holdsAll given, of copies as new, one in a file that holds the game's DLC
-/// goes first, and a copy of the game that doesn't hold them takes the place of its original only when it's newer. True if what's chosen is
-/// compressed.
+/// goes first. A copy of the game that doesn't hold them gives way to its original, unless it's newer, when one of them has no file of its own.
+/// True if what's chosen is compressed.
 bool App::chooseCopy(const std::vector<IndexedCopy>& all, const std::vector<IndexedCopy>& updatesFor, const char* kind, std::vector<std::string>& notes, IndexedCopy& main, IndexedCopy& update,
-                     const std::function<bool(const IndexedFile&)>& holdsAll) {
+                     const std::function<bool(const IndexedFile&)>& holdsAll, bool dlcWithoutFile) {
     auto holds = [&](const IndexedCopy& copy) { return holdsAll && holdsAll(*copy.file); };
     // A DLC with nothing to compress goes into a file as it is, so its headers don't say this tool made it. In a file with a game this tool
     // made, or with all its game's DLC and something else this tool made, this tool put it there, as small as it gets, and it counts as
@@ -1233,8 +1254,10 @@ bool App::chooseCopy(const std::vector<IndexedCopy>& all, const std::vector<Inde
             return holds(a);
         return placeRank(*a.path) < placeRank(*b.path);
     });
-    bool lacksDlc = holdsAll && !compressed.empty() && compressed[0].title->type == Cnmt::MetaApplication && !holds(compressed[0]);
-    if (!compressed.empty() && (originals.empty() || compressed[0].title->version > madeFrom || (compressed[0].title->version == madeFrom && !lacksDlc))) {
+    // A copy without a DLC that has no file of its own gives way to its original, which can put it in the new file. One whose DLC all have a
+    // file of their own, as 1.5.0 left them, is kept and made again with them.
+    bool givesWay = holdsAll && dlcWithoutFile && !compressed.empty() && compressed[0].title->type == Cnmt::MetaApplication && !holds(compressed[0]);
+    if (!compressed.empty() && (originals.empty() || compressed[0].title->version > madeFrom || (compressed[0].title->version == madeFrom && !givesWay))) {
         for (size_t i = 1; i < compressed.size(); i++)
             notes.push_back(format("Another compressed copy, v%u, is in '%s'", compressed[i].title->version, fileNameOf(*compressed[i].path).c_str()));
         if (!originals.empty()) {
@@ -1462,7 +1485,9 @@ void App::judgeLocked(Row& row, const ConvertOptions& options) {
         // A compressed game file can still be installed, which is all that's left to do with it.
         // One its developer compressed (byMakers) is judged as any other on what making it again here saves, and is to do when that's worth
         // it, but it's never ticked by itself, below: its updates then need its original, which its line and the question say.
-        if (row.estimate.alreadyCompressed) {
+        if (!row.dlcWithoutFile.empty()) {
+            // A DLC with no file of its own gets one, whatever that saves.
+        } else if (row.estimate.alreadyCompressed) {
             // Made again only to put its DLC in its file, it saves nothing, and is judged as any game that saves nothing.
             if (row.dlcNotInFile)
                 row.belowMinimum = "Nothing to gain: it's already as small as it gets";
@@ -1589,7 +1614,8 @@ App::Row* App::findLocked(const std::string& key) {
 }
 
 bool App::isCompressed(const Row& row) const {
-    return row.state == RowState::Done || (row.state == RowState::Ready && row.hasEstimate && row.estimate.alreadyCompressed && _settings.compress && !row.dlcNotInFile);
+    return row.state == RowState::Done || (row.state == RowState::Ready && row.hasEstimate && row.estimate.alreadyCompressed && _settings.compress && !row.dlcNotInFile &&
+                                           row.dlcWithoutFile.empty());
 }
 
 /// A game file whose game is already installed compressed, as new or newer. What the console has recorded as the version can be changed,
