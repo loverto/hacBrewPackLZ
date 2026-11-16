@@ -153,8 +153,8 @@ internal static class OptionCatalog
         {
             Brief = "Reads each one back to check it",
         },
-        new("--separatedlc", "Put DLC in the game's file", OptionKind.Toggle, OptionUse.Convert,
-            "On, a game's new file holds its DLC too, so emulators find it without installing it. Off, each DLC gets a file of its own.")
+        new("--separatedlc", "Game and DLC in one file", OptionKind.Toggle, OptionUse.Convert,
+            "On, a game's new file holds its DLC too, so emulators find it without installing it, and DLC without their game go together in one file. Off, each DLC gets a file of its own.")
         {
             Inverted = true, CommandHelp = "Save each DLC as its own file, not in the game's file",
         },
@@ -453,7 +453,7 @@ internal static class HelpText
         Paragraph("Dropping game files or folders onto the program opens them on the home screen. Put prod.keys beside the program, or use -k.");
 
         Heading("Converting, analyzing and extracting");
-        Paragraph("Folders are searched for .nsp, .nsz, .xci and .xcz files, including subfolders, and for games extracted to folders, which convert builds into NSPs as the home screen does. An update given with its base game is applied to it, so the result is one title: the newest update wins and a repacked title holds no ticket. DLC goes into its game's file, unless --separatedlc asks for files of their own. An update without its base game can't be processed. Output goes beside the input unless you choose otherwise.");
+        Paragraph("Folders are searched for .nsp, .nsz, .xci and .xcz files, including subfolders, and for games extracted to folders, which convert builds into NSPs as the home screen does. An update given with its base game is applied to it, so the result is one title: the newest update wins and a repacked title holds no ticket. A game's DLC goes into its file, and DLC given without their game go together into one file, unless --separatedlc asks for a file for each. An update without its base game can't be processed. Output goes beside the input unless you choose otherwise.");
         lines.Add(("", UiLevel.Info));
         Flag("--only <list>", "Only these titles, by title ID or part of the name, separated by commas");
         Flag("--skip <list>", "Leave these titles out, by title ID or part of the name, separated by commas");

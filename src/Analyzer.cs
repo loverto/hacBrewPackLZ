@@ -168,7 +168,7 @@ internal static class RoomCheck
             return;
         // When the game alone would fit, its DLC is what tips it over, so the message says how to make it smaller.
         if (outputs.Count > 1 && Shortfall(outputs[0], free, fat32, folder) is null)
-            problem += ". Turning off Put DLC in the game's file (--separatedlc) makes it smaller.";
+            problem += ". Turning off Game and DLC in one file (--separatedlc) makes it smaller.";
         throw new ToolException(problem);
     }
 
