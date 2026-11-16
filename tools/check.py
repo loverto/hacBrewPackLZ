@@ -6,12 +6,13 @@
 
 full is for before a build goes to the console or to anyone, and for the end of a batch of changes. It builds the Windows programs as they
 ship (native), the Switch app and the PC build of the Switch app. Then it runs app_test demo, real and check seeds 1 to 4 with all 12 inputs,
-session_check (plain, versions, seeds 1 to 4), every matrix section, look_check, and last the two tests that open windows, console_screen and
-gui_shots. --skip takes any of: demo real check session matrix look home gui nro.
+replace_test --once on a game with two programs, session_check (plain, versions, seeds 1 to 4), every matrix section, look_check, and last the
+two tests that open windows, console_screen and gui_shots. --skip takes any of: demo real check session matrix look home gui nro (real also
+leaves out replace_test).
 
 quick is for after each change. It runs only what it's given, and builds only what that needs, and only what changed since the last time:
     --only LOG,AGAIN     app_test real with just those HBP_TEST_ONLY_ switches
-    --real, --demo       app_test real or demo, whole
+    --real, --demo       app_test real or demo, whole; --real runs replace_test --once too
     --seeds 1,2          app_test check seeds
     --session 1,2        session_check seeds (--session-modes adds plain and versions)
     --matrix a,b         matrix sections
@@ -22,6 +23,10 @@ setup gets a working copy ready for the matrix: LibHac (copied from local.json's
 prepared title. full and quick do it by themselves when the matrix needs it.
 
 --tree checks another working copy (this one by default). A test that copy doesn't have is listed as skipped.
+
+replace_test and the checkers' DLC checks read files make_patch_test.py makes: programs.nsp, kept in <round>/test_inputs, and the dlcs
+files, in local.json's dlc_inputs or the same folder. Whatever isn't there is made first, from the matrix's prepared title. When that can't
+be done, a full check fails and a quick one lists them as skipped.
 
 Builds go in <round>/build-<copy>, kept from one check to the next so only what changed is built again. Each check's logs, test output and
 summary.txt go in <round>/check-<date>-<time>. The output of a test that passed is deleted, except the screenshots of the window tests.
@@ -56,6 +61,8 @@ MATRIX_GROUPS = [
     ['l2'],
 ]
 SKIPPABLE = ['demo', 'real', 'check', 'session', 'matrix', 'look', 'home', 'gui', 'nro']
+# What tests read of make_patch_test.py's variants: programs for replace_test --once, and dlcs for the checkers' DLC checks.
+TEST_FILES = {'programs': ['programs.nsp'], 'dlcs': ['base.nsp', 'update.nsp', 'dlc.nsp', 'dlc_small.nsp', 'dlc_small2.nsp', 'merged.nsp']}
 
 
 def fwd(path):
@@ -103,9 +110,10 @@ class Check:
         self.env.update({'HACBREWPACKLZ_REPORT_SITE': 'none', 'HBP_TEST_REPORT_SITE': 'none', 'TEMP': self.tmp, 'TMP': self.tmp})
         if local.get('vswhere'):
             self.env['PATH'] = local['vswhere'] + os.pathsep + self.env.get('PATH', '')
-        # A game with two DLC, one too small to compress, and a merged file of all of them, from make_patch_test.py's dlcs, for the checkers.
-        if local.get('dlc_inputs'):
-            self.env['HBP_TEST_DLC_INPUTS'] = local['dlc_inputs']
+        # make_patch_test.py's files that tests read, made when they aren't there (made()). They go in local.json's dlc_inputs or the round folder.
+        self.test_inputs = {'programs': os.path.join(self.round, 'test_inputs'),
+                            'dlcs': os.path.normpath(local.get('dlc_inputs') or os.path.join(self.round, 'test_inputs'))}
+        self.made_inputs = {}
         self.started = time.time()
 
     # ---- what the copy has
@@ -333,6 +341,48 @@ class Check:
                     'KEYS': self.prod_keys, 'HACBREWPACK': os.path.join(self.keys_folder, 'hacbrewpack.exe')})
         return env
 
+    # ---- test files made here
+
+    def made(self, variant):
+        """The folder holding make_patch_test.py's `variant` files, made first if any isn't there, once a check. None if they can't be had."""
+        if variant not in self.made_inputs:
+            self.made_inputs[variant] = self.make(variant)
+            if variant == 'dlcs' and self.made_inputs[variant]:
+                self.env['HBP_TEST_DLC_INPUTS'] = self.made_inputs[variant]
+        return self.made_inputs[variant]
+
+    def make(self, variant):
+        folder = self.test_inputs[variant]
+
+        def lacking():
+            return [n for n in TEST_FILES[variant] if not os.path.exists(os.path.join(folder, n))]
+
+        if not lacking():
+            return folder
+        name = f'make: {variant} test files'
+        title = os.path.join(self.local.get('matrix_work') or '', 't1')
+        if not os.path.isdir(os.path.join(title, 'exefs')):
+            why = "the matrix's prepared title isn't there (local.json's matrix_work, then check.py setup)"
+        elif not self.build(self.tool_build()):
+            why = f"{self.tool_build()} didn't build"
+        else:
+            # Made in this check's folder, and only what's missing copied over: tests may be reading the others, and it makes more besides.
+            work = os.path.join(self.out, 'make_' + variant)
+            start = time.time()
+            code, log, _ = self.execute(name, [sys.executable, '-I', '-u', os.path.join('tests', 'make_patch_test.py'), self.prod_keys, self.tool(),
+                                               title, work, variant])
+            os.makedirs(folder, exist_ok=True)
+            for n in lacking():
+                if os.path.exists(os.path.join(work, n)):
+                    shutil.copy2(os.path.join(work, n), os.path.join(folder, n))
+            shutil.rmtree(work, ignore_errors=True)
+            ok = code == 0 and not lacking()
+            detail = [] if ok else [f'exit code {code}, {", ".join(lacking()) or "nothing"} missing'] + [l for l in self.read(log) if l.strip()][-2:]
+            self.record(name, 'passed' if ok else 'failed', seconds=time.time() - start, detail=detail, log=log)
+            return folder if ok else None
+        self.record(name, 'failed' if self.mode == 'full' else 'skipped', detail=[f"{', '.join(lacking())} not in {folder}, and {why}"])
+        return None
+
     # ---- the tests
 
     def app_test(self, mode, extra=(), env_extra=None, name=None):
@@ -352,6 +402,7 @@ class Check:
     def app_real(self, only=None):
         if len(self.inputs) < 8:
             return self.record('app_test real', 'skipped', detail=["local.json's checker_inputs has fewer than 8"])
+        self.made('dlcs')
         env = {'HBP_TEST_SOLID_FILES': back(self.local.get('solid_files', ''))}
         name = 'app_test real'
         if only:
@@ -365,10 +416,28 @@ class Check:
             return self.record(f'app_test check seed {seed}', 'skipped', detail=["local.json's checker_inputs needs all 12"])
         return self.app_test('check', [str(seed), '12', *[fwd(p) for p in self.inputs]], name=f'app_test check seed {seed}')
 
+    def replace_once(self):
+        """replace_test --once on programs.nsp: one game with two programs in it, as collections have."""
+        name = 'replace_test --once (two programs)'
+        source = os.path.join(self.tree, 'switch', 'host', 'replace_test.cpp')
+        text = ''
+        if os.path.exists(source):
+            with open(source, encoding='utf-8', errors='replace') as code:
+                text = code.read()
+        if '"--once"' not in text:
+            return self.record(name, 'skipped', detail=["this copy's replace_test has no --once"])
+        folder = self.made('programs')
+        if not folder:
+            return False
+        work = os.path.join(self.out, 'replace_once')
+        return self.test(name, [self.path('host', 'replace_test.exe'), '-k', fwd(self.prod_keys), fwd(work), '--once',
+                                fwd(os.path.join(folder, 'programs.nsp'))], needs=['host'], clear=[work])
+
     def session(self, what):
         dll = self.path('session_check', 'session_check.dll')
         if what in ('plain', 'versions'):
             return self.test(f'session_check {what}', ['dotnet', dll, what], needs=['session'])
+        self.made('dlcs')
         work = os.path.join(self.out, f'session{what}')
         files = [fwd(p) for p in self.inputs + list(self.local.get('session_extra', []))]
         return self.test(f'session_check seed {what}', ['dotnet', dll, fwd(self.prod_keys), fwd(work), str(what), '16', *files],
@@ -498,6 +567,7 @@ def full(check):
         check.app_test('demo')
     if 'real' not in skip:
         check.app_real()
+        check.replace_once()
     if 'check' not in skip:
         for seed in (1, 2, 3, 4):
             check.app_check(seed)
@@ -538,6 +608,7 @@ def quick(check):
         check.app_test('demo')
     if a.real:
         check.app_real()
+        check.replace_once()
     if a.only:
         check.app_real(a.only.split(','))
     for seed in (a.seeds.split(',') if a.seeds else []):
