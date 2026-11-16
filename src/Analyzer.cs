@@ -159,13 +159,17 @@ internal static class RoomCheck
         most += most / 8;
         if (options.Compress && free >= most + RoomToSpare && (!fat32 || most < Fat32Limit))
             return;
-        long output = 0;
-        foreach (var job in jobs)
+        var outputs = jobs.Select(job =>
         {
             var estimate = Analyzer.Estimate(job, options);
-            output += estimate.OutputBytes + estimate.MarginBytes;
-        }
-        Require(output, free, fat32, folder);
+            return estimate.OutputBytes + estimate.MarginBytes;
+        }).ToList();
+        if (Shortfall(outputs.Sum(), free, fat32, folder) is not { } problem)
+            return;
+        // When the game alone would fit, its DLC is what tips it over, so the message says how to make it smaller.
+        if (outputs.Count > 1 && Shortfall(outputs[0], free, fat32, folder) is null)
+            problem += ". Putting each DLC in a file of its own (--separatedlc) makes it smaller.";
+        throw new ToolException(problem);
     }
 
     public static void ForBuild(Options options, string folder)
@@ -190,10 +194,18 @@ internal static class RoomCheck
 
     private static void Require(long output, long free, bool fat32, string folder)
     {
+        if (Shortfall(output, free, fat32, folder) is { } problem)
+            throw new ToolException(problem);
+    }
+
+    /// <summary>Why a file this big can't be written there. Null if it can.</summary>
+    private static string? Shortfall(long output, long free, bool fat32, string folder)
+    {
         if (fat32 && output >= Fat32Limit)
-            throw new ToolException($"This comes to {ProgressReporter.Format(output)}, and the disk '{folder}' is on is FAT32, which can't hold a file of 4 GB or more");
+            return $"This comes to {ProgressReporter.Format(output)}, and the disk '{folder}' is on is FAT32, which can't hold a file of 4 GB or more";
         if (free >= 0 && free < output + RoomToSpare)
-            throw new ToolException($"It needs about {ProgressReporter.Format(output + RoomToSpare)} free in '{folder}', and there's {ProgressReporter.Format(free)}");
+            return $"It needs about {ProgressReporter.Format(output + RoomToSpare)} free in '{folder}', and there's {ProgressReporter.Format(free)}";
+        return null;
     }
 
     /// <summary>Negative if there's no telling.</summary>

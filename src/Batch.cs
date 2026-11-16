@@ -65,6 +65,7 @@ internal static class Batch
         // Once a game's new file is made, none of its DLC is left out: it's in that file, or with --separatedlc in one of its own.
         var inGameFile = new HashSet<TitleJob>();
         var gamesMade = new HashSet<ulong>();
+        var ownCopies = new HashSet<ulong>();
         var clock = Stopwatch.StartNew();
         for (int i = 0; i < set.Jobs.Count; i++)
         {
@@ -88,6 +89,16 @@ internal static class Batch
                 {
                     leftOut++;
                     Ui.Info("Left out: it's already compressed");
+                    if (job.IsBaseGame)
+                        ownCopies.Add(job.ApplicationId);
+                    continue;
+                }
+                // This tool's copy of its game isn't made again, and a DLC with nothing to compress would come out just as it went in, likely
+                // next to the same DLC in that copy's file.
+                if (converter is not null && !job.IsBaseGame && ownCopies.Contains(job.ApplicationId) && Analyzer.IsAlreadyCompressed(job, options))
+                {
+                    leftOut++;
+                    Ui.Warn($"Left out: {SavingRule.Reason(Analyzer.Estimate(job, options), options)}");
                     continue;
                 }
                 if (converter is not null)
@@ -380,7 +391,18 @@ internal sealed class TitleConverter
         {
             using var nsp = new NspWriter(path, titles.Sum(t => t.Contents.Count), titles.Count);
             foreach (var title in titles)
-                WriteTitle(nsp, title);
+            {
+                try
+                {
+                    WriteTitle(nsp, title);
+                }
+                catch (Exception e) when (title != job && e is ToolException or IOException or UnauthorizedAccessException or CryptographicException or AggregateException
+                                          && !Failures.IsStop(e))
+                {
+                    // The error shows under the game's heading, so it names the DLC.
+                    throw new ToolException($"Its DLC {title.Main.Meta.TitleId:X16} in '{Path.GetFileName(title.Main.Archive.FilePath)}': {e.Message}");
+                }
+            }
             nsp.Finish();
             if (_options.KeepNcaDir)
                 nsp.ExportNcas(_options.NcaDir);

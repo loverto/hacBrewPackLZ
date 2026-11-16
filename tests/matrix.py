@@ -936,10 +936,33 @@ def section_batch():
     free = needs(base, update) + (64 << 20) + needs(dlc, small) // 2
     rc, out, left = made('room', '--nocompress', env={'HACBREWPACKLZ_TEST_FREE_SPACE': str(free)})
     game_left = [p for p in left if not os.path.basename(p).startswith('dlc')]
-    report("dlcs: with no room for the game and its DLC, it says so before anything is written", rc != 0 and 'It needs about' in out and not game_left,
-           f'{left} {out[-300:]}')
+    report("dlcs: with no room for the game and its DLC, it says so before anything is written, and what to do",
+           rc != 0 and 'It needs about' in out and 'Putting each DLC in a file of its own (--separatedlc) makes it smaller.' in out and not game_left, f'{left} {out[-300:]}')
     rc, out, alone = made('room_alone', '--nocompress', inputs=(base, update), env={'HACBREWPACKLZ_TEST_FREE_SPACE': str(free)})
     report('dlcs: and the game alone fits', rc == 0 and len(alone) == 1, out[-300:])
+
+    # A damaged DLC stops the game's file too, and the error under the game names the DLC.
+    bad = os.path.join(d, 'damaged', 'dlc.nsp')
+    os.makedirs(os.path.dirname(bad))
+    data = bytearray(open(dlc, 'rb').read())
+    data[len(data) - 30000] ^= 0xFF
+    open(bad, 'wb').write(data)
+    rc, out, left = made('damaged_out', inputs=(base, update, bad))
+    first = re.sub(r'[0-9A-Fa-f]{32}', '<id>', next((line for line in out.splitlines() if line.startswith('FAILED')), ''))
+    report("dlcs: a damaged DLC is named as the DLC, not the game", rc != 0 and "Its DLC 0100ABCD12341001 in 'dlc.nsp'" in first and not left, f'{first[:200]} {left}')
+
+    # The same folder again makes nothing new: the game is this tool's copy, the DLC that compressed is in it, and the one with nothing to
+    # compress is left out.
+    folder = os.path.join(d, 'folder')
+    os.makedirs(folder)
+    for each in (base, update, dlc, small):
+        shutil.copy(each, folder)
+    rc1, out1 = run([TOOL, 'convert', '-k', KEYS, folder, '--nosignncasig2'])
+    first = sorted(os.listdir(folder))
+    rc2, out2 = run([TOOL, 'convert', '-k', KEYS, folder, '--nosignncasig2'])
+    again = sorted(os.listdir(folder))
+    report('dlcs: converting the same folder again makes nothing new', rc1 == 0 and rc2 == 0 and len(first) == 5 and again == first and 'nothing to gain' in out2,
+           f'{first} {again} {out2[-300:]}')
 
     # Slow settings, so the DLC is still being written when the stop comes, just after the game's content meta.
     stopped = os.path.join(d, 'stopped')
