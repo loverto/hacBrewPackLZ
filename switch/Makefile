@@ -22,7 +22,7 @@ DATA		:=
 INCLUDES	:=	third_party/libusbhsfs/include third_party/qrcodegen
 APP_TITLE	:=	hacBrewPackLZ
 APP_AUTHOR	:=	MaellyPooh
-APP_VERSION	:=	1.5.0
+APP_VERSION	:=	1.5.1-test.1
 ICON		:=	icon.jpg
 
 #---------------------------------------------------------------------------------
