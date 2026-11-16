@@ -389,7 +389,7 @@ SourcePtr buildRomFsImageOf(const std::map<std::string, Bytes>& files, const std
 SourcePtr buildPfs0FromFolder(const std::string& folder, const std::map<std::string, Bytes>& replacements = {});
 
 /// The version written into what's made, which the PC writes too, as its own version. tools/set_version.py sets it with the rest.
-constexpr const char* EngineVersion = "1.5.1-test.1";
+constexpr const char* EngineVersion = "1.5.1";
 
 /// What a copy this tool made says about itself, kept as a small file in its control data beside its name and icons, where nothing else
 /// looks: which version made it, so a later one knows which copies it can make smaller still, and what the game came to before, so what
