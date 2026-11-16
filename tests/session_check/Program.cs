@@ -557,6 +557,51 @@ internal static class Program
             reopened.Dispose();
             Ui.Token = CancellationToken.None;
             Report("which opened again is under Done", done.DoneCount == 1 && done.ToDoCount == 0, $"{done.DoneCount} under Done, {done.ToDoCount} to do");
+
+            // Analyzed, the copy saves nothing, and the usual rules decide whether it's ticked. Ticked by hand, its file is still made again.
+            string byHand = Path.Combine(folder, "by hand");
+            File.WriteAllLines(own, ["welcomed=1", $"--keyset={keys}", "--noautoupdate=1", "--minsaving=5%", $"--nspdir={byHand}"]);
+            var judged = new Session();
+            Ui.Sink = judged;
+            judged.AddInputs([bare]);
+            WaitUntilIdle(judged);
+            judged.Analyze();
+            WaitUntilIdle(judged);
+            var analyzed = Everything(judged).FirstOrDefault();
+            judged.SetView(GamesShown.ToDo);
+            bool toDoAfter = judged.Snapshot().Rows.Length == 1;
+            judged.SetView(GamesShown.Everything);
+            Console.WriteLine($"analyzed, the copy's row says \"{analyzed?.DetailWithEstimate}\", {(analyzed?.Selected == true ? "ticked" : "not ticked")}, under {(toDoAfter ? "To do" : "Done")}");
+            Report("analyzed, the copy's row has a figure and isn't counted as compressed", analyzed is { IsCompressed: false, Estimate: not null },
+                analyzed is null ? "no row" : $"\"{analyzed.DetailWithEstimate}\"");
+            if (analyzed is { Selected: false })
+                judged.Toggle(analyzed);
+            judged.Compress();
+            WaitUntilIdle(judged);
+            judged.Dispose();
+            Ui.Token = CancellationToken.None;
+            var ticked = Directory.Exists(byHand) ? Directory.GetFiles(byHand) : [];
+            Report("and ticked by hand, it makes one file holding the game and the DLC", Holds(ticked) == "a DLC, the game", Holds(ticked));
+
+            // Turned off, Game and DLC in one file lets the copy be done, as its DLC would get a file of its own, and turned on again it's to do.
+            File.WriteAllLines(own, ["welcomed=1", $"--keyset={keys}", "--noautoupdate=1", $"--nspdir={Path.Combine(folder, "flip")}"]);
+            var flip = new Session();
+            Ui.Sink = flip;
+            flip.AddInputs([bare]);
+            WaitUntilIdle(flip);
+            var on = Everything(flip).FirstOrDefault();
+            Set(flip, "--separatedlc", "1");
+            WaitUntilIdle(flip);
+            var off = Everything(flip).FirstOrDefault();
+            Set(flip, "--separatedlc", "");
+            WaitUntilIdle(flip);
+            var back = Everything(flip).FirstOrDefault();
+            flip.Dispose();
+            Ui.Token = CancellationToken.None;
+            string Said(TitleRow? r) => r is null ? "no row" : $"\"{r.Detail}\", {(r.IsCompressed ? "" : "not ")}compressed, {(r.Selected ? "" : "not ")}ticked";
+            Report("turning Game and DLC in one file off makes the copy compressed, and on again it's to do with its DLC not in its file",
+                on is { IsCompressed: false } && off is { IsCompressed: true } && back is { IsCompressed: false } && back.Detail.Contains("1 DLC not in its file"),
+                $"{Said(on)}; off {Said(off)}; on again {Said(back)}");
         }
         finally
         {
