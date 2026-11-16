@@ -711,24 +711,8 @@ void TitleSet::keepOriginal(std::vector<ContentPair>& contents, const ItemPtr& m
             }
             have = !map.sections.empty();
         }
-        for (auto& content : contents) {
-            if (have || content.type != Cnmt::ContentTypeControl || !content.base)
-                continue;
-            for (int i = 0; i < NcaFile::SectionCount && !have; i++) {
-                const NcaFsSection* section = content.base->section(i);
-                if (!section || section->fsType() != NcaFsSection::FsRomFs)
-                    continue;
-                SourcePtr image = content.base->openRomFsImage(*section, nullptr);
-                RomFsArchive archive = RomFsArchive::open(image, content.base->name());
-                for (auto& file : archive.files) {
-                    if (file.path != UpdateMap::FileName || file.size > (64 << 20))
-                        continue;
-                    Bytes data((size_t)file.size);
-                    image->read(file.offset, data.data(), data.size());
-                    have = UpdateMap::parse(data, map) && map.version == main->meta.version;
-                }
-            }
-        }
+        if (!have)
+            have = UpdateMap::inControl(contents, main->meta.version, map);
     } catch (const ToolError&) {
         // Without it, a copy that has an update in it already doesn't fit a newer one, which its hash tree says.
         have = false;
@@ -743,10 +727,36 @@ void TitleSet::keepOriginal(std::vector<ContentPair>& contents, const ItemPtr& m
     }
 }
 
-bool UpdateMap::forJob(const TitleJob& job, UpdateMap& out) {
+bool UpdateMap::inControl(const std::vector<ContentPair>& contents, u32 version, UpdateMap& out) {
+    for (auto& content : contents) {
+        if (content.type != Cnmt::ContentTypeControl || !content.base)
+            continue;
+        for (int i = 0; i < NcaFile::SectionCount; i++) {
+            const NcaFsSection* section = content.base->section(i);
+            if (!section || section->fsType() != NcaFsSection::FsRomFs)
+                continue;
+            SourcePtr image = content.base->openRomFsImage(*section, nullptr);
+            RomFsArchive archive = RomFsArchive::open(image, content.base->name());
+            for (auto& file : archive.files) {
+                if (file.path != UpdateMap::FileName || file.size > (64 << 20))
+                    continue;
+                Bytes data((size_t)file.size);
+                image->read(file.offset, data.data(), data.size());
+                if (parse(data, out) && out.version == version)
+                    return true;
+            }
+        }
+    }
     out = UpdateMap();
+    return false;
+}
+
+bool UpdateMap::forJob(const TitleJob& job, bool compress, UpdateMap& out) {
+    out = UpdateMap();
+    // A copy made again, compressed, with no update of its own keeps the map it was made with, as its next update needs it. Uncompressed, its
+    // control data goes in as it is, map and all.
     if (!job.update)
-        return false;
+        return compress && inControl(job.contents, job.main->meta.version, out);
     out.version = job.update->meta.version;
     for (auto& content : job.contents) {
         if (!content.base || !content.patch)
@@ -1100,7 +1110,7 @@ void TitleConverter::run(const TitleJob& job, TitleOutput& output) {
     bool compressed = false;
     std::vector<ContentRecord> records;
     // The map goes in compressed or not: a newer update is made part of either with it, here over what's installed.
-    _hasMap = UpdateMap::forJob(job, _map);
+    _hasMap = UpdateMap::forJob(job, _options.compress, _map);
     _hasMark = _options.compress;
     if (_hasMark)
         _mark = CopyMark::forJob(job, _options);
@@ -2482,7 +2492,7 @@ SizeEstimate workOut(const TitleJob& job, const ConvertOptions& given, bool meas
     // made part of either with it, and a compressed copy has its mark there too: the control data is made again with them, as converting
     // makes it.
     UpdateMap map;
-    bool hasMap = UpdateMap::forJob(job, map);
+    bool hasMap = UpdateMap::forJob(job, options.compress, map);
     CopyMark mark;
     if (options.compress)
         mark = CopyMark::forJob(job, options);

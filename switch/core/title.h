@@ -191,8 +191,11 @@ struct UpdateMap {
     std::vector<KeptSection> sections;
 
     /// What a game made from this job keeps of the original. False if there's nothing to keep track of. Only what's kept as it was in
-    /// the game data counts: an update compressed by its makers keeps some of the original inside what it compresses.
-    static bool forJob(const TitleJob& job, UpdateMap& out);
+    /// the game data counts: an update compressed by its makers keeps some of the original inside what it compresses. A copy made again,
+    /// compressed, keeps the map it was made with.
+    static bool forJob(const TitleJob& job, bool compress, UpdateMap& out);
+    /// The map a copy was made with, in its control data, if it has one for this version.
+    static bool inControl(const std::vector<ContentPair>& contents, u32 version, UpdateMap& out);
     Bytes toBytes() const;
     /// False for anything that isn't a map this made.
     static bool parse(const Bytes& data, UpdateMap& out);

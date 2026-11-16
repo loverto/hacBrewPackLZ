@@ -24,12 +24,14 @@ internal sealed class UpdateMap
 
     /// <summary>
     /// What a game made from this job keeps of the original, or nothing if there's nothing to keep track of. Only what's kept as it was
-    /// in the game data counts: an update compressed by its makers keeps some of the original inside what it compresses.
+    /// in the game data counts: an update compressed by its makers keeps some of the original inside what it compresses. A copy made again,
+    /// compressed, with no update of its own keeps the map it was made with, as its next update needs it. Uncompressed, its control data
+    /// goes in as it is, map and all.
     /// </summary>
-    public static UpdateMap? For(TitleJob job)
+    public static UpdateMap? For(TitleJob job, bool compress)
     {
         if (job.Update is null)
-            return null;
+            return compress ? In(job) : null;
         var sections = new List<Section>();
         foreach (var content in job.Contents.Where(c => c.Base is not null && c.Patch is not null))
         {
@@ -41,6 +43,28 @@ internal sealed class UpdateMap
             }
         }
         return sections.Count > 0 ? new UpdateMap { Version = job.Update.Meta.Version, Sections = sections } : null;
+    }
+
+    /// <summary>The map a copy was made with, in its control data, if it has one for its version.</summary>
+    public static UpdateMap? In(TitleJob job)
+    {
+        foreach (var content in job.Contents.Where(c => c.Type == Cnmt.ContentTypeControl && c.Base is not null))
+        {
+            foreach (var section in content.Base!.Sections)
+            {
+                if (section is null || section.FsType != NcaFsSection.FsRomFs)
+                    continue;
+                var image = content.Base.OpenRomFsImage(section, null);
+                var file = RomFsArchive.Open(image, $"{content.Base.Name} section {section.Index}").Files.FirstOrDefault(f => f.Path == FileName);
+                if (file is null || file.Size > 64 << 20)
+                    continue;
+                var data = new byte[file.Size];
+                image.Read(file.Offset, data, 0, data.Length);
+                if (Parse(data) is { } map && map.Version == job.Main.Meta.Version)
+                    return map;
+            }
+        }
+        return null;
     }
 
     public byte[] ToBytes()

@@ -159,10 +159,17 @@ internal static class RoomCheck
         most += most / 8;
         if (options.Compress && free >= most + RoomToSpare && (!fat32 || most < Fat32Limit))
             return;
-        var outputs = jobs.Select(job =>
+        var outputs = jobs.Select((job, i) =>
         {
-            var estimate = Analyzer.Estimate(job, options);
-            return estimate.OutputBytes + estimate.MarginBytes;
+            try
+            {
+                var estimate = Analyzer.Estimate(job, options);
+                return estimate.OutputBytes + estimate.MarginBytes;
+            }
+            catch (Exception e) when (i > 0 && TitleConverter.IsDlcFailure(e))
+            {
+                throw TitleConverter.DlcFailed(job, e);
+            }
         }).ToList();
         if (Shortfall(outputs.Sum(), free, fat32, folder) is not { } problem)
             return;
@@ -300,7 +307,7 @@ internal static class Analyzer
             // A game made one with its update has the map of what the update kept in its control data, compressed or not, as the Switch
             // makes a newer update part of either with it, and a compressed copy has its mark there too: the control data is made again
             // with them, as converting makes it.
-            var map = UpdateMap.For(job);
+            var map = UpdateMap.For(job, options.Compress);
             var mark = options.Compress ? CopyMark.For(job, options) : null;
             foreach (var content in job.Contents)
             {
@@ -353,10 +360,11 @@ internal static class Analyzer
 
     /// <summary>Whether every part of it compressing would compress is compressed already. An update always makes something new. A game
     /// with nothing compressing would touch, such as one that keeps all its data in its program, counts too: it's as small as it gets, and
-    /// otherwise its compressed copy would come back on the list each time it's analyzed.</summary>
+    /// otherwise its compressed copy would come back on the list each time it's analyzed. One whose file is made again to hold its game's DLC
+    /// makes something new too.</summary>
     public static bool IsAlreadyCompressed(TitleJob job, Options options)
     {
-        if (!options.Compress || job.Update is not null)
+        if (!options.Compress || job.Update is not null || job.DlcNotInFile)
             return false;
         foreach (var content in job.Contents)
         {

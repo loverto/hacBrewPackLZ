@@ -25,7 +25,7 @@ internal static class Batch
 
         // Game folders in the folders given are built as the screens build them, rather than passed over.
         var folderPaths = new List<string>();
-        using var set = TitleSet.Load(options.Inputs, keyset, gameFolders: folderPaths);
+        using var set = TitleSet.Load(options.Inputs, keyset, gameFolders: folderPaths, dlcInGameFile: !options.SeparateDlc);
         set.Filter(options);
         var folders = GameFolders(folderPaths, options, set);
         PrintPlan(set, folders);
@@ -62,8 +62,9 @@ internal static class Batch
         string? spool = options.TempDir ?? (options.NspDirSet ? options.NspDir : null);
         int failures = 0;
         int leftOut = 0;
-        // Once a game's new file is made, none of its DLC is left out: it's in that file, or with --separatedlc in one of its own.
-        var inGameFile = new HashSet<TitleJob>();
+        // Once a file is made for a game, none of its DLC is left out: it's in that file, or with --separatedlc in one of its own. DLC without their
+        // game go together into one file, judged as one. What a DLC's turn says when another's turn settled it goes here, and whether it was left out.
+        var settled = new Dictionary<TitleJob, (string Said, bool LeftOut)>();
         var gamesMade = new HashSet<ulong>();
         var ownCopies = new HashSet<ulong>();
         var clock = Stopwatch.StartNew();
@@ -72,6 +73,8 @@ internal static class Batch
             var job = set.Jobs[i];
             Ui.Info("");
             Ui.Heading($"[{i + 1}/{set.Jobs.Count}] {job.Describe()}");
+            // The titles that go into the file made at this turn, this one first.
+            List<TitleJob> oneFile = [job];
             try
             {
                 if (mode == BatchMode.Check)
@@ -80,9 +83,17 @@ internal static class Batch
                     Ui.Success("It's whole: it read back as it should");
                     continue;
                 }
-                if (inGameFile.Contains(job))
+                if (settled.Remove(job, out var turn))
                 {
-                    Ui.Info("In the game's file");
+                    if (turn.LeftOut)
+                    {
+                        leftOut++;
+                        Ui.Warn(turn.Said);
+                    }
+                    else
+                    {
+                        Ui.Info(turn.Said);
+                    }
                     continue;
                 }
                 if (converter is not null && job.IsOwnOutput && options.Compress)
@@ -93,9 +104,10 @@ internal static class Batch
                         ownCopies.Add(job.ApplicationId);
                     continue;
                 }
-                // This tool's copy of its game isn't made again, and a DLC with nothing to compress would come out just as it went in, likely
-                // next to the same DLC in that copy's file.
-                if (converter is not null && !job.IsBaseGame && ownCopies.Contains(job.ApplicationId) && Analyzer.IsAlreadyCompressed(job, options))
+                // This tool's copy of its game, or of DLC without their game, isn't made again, and a DLC with nothing to compress would come out
+                // just as it went in, likely next to the same DLC in that copy's file.
+                if (converter is not null && !job.IsBaseGame && (ownCopies.Contains(job.ApplicationId) || set.DlcHeld(job.ApplicationId))
+                    && Analyzer.IsAlreadyCompressed(job, options))
                 {
                     leftOut++;
                     Ui.Warn($"Left out: {SavingRule.Reason(Analyzer.Estimate(job, options), options)}");
@@ -103,37 +115,48 @@ internal static class Batch
                 }
                 if (converter is not null)
                 {
-                    // What it saves on the console, which for an NSZ isn't what the file comes to.
-                    if (SavingRule.Applies(options) && !gamesMade.Contains(job.ApplicationId)
-                        && Analyzer.Estimate(job, options).AsInstalled() is var estimate && !SavingRule.WorthCompressing(estimate, options))
+                    bool alone = !job.IsBaseGame && !set.Jobs.Any(j => j.IsBaseGame && j.ApplicationId == job.ApplicationId);
+                    if (!options.SeparateDlc && (job.IsBaseGame || alone))
+                        oneFile = [job, .. set.Jobs.Where(j => j != job && !j.IsBaseGame && j.ApplicationId == job.ApplicationId)];
+                    // A copy made again so its DLC goes into its file saves nothing. It's made anyway, as that's what was asked for.
+                    bool remade = job.IsBaseGame && job.DlcNotInFile;
+                    if (remade)
+                        Ui.Info("Its DLC isn't in its file, so the game's file is made again with it");
+                    // What it saves on the console, which for an NSZ isn't what the file comes to. A game goes by itself, DLC without their game
+                    // together.
+                    List<TitleJob> judged = job.IsBaseGame ? [job] : oneFile;
+                    if (SavingRule.Applies(options) && !gamesMade.Contains(job.ApplicationId) && !remade
+                        && Judge(judged, measure: false) is var estimate && !SavingRule.WorthCompressing(estimate, options))
                     {
                         // A first look can say a game is worth it, but not that it isn't. One it can't vouch for is left out, as everywhere
                         // else, unless --measure asks for it to be read in full first, writing nothing.
+                        string? reason = null;
                         if (SavingRule.NotSure(estimate, options) && !options.Measure)
-                        {
-                            leftOut++;
-                            Ui.Warn($"Left out: {SavingRule.NotSureNote(options)}");
-                            continue;
-                        }
-                        if (SavingRule.NotSure(estimate, options))
+                            reason = SavingRule.NotSureNote(options);
+                        if (reason is null && SavingRule.NotSure(estimate, options))
                         {
                             Ui.Info("A first look can't tell what this saves, so all of it is read first, writing nothing");
-                            estimate = Analyzer.Measure(job, options.MeasuringGameOf(job.InputBytes)).AsInstalled();
+                            estimate = Judge(judged, measure: true);
                             Ui.Info(Analyzer.MeasuredLine(estimate));
                             Ui.Detail($"Measured in bytes: {estimate.OutputBytes} +/- {estimate.MarginBytes}");
                         }
-                        if (!SavingRule.WorthCompressing(estimate, options))
+                        if (reason is null && !SavingRule.WorthCompressing(estimate, options))
+                            reason = SavingRule.Reason(estimate, options);
+                        if (reason is not null)
                         {
                             leftOut++;
-                            Ui.Warn($"Left out: {SavingRule.Reason(estimate, options)}");
+                            Ui.Warn($"Left out: {reason}");
+                            // DLC without their game are left out together, and a game's DLC get turns of their own.
+                            foreach (var other in judged.Skip(1))
+                                settled[other] = ($"Left out: {reason}", true);
                             continue;
                         }
                     }
-                    var dlc = job.IsBaseGame && !options.SeparateDlc ? set.Jobs.Where(j => !j.IsBaseGame && j.ApplicationId == job.ApplicationId).ToList() : [];
-                    converter.Run(job, set, dlc);
+                    converter.Run(job, set, oneFile.Skip(1).ToList());
                     if (job.IsBaseGame)
                         gamesMade.Add(job.ApplicationId);
-                    inGameFile.UnionWith(dlc);
+                    foreach (var other in oneFile.Skip(1))
+                        settled[other] = (job.IsBaseGame ? "In the game's file" : "In one file with the other DLC", false);
                 }
                 else
                 {
@@ -142,13 +165,24 @@ internal static class Batch
             }
             catch (Exception e) when (!Failures.IsStop(e))
             {
-                // Whatever it was, it's this game that couldn't be done, and the rest still get their turn.
+                // Whatever it was, it's this game that couldn't be done, and the rest still get their turn. The DLC that were to go into its file
+                // don't: made on their own, they'd take the room it asked for, and a damaged one would fail again.
                 failures++;
                 string message = Failures.Describe(e);
                 Ui.Error($"FAILED: {message}");
                 if (ProblemReports.AgreedOnCommandLine)
                     ProblemReports.JobFailed(message, sendNow: false);
+                foreach (var other in oneFile.Skip(1))
+                    settled[other] = (job.IsBaseGame ? "Left out: its game's file couldn't be made" : "Left out: the file with the other DLC couldn't be made", true);
             }
+        }
+
+        // One title's estimate as it is, or several together.
+        SizeEstimate Judge(List<TitleJob> jobs, bool measure)
+        {
+            var measuring = options.MeasuringGameOf(jobs.Sum(j => j.InputBytes));
+            var each = jobs.Select(j => measure ? Analyzer.Measure(j, measuring) : Analyzer.Estimate(j, options)).ToList();
+            return (each.Count == 1 ? each[0] : SizeEstimate.Together(each)).AsInstalled();
         }
 
         // Game folders, built as the screens build them: beside the folder, or in the NSP folder, under a free name, and left out by the same
@@ -396,12 +430,12 @@ internal sealed class TitleConverter
                 {
                     WriteTitle(nsp, title);
                 }
-                catch (Exception e) when (title != job && e is ToolException or IOException or UnauthorizedAccessException or CryptographicException or AggregateException
-                                          && !Failures.IsStop(e))
+                catch (Exception e) when (title != job && IsDlcFailure(e))
                 {
-                    // The error shows under the game's heading, so it names the DLC.
-                    throw new ToolException($"Its DLC {title.Main.Meta.TitleId:X16} in '{Path.GetFileName(title.Main.Archive.FilePath)}': {e.Message}");
+                    throw DlcFailed(title, e);
                 }
+                // What's kept of a title while it's written isn't needed for the next.
+                title.ReleaseMemory();
             }
             nsp.Finish();
             if (_options.KeepNcaDir)
@@ -435,13 +469,21 @@ internal sealed class TitleConverter
         return (path, output);
     }
 
+    /// <summary>What can go wrong with a DLC as it goes into its game's file, where it's said under the game's heading.</summary>
+    public static bool IsDlcFailure(Exception e) =>
+        e is ToolException or IOException or UnauthorizedAccessException or CryptographicException or AggregateException && !Failures.IsStop(e);
+
+    /// <summary>The same, naming the DLC.</summary>
+    public static ToolException DlcFailed(TitleJob dlc, Exception e) =>
+        new($"Its DLC {dlc.Main.Meta.TitleId:X16} in '{Path.GetFileName(dlc.Main.Archive.FilePath)}': {e.Message}");
+
     /// <summary>A title's NCAs and then its content meta, made just as they would be in a file of their own.</summary>
     private void WriteTitle(NspWriter nsp, TitleJob job)
     {
         bool compressed = false;
         var records = new List<ContentRecord>();
         // The map goes in compressed or not: a newer update is made part of either with it, on the Switch over what's installed.
-        _map = UpdateMap.For(job);
+        _map = UpdateMap.For(job, _options.Compress);
         _mark = _options.Compress ? CopyMark.For(job, _options) : null;
         foreach (var content in job.Contents)
             records.Add(new ContentRecord(WriteContent(nsp, content, ref compressed), content.Type, content.IdOffset));

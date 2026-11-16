@@ -137,7 +137,7 @@ int runTitles(const char* mode, const Args& args) {
                 printf("  Extracted %lld files, %lld bytes, to %s\n", (long long)result.files, (long long)result.bytes, result.path.c_str());
             } else {
                 if (inGameFile.count(&job)) {
-                    printf("  In the game's file\n");
+                    printf(job.isBaseGame() ? "  In the game's file\n" : "  In one file with the other DLC\n");
                     continue;
                 }
                 ConvertOptions options = args.options;
@@ -160,26 +160,29 @@ int runTitles(const char* mode, const Args& args) {
                         }
                     }
                 }
-                std::vector<const TitleJob*> dlc;
-                int contents = (int)job.contents.size();
+                // A game's DLC go into its file, and DLC without their game into one file, named after the first of them.
+                bool alone = !job.isBaseGame() && std::none_of(set.jobs.begin(), set.jobs.end(),
+                    [&](const TitleJob& other) { return other.isBaseGame() && other.main->meta.titleId == application; });
+                std::vector<const TitleJob*> titles{&job};
                 for (auto& other : set.jobs) {
-                    if (job.isBaseGame() && options.dlcInGameFile && !other.isBaseGame() && other.main->meta.linkedId() == application) {
-                        dlc.push_back(&other);
-                        contents += (int)other.contents.size();
-                    }
+                    if (&other != &job && (job.isBaseGame() || alone) && options.dlcInGameFile && !other.isBaseGame() && other.main->meta.linkedId() == application)
+                        titles.push_back(&other);
                 }
-                std::sort(dlc.begin(), dlc.end(), [](const TitleJob* a, const TitleJob* b) { return a->main->meta.titleId < b->main->meta.titleId; });
+                std::sort(titles.begin() + (job.isBaseGame() ? 1 : 0), titles.end(),
+                          [](const TitleJob* a, const TitleJob* b) { return a->main->meta.titleId < b->main->meta.titleId; });
+                int contents = 0;
+                for (const TitleJob* each : titles)
+                    contents += (int)each->contents.size();
                 sys::makeDirectories(args.nspDir);
                 TitleConverter converter(options, keyset);
-                std::string path = args.nspDir + "/" + outputFileName(job, set, options);
-                NspOutput output(path, contents, 0, true, 1 + (int)dlc.size());
-                converter.run(job, output);
-                for (const TitleJob* each : dlc)
+                std::string path = args.nspDir + "/" + outputFileName(*titles[0], set, options);
+                NspOutput output(path, contents, 0, true, (int)titles.size());
+                for (const TitleJob* each : titles)
                     converter.run(*each, output);
                 printf("  Created %s, %lld bytes\n", path.c_str(), (long long)output.outputBytes());
                 if (job.isBaseGame())
                     gamesMade.insert(application);
-                inGameFile.insert(dlc.begin(), dlc.end());
+                inGameFile.insert(titles.begin(), titles.end());
             }
         } catch (const ToolError& e) {
             printf("  FAILED: %s\n", e.what());

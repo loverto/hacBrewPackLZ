@@ -346,7 +346,7 @@ def section_engine():
         shutil.rmtree(b, ignore_errors=True)
         rc1, out1 = run([TOOL, 'convert', '-k', KEYS, *inputs, '--nspdir', a, '--nosignncasig2', *args])
         rc2, out2 = run([engine, 'convert', '-k', KEYS, *inputs, '--nspdir', b, '--nosignncasig2', *args])
-        names = (sorted(os.listdir(a)) if rc1 == 0 else None, sorted(os.listdir(b)) if rc2 == 0 else None)
+        names = (sorted(os.listdir(a)) if rc1 == 0 and os.path.isdir(a) else None, sorted(os.listdir(b)) if rc2 == 0 and os.path.isdir(b) else None)
         same = rc1 == 0 and rc2 == 0 and names[0] == names[1] and nsp_hashes(a) == nsp_hashes(b)
         report(f'{name}: the same bytes', same and len(names[0]) == (files or len(names[0])) > 0, '' if same else f'{rc1} {rc2} {names} {out2[-300:]}')
 
@@ -505,6 +505,25 @@ def section_engine():
     compare(d, 'dlcs, a game and its DLC in one file', inputs, files=1)
     compare(d, 'dlcs, each DLC in a file of its own, none left out', inputs, '--separatedlc', '--minsaving', '5', files=3)
     compare(d, 'dlcs, a merged file', [os.path.join(d, 'merged.nsp')], files=1)
+    compare(d, 'dlcs, DLC without their game in one file', inputs[:1] + inputs[3:], files=1)
+    compare(d, 'dlcs, and with --separatedlc in two', inputs[:1] + inputs[3:], '--separatedlc', files=2)
+
+    # A copy made again, here with a DLC its file doesn't hold. It keeps the map of what its update kept of the original, so a newer update can
+    # still be made part of it.
+    copy = os.path.join(d, 'copy')
+    rc, out = run([TOOL, 'convert', '-k', KEYS, inputs[1], inputs[2], '--nspdir', copy, '--nosignncasig2'])
+    copies = [os.path.join(copy, f) for f in os.listdir(copy)] if rc == 0 else []
+    if len(copies) == 1:
+        compare(d, 'dlcs, a copy made again with a DLC', [copies[0], inputs[0]], files=1)
+        made = [os.path.join(d, 'cs', f) for f in os.listdir(os.path.join(d, 'cs'))] if os.path.isdir(os.path.join(d, 'cs')) else []
+        x = os.path.join(d, 'x_again')
+        rc, out = run([TOOL, 'extract', '-k', KEYS, *made[:1], '--outdir', x])
+        kept = [os.path.join(r, f) for r, _, fs in os.walk(x) for f in fs if f == 'hacbrewpacklz_update_map.txt']
+        report('dlcs: a copy made again keeps its update map', len(made) == 1 and len(kept) == 1, f'{made} {kept} {out[-200:]}')
+        rc, out = run([TOOL, 'convert', '-k', KEYS, *made[:1], os.path.join(d, 'update_v2.nsp'), '--nspdir', os.path.join(d, 'v2'), '--nosignncasig2'])
+        report('dlcs: and takes a newer update', rc == 0 and 'made part of it' in out and len(os.listdir(os.path.join(d, 'v2'))) == 1, out[-300:])
+    else:
+        report('dlcs: a copy of the game and its update is made', False, out[-300:])
     shutil.rmtree(d, ignore_errors=True)
 
     d = fresh('engine_broken')
@@ -921,6 +940,52 @@ def section_batch():
     rc, out, three = made('merged_apart', '--separatedlc', inputs=(merged,))
     report('dlcs: and with --separatedlc as three', rc == 0 and len(three) == 3, f'{three} {out[-300:]}')
 
+    # DLC without their game go together into one file, named as the one with the lowest title ID would be on its own. The smaller is given
+    # first, so the order comes from the title IDs. With --separatedlc, each gets a file.
+    def metas(nsp):
+        return sum(n.endswith('.cnmt.nca') for n in nsp_names(nsp))
+
+    def checked(nsp):
+        rc, out = run([TOOL, 'check', '-k', KEYS, nsp])
+        return rc == 0 and 'every game read back as it should' in out
+
+    rc, out, alone = made('alone', inputs=(small, dlc))
+    names = [os.path.basename(p) for p in alone]
+    report('dlcs: DLC without their game go into one file, named as the first DLC, which reads back whole',
+           rc == 0 and names == ['dlc [LZ4].nsp'] and metas(alone[0]) == 2 and checked(alone[0]) and 'In one file with the other DLC' in out, f'{names} {out[-300:]}')
+    rc, out, apart = made('alone_apart', '--separatedlc', inputs=(small, dlc))
+    report('dlcs: and with --separatedlc as two', rc == 0 and len(apart) == 2, f'{apart} {out[-300:]}')
+    if len(alone) == 1:
+        folder = os.path.join(d, 'alone_folder')
+        os.makedirs(folder)
+        for each in (small, dlc, alone[0]):
+            shutil.copy(each, folder)
+        rc, out = run([TOOL, 'convert', '-k', KEYS, folder, '--nosignncasig2'])
+        report('dlcs: and that file given with them again makes nothing new', rc == 0 and len(os.listdir(folder)) == 3, f'{os.listdir(folder)} {out[-300:]}')
+
+    # Copies this tool made. One of the game and its update made without DLC, given with merged.nsp, which holds the original and both DLC: the
+    # original is used, and the new file holds the game and both DLC.
+    rc, out, copies = made('copy', inputs=(base, update))
+    copy = copies[0] if rc == 0 and len(copies) == 1 else None
+    report('dlcs: a copy of the game and its update is made', copy is not None, out[-300:])
+    if copy:
+        rc, out, one = made('merged_copy', inputs=(merged, copy))
+        ok, detail = whole(one[0], 2) if rc == 0 and len(one) == 1 else (False, out[-400:])
+        report('dlcs: a copy without the DLC its original holds gives way to the original, and the new file holds them all', ok, f'{one} {detail}')
+        # The same copy with a DLC and no original: it's made again with the DLC in its file, and a second time nothing new is made.
+        folder = os.path.join(d, 'copy_folder')
+        os.makedirs(folder)
+        for each in (copy, small):
+            shutil.copy(each, folder)
+        rc1, out1 = run([TOOL, 'convert', '-k', KEYS, folder, '--nosignncasig2'])
+        first = sorted(os.listdir(folder))
+        new = [os.path.join(folder, n) for n in first if n not in (os.path.basename(copy), 'dlc_small.nsp')]
+        ok, detail = whole(new[0], 1) if rc1 == 0 and len(new) == 1 else (False, out1[-400:])
+        report('dlcs: a copy given with a DLC not in its file is made again with it', ok and "Its DLC isn't in its file" in out1, f'{first} {detail}')
+        rc2, out2 = run([TOOL, 'convert', '-k', KEYS, folder, '--nosignncasig2'])
+        report('dlcs: and converting that folder again makes nothing new', rc1 == 0 and rc2 == 0 and sorted(os.listdir(folder)) == first,
+               f'{sorted(os.listdir(folder))} {out2[-300:]}')
+
     rc, out, older = made('older', inputs=(dlc,))
     if rc == 0 and len(older) == 1:
         rc, out, one = made('with_older', inputs=(base, update, older[0]))
@@ -935,9 +1000,10 @@ def section_batch():
         return sum(int(n) + int(m) for n, m in re.findall(r'In bytes:\s+(\d+) \+/- (\d+)', out)[:len(inputs)])
     free = needs(base, update) + (64 << 20) + needs(dlc, small) // 2
     rc, out, left = made('room', '--nocompress', env={'HACBREWPACKLZ_TEST_FREE_SPACE': str(free)})
-    game_left = [p for p in left if not os.path.basename(p).startswith('dlc')]
     report("dlcs: with no room for the game and its DLC, it says so before anything is written, and what to do",
-           rc != 0 and 'It needs about' in out and "Turning off Game and DLC in one file (--separatedlc) makes it smaller." in out and not game_left, f'{left} {out[-300:]}')
+           rc != 0 and 'It needs about' in out and "Turning off Game and DLC in one file (--separatedlc) makes it smaller." in out, out[-300:])
+    report("dlcs: and its DLC aren't made on their own in the same run",
+           not left and out.count("Left out: its game's file couldn't be made") == 2, f'{left} {out[-300:]}')
     rc, out, alone = made('room_alone', '--nocompress', inputs=(base, update), env={'HACBREWPACKLZ_TEST_FREE_SPACE': str(free)})
     report('dlcs: and the game alone fits', rc == 0 and len(alone) == 1, out[-300:])
 
@@ -950,6 +1016,9 @@ def section_batch():
     rc, out, left = made('damaged_out', inputs=(base, update, bad))
     first = re.sub(r'[0-9A-Fa-f]{32}', '<id>', next((line for line in out.splitlines() if line.startswith('FAILED')), ''))
     report("dlcs: a damaged DLC is named as the DLC, not the game", rc != 0 and "Its DLC 0100ABCD12341001 in 'dlc.nsp'" in first and not left, f'{first[:200]} {left}')
+    failed = [line for line in out.splitlines() if line.startswith('FAILED')]
+    report("dlcs: and counts as one failure, as it isn't tried again on its own", len(failed) == 1 and "Left out: its game's file couldn't be made" in out,
+           f'{len(failed)} failed {out[-300:]}')
 
     # The same folder again makes nothing new: the game is this tool's copy, the DLC that compressed is in it, and the one with nothing to
     # compress is left out.
