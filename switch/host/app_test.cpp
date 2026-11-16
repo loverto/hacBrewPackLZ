@@ -1753,6 +1753,41 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         report("a merged file of a game, its update and two DLC comes out as one file holding all three",
                wentThrough(outcome) && files.size() == 1 && titlesIn(saved + "/" + files[0]) == std::vector<u64>{game, dlc, smallDlc}, outcome + "; " + savedSaid());
 
+        // A DLC this tool compressed before, given with its game: with the setting off it's a file of its own already and stays as it is, with
+        // it on it goes into the game's file, and with compression off it's repacked like the rest, as on the PC.
+        fresh();
+        copyTo(from + "/base.nsp", games + "/base.nsp");
+        copyTo(from + "/update.nsp", games + "/update.nsp");
+        {
+            TitleSet set(keyset);
+            set.add(std::make_shared<FileArchive>(from + "/dlc.nsp"));
+            set.group();
+            ConvertOptions options;
+            NspOutput nsp(games + "/" + outputFileName(set.jobs.at(0), set, options), (int)set.jobs.at(0).contents.size(), 0, true);
+            TitleConverter(options, keyset).run(set.jobs.at(0), nsp);
+        }
+        struct Case {
+            const char* settings;
+            const char* shot;
+            const char* said;
+            std::vector<std::vector<u64>> expected;
+        };
+        for (const Case& each : {Case{"dlcingamefile=0\n", "dlcfile_older_off", "with it off, a DLC this tool compressed before stays as it is, and only the game's file is made", {{game}}},
+                                 Case{"", "dlcfile_older_on", "with it on, that DLC goes into the game's file", {{game, dlc}}},
+                                 Case{"dlcingamefile=0\ncompress=0\n", "dlcfile_older_repacked", "and with it off and compression off, it's repacked in a file of its own", {{game}, {dlc}}}}) {
+            sys::removeTree(saved);
+            settingsWith(std::string("installgamefiles=0\n") + each.settings);
+            {
+                SimConsole console(consoleHere, keyset);
+                outcome = doTicked(console, 1, each.shot);
+            }
+            std::vector<std::vector<u64>> got;
+            for (auto& name : savedFiles())
+                got.push_back(titlesIn(saved + "/" + name));
+            std::sort(got.begin(), got.end());
+            report(each.said, wentThrough(outcome) && got == each.expected, outcome + "; " + savedSaid());
+        }
+
         // A damaged DLC stops the game's file being made, and says it's the DLC.
         fresh();
         copyTo(from + "/base.nsp", games + "/base.nsp");

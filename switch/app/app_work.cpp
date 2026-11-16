@@ -1519,7 +1519,7 @@ void App::saveNsps(const std::vector<const TitleJob*>& jobs, const TitleSet& set
     if (gameMade)
         files.push_back({game});
     for (const TitleJob* job : gameMade ? dlc : jobs) {
-        bool asItIs = gameMade ? leaveCompressed && !options.dlcInGameFile && isMadeByThisTool(*job) : leaveCompressed && isAlreadyCompressed(*job, options);
+        bool asItIs = gameMade ? leaveCompressed && options.compress && !options.dlcInGameFile && isMadeByThisTool(*job) : leaveCompressed && isAlreadyCompressed(*job, options);
         if (asItIs)
             result.after += job->inputBytes;
         else if (gameMade && options.dlcInGameFile)
