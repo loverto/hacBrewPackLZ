@@ -189,7 +189,7 @@ internal static class Program
             ("There isn't enough free memory to decode this file: it needs 2.00 GB", "There isn't enough memory."),
             ("'Game.nsp' is cut short: a partition lies outside the file", "Damaged: dump or download it again."),
             ("Its DLC 0100ABCD12341001 in 'dlc.nsp': f110b369185b0cf03a501931939e5dd1.nca section 0: hash check failed at offset 0x10000. The file is damaged",
-             "A DLC is damaged: dump or download it again, or turn off Game and DLC in one file."),
+             "A DLC is damaged: get it again, or turn off Game and DLC in one file."),
             ("Its DLC 0100ABCD12341001 in 'dlc.nsp': 0100ABCD12341001 needs a title key, and its ticket isn't there", "This game's ticket is missing."),
             ("Cannot create 'E:\\\\out\\\\settings.txt' because a file or directory with the same name already exists.", "Something went wrong. The info button says what."),
             ("Couldn't open 'sdmc:/games/Game.nsp' (2002-0001)", "A file it needed isn't there any more."),

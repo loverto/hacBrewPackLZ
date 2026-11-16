@@ -1881,7 +1881,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         report("a damaged DLC is named as the DLC, not the game, and nothing is left saved", outcome.find(named) != std::string::npos && savedFiles().empty(),
                outcome + "; " + savedSaid());
         Listed damaged = gameIn(listedAfter);
-        report("and its row says a DLC is damaged, in a few words", damaged.second == "A DLC is damaged: dump or download it again, or turn off Game and DLC in one file.",
+        report("and its row says a DLC is damaged, in a few words", damaged.second == "A DLC is damaged: get it again, or turn off Game and DLC in one file.",
                damaged.said);
         {
             SimConsole console(consoleHere, keyset);
@@ -2532,7 +2532,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             // A DLC that stops its game's file being made, unless what's wrong is more particular than that.
             {"Its DLC 0100ABCD12341001 in 'dlc.nsp': f110b369185b0cf03a501931939e5dd1.nca section 0: hash check failed at offset 0x150000. The file is "
              "damaged. Dump or download it again, and check that an update is for this game's version.",
-             "A DLC is damaged: dump or download it again, or turn off Game and DLC in one file."},
+             "A DLC is damaged: get it again, or turn off Game and DLC in one file."},
             {"Its DLC 0100ABCD12341001: 0100ABCD12341001 needs a title key, and its ticket isn't there", "This game's ticket is missing."},
             {"Something unexpected went wrong: bad cast. Please report it, from + and then Help.", "Something went wrong. Its details say what."},
             {"It didn't work for some reason", "Something went wrong. Its details say what."},
