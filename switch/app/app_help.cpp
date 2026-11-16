@@ -141,12 +141,12 @@ std::string plainReason(const std::string& failure) {
         return "There isn't enough memory.";
     if (has("can't be found any more"))
         return "The PC it was on stopped sharing it.";
-    // Anything else that stops a DLC going into its game's file (saveNsps), as on the PC. With the setting off, the game is made without it.
-    if (failure.rfind("Its DLC", 0) == 0)
-        return "A DLC is damaged: get it again, or turn off Game and DLC in one file.";
     // The system's own code, where the words don't say.
     if (const char* coded = plainForFileSystemCode(failure))
         return coded;
+    // Anything else that stops a DLC going into its game's file (saveNsps), as on the PC. With the setting off, the game is made without it.
+    if (failure.rfind("Its DLC", 0) == 0)
+        return "A DLC is damaged: get it again, or turn off Game and DLC in one file.";
     if (has("damaged") || has("hash check failed") || has("doesn't match") || has("lies outside") || has("cut short") || has("BKTR") ||
         has("ended earlier than expected"))
         return "Damaged: dump or download it again.";

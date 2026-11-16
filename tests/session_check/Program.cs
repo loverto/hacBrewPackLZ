@@ -191,6 +191,7 @@ internal static class Program
             ("Its DLC 0100ABCD12341001 in 'dlc.nsp': f110b369185b0cf03a501931939e5dd1.nca section 0: hash check failed at offset 0x10000. The file is damaged",
              "A DLC is damaged: get it again, or turn off Game and DLC in one file."),
             ("Its DLC 0100ABCD12341001 in 'dlc.nsp': 0100ABCD12341001 needs a title key, and its ticket isn't there", "This game's ticket is missing."),
+            ("Its DLC 0100ABCD12341001 in 'dlc.nsp': Couldn't read 'sdmc:/games/dlc.nsp' (2002-2001)", "The SD card couldn't be reached. Check it's in properly."),
             ("Cannot create 'E:\\\\out\\\\settings.txt' because a file or directory with the same name already exists.", "Something went wrong. The info button says what."),
             ("Couldn't open 'sdmc:/games/Game.nsp' (2002-0001)", "A file it needed isn't there any more."),
             ("Couldn't delete 'sdmc:/games/Game.nsp' (2002-0007)", "A file it needed was in use. Try again."),

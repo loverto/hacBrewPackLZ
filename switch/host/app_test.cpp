@@ -2534,6 +2534,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
              "damaged. Dump or download it again, and check that an update is for this game's version.",
              "A DLC is damaged: get it again, or turn off Game and DLC in one file."},
             {"Its DLC 0100ABCD12341001: 0100ABCD12341001 needs a title key, and its ticket isn't there", "This game's ticket is missing."},
+            {"Its DLC 0100ABCD12341001 in 'dlc.nsp': Couldn't read 'sdmc:/games/dlc.nsp' (2002-2001)", "The SD card couldn't be reached. Check it's in properly."},
             {"Something unexpected went wrong: bad cast. Please report it, from + and then Help.", "Something went wrong. Its details say what."},
             {"It didn't work for some reason", "Something went wrong. Its details say what."},
             {"Couldn't open 'sdmc:/games/Game.nsp' (2002-0001)", "A file it needed isn't there any more."},

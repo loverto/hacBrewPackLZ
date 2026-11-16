@@ -74,10 +74,10 @@ internal static class Help
             : Has("enough room") || Has("not enough space") ? "There isn't enough free space."
             : Has("enough memory") || Has("enough free memory") ? "There isn't enough memory."
             : Has("can't be found any more") ? "The PC it was on stopped sharing it."
-            // Anything else that stops a DLC going into its game's file (TitleConverter.Run). With the setting off, the game is made without it.
-            : failure.StartsWith("Its DLC", StringComparison.Ordinal) ? "A DLC is damaged: get it again, or turn off Game and DLC in one file."
             // The system's own code, where the words don't say.
             : FileSystemCodeReason(failure) is { } coded ? coded
+            // Anything else that stops a DLC going into its game's file (TitleConverter.Run). With the setting off, the game is made without it.
+            : failure.StartsWith("Its DLC", StringComparison.Ordinal) ? "A DLC is damaged: get it again, or turn off Game and DLC in one file."
             : Has("damaged") || Has("hash check failed") || Has("doesn't match") || Has("lies outside") || Has("cut short") || Has("BKTR")
                 || Has("ended earlier than expected") ? "Damaged: dump or download it again."
             : whereItSays is null ? "Something went wrong." : $"Something went wrong. {whereItSays}";
