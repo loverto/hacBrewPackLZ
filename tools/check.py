@@ -22,7 +22,8 @@ quick is for after each change. It runs only what it's given, and builds only wh
 setup gets a working copy ready for the matrix: LibHac (copied from local.json's libhac), libhac_check, zstd_check, and the matrix's
 prepared title. full and quick do it by themselves when the matrix needs it.
 
---tree checks another working copy (this one by default). A test that copy doesn't have is listed as skipped.
+--tree checks another working copy (this one by default). A test that copy doesn't have is listed as skipped, though in a full check the
+test files below fail when it can't make them.
 
 replace_test and the checkers' DLC checks read files make_patch_test.py makes: programs.nsp, kept in <round>/test_inputs, and the dlcs
 files, in local.json's dlc_inputs or the same folder. Whatever isn't there is made first, from the matrix's prepared title. When that can't

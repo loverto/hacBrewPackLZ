@@ -2194,7 +2194,23 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         report("of a copy without the DLC and one with it, the one with it is used, and nothing new is made",
                both.one && both.mainFile == games + "/with dlc.nsp" && both.done && savedFiles().empty(), both.said + outcome + "; " + savedSaid());
 
-        // A copy without the DLC, given with the original it was made from, gives way to the original, and the game's file is made with the DLC.
+        // A copy without the DLC, given with the merged original it was made from, where the DLC are, gives way to the original, and the game's
+        // file is made with the DLC.
+        fresh();
+        copyOf(games + "/a copy.nsp", {});
+        copyTo(from + "/merged.nsp", games + "/merged.nsp");
+        settingsWith("installgamefiles=0\n");
+        {
+            SimConsole console(consoleHere, keyset);
+            outcome = doTicked(console, 1, "dlcfile_copy_original");
+        }
+        Listed original = gameIn(listedFirst);
+        report("a copy without the DLC, given with its merged original, gives way to the original, and saving makes one file holding the game and the DLC",
+               original.one && original.mainFile == games + "/merged.nsp" && wentThrough(outcome) && savedHeld() == std::vector<std::vector<u64>>{{game, dlc, smallDlc}},
+               original.said + outcome + "; " + savedSaid());
+
+        // Given with its original and its DLC in a file of its own, as 1.5.0 left them, the copy is kept, saying its DLC isn't in its file. Making
+        // it again saves nothing, so it's under Done and not ticked, and ticked, it makes one file holding the game and the DLC.
         fresh();
         copyOf(games + "/a copy.nsp", {});
         copyTo(from + "/base.nsp", games + "/base.nsp");
@@ -2203,12 +2219,69 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         settingsWith("installgamefiles=0\n");
         {
             SimConsole console(consoleHere, keyset);
-            outcome = doTicked(console, 1, "dlcfile_copy_original");
+            outcome = doTicked(console, 1, "dlcfile_copy_loose");
         }
-        Listed original = gameIn(listedFirst);
-        report("a copy without the DLC, given with its original, gives way to the original, and saving makes one file holding the game and the DLC",
-               original.one && original.mainFile == games + "/base.nsp" && wentThrough(outcome) && savedHeld() == std::vector<std::vector<u64>>{{game, smallDlc}},
-               original.said + outcome + "; " + savedSaid());
+        Listed loose = gameIn(listedFirst);
+        report("a copy given with its original and its DLC in a file of its own is kept, under Done and not ticked, saying its DLC isn't in its file",
+               loose.one && loose.mainFile == games + "/a copy.nsp" && loose.done && !loose.ticked && loose.second.find("1 DLC not in its file") != std::string::npos, loose.said);
+        report("and ticked, it makes one file holding the game and the DLC", wentThrough(outcome) && savedHeld() == std::vector<std::vector<u64>>{{game, smallDlc}},
+               outcome + "; " + savedSaid());
+
+        // With Game and DLC in one file off, the copy given with this tool's file of one DLC and the merged original, where the other DLC is: that
+        // DLC has no file of its own, so the row is to do and ticked after its first look, and doing it makes a file of that DLC. Opened again,
+        // nothing is written, the row is done, and doing what's ticked makes nothing new.
+        fresh();
+        copyOf(games + "/a copy.nsp", {});
+        copyTo(from + "/merged.nsp", games + "/merged.nsp");
+        {
+            TitleSet set(keyset);
+            set.add(std::make_shared<FileArchive>(from + "/dlc.nsp"));
+            set.group();
+            ConvertOptions options;
+            NspOutput nsp(games + "/" + outputFileName(set.jobs.at(0), set, options), (int)set.jobs.at(0).contents.size(), 0, true);
+            TitleConverter(options, keyset).run(set.jobs.at(0), nsp);
+        }
+        settingsWith("installgamefiles=0\ndlcingamefile=0\n");
+        {
+            SimConsole console(consoleHere, keyset);
+            outcome = doTicked(console, 1, "dlcfile_merged_off");
+        }
+        Listed apart = gameIn(listedFirst);
+        report("off, a copy whose other DLC is only inside its merged original is to do and ticked after its first look",
+               apart.one && apart.toDo && apart.ticked && !apart.compressed && apart.mainFile == games + "/a copy.nsp", apart.said);
+        report("and doing it makes a file of that DLC", wentThrough(outcome) && savedHeld() == std::vector<std::vector<u64>>{{smallDlc}}, outcome + "; " + savedSaid());
+        // Every file in the games folder and the one files are saved in, with its size.
+        auto filesHere = [&] {
+            std::vector<std::string> all;
+            for (auto& folder : {games, saved}) {
+                for (auto& entry : sys::list(folder))
+                    all.push_back(folder + "/" + entry.name + format(" %lld", (long long)entry.size));
+            }
+            std::sort(all.begin(), all.end());
+            return all;
+        };
+        files = savedFiles();
+        std::vector<std::string> before = filesHere();
+        Listed apartAgain;
+        {
+            SimConsole console(consoleHere, keyset);
+            HostPlatform platform(root, keys, &console);
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            person.waitUntilIdle();
+            goToTab(person, app, 1);
+            person.waitUntilIdle();
+            person.settle();
+            apartAgain = gameIn(app.snapshot());
+        }
+        report("opened again with that file, nothing is written and the row is done", filesHere() == before && apartAgain.one && apartAgain.done && !apartAgain.ticked,
+               apartAgain.said);
+        {
+            SimConsole console(consoleHere, keyset);
+            outcome = doTicked(console, 1, "dlcfile_merged_off_again");
+        }
+        report("and doing what's ticked makes nothing new", savedFiles() == files, outcome + "; " + savedSaid());
 
         // An installed game with its DLC, saved as an NSP, the same: one file with it on, and with it off, a file each.
         fresh();

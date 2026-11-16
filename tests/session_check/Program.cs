@@ -604,6 +604,65 @@ internal static class Program
                 on is { IsCompressed: false } && off is { IsCompressed: true } && back is { IsCompressed: false } && back.Detail.Contains("1 DLC not in its file"),
                 $"{Said(on)}; off {Said(off)}; on again {Said(back)}");
 
+            // On, the same copy given with its original and its DLC in a file of its own, as 1.5.0 left them, is kept, saying its DLC isn't in
+            // its file. Analyzed, making it again saves nothing, so it's under Done and not ticked.
+            string loose = Path.Combine(folder, "loose");
+            Directory.CreateDirectory(loose);
+            foreach (string each in Directory.GetFiles(bare).Concat(files[..2]))
+                File.Copy(each, Path.Combine(loose, Path.GetFileName(each)));
+            File.WriteAllLines(own, ["welcomed=1", $"--keyset={keys}", "--noautoupdate=1", "--minsaving=5%", $"--nspdir={Path.Combine(folder, "loose out")}"]);
+            var kept = new Session();
+            Ui.Sink = kept;
+            kept.AddInputs([loose]);
+            WaitUntilIdle(kept);
+            kept.Analyze();
+            WaitUntilIdle(kept);
+            kept.SetView(GamesShown.Done);
+            var keptShown = kept.Snapshot();
+            kept.Dispose();
+            Ui.Token = CancellationToken.None;
+            var keptRow = keptShown.Rows.FirstOrDefault();
+            Report("on, a copy given with its original and its DLC in a file of its own is kept, under Done and not ticked, saying its DLC isn't in its file",
+                keptShown.DoneCount == 1 && keptRow is { Selected: false } && keptRow.Detail.Contains("1 DLC not in its file") && !keptRow.Files.Any(f => Path.GetFileName(f) == "base.nsp"),
+                keptRow is null ? $"{keptShown.DoneCount} under Done" : $"{Said(keptRow)}: {string.Join(", ", keptRow.Files.Select(Path.GetFileName))}");
+
+            // Off, the copy given with this tool's file of one DLC and the merged original, where the other DLC is: that DLC has no file of its
+            // own, so the row is to do and ticked, analyzed with a minimum saving, and doing it makes that DLC a file. Opened again with that
+            // file, it's done.
+            string mergedIn = Path.Combine(folder, "merged apart"), mergedOut = Path.Combine(folder, "merged apart out");
+            Directory.CreateDirectory(mergedIn);
+            foreach (string each in Directory.GetFiles(bare).Where(f => Path.GetFileName(f) != Path.GetFileName(files[2])).Concat(Directory.GetFiles(older)).Append(Path.Combine(inputs, "merged.nsp")))
+                File.Copy(each, Path.Combine(mergedIn, Path.GetFileName(each)));
+            File.WriteAllLines(own, ["welcomed=1", $"--keyset={keys}", "--noautoupdate=1", "--minsaving=5%", "--separatedlc=1", $"--nspdir={mergedOut}"]);
+            TitleRow? ApartRow(string[] given, out SessionSnapshot shown, out bool offered)
+            {
+                var session = new Session();
+                Ui.Sink = session;
+                session.AddInputs(given);
+                WaitUntilIdle(session);
+                session.Analyze();
+                WaitUntilIdle(session);
+                session.SetView(GamesShown.ToDo);
+                shown = session.Snapshot();
+                session.SetView(GamesShown.Everything);
+                var row = Everything(session).FirstOrDefault();
+                offered = session.Compress();
+                WaitUntilIdle(session);
+                session.Dispose();
+                Ui.Token = CancellationToken.None;
+                return row;
+            }
+            var apart1 = ApartRow([mergedIn], out var apartShown, out _);
+            var apartMade = Directory.Exists(mergedOut) ? Directory.GetFiles(mergedOut) : [];
+            Report("off, a copy whose other DLC is only inside its merged original is to do and ticked, analyzed",
+                apartShown.ToDoCount == 1 && apart1 is { IsCompressed: false, Selected: true }, $"{apartShown.ToDoCount} to do, {Said(apart1)}");
+            Report("and doing it makes a file of that DLC", Holds(apartMade) == "a DLC", Holds(apartMade));
+            var apart2 = ApartRow([mergedIn, mergedOut], out var apartAgain, out bool apartOffered);
+            int outFiles = Directory.Exists(mergedOut) ? Directory.GetFiles(mergedOut).Length : 0;
+            Report("which opened again with that file is done, and nothing new is made",
+                apartAgain.ToDoCount == 0 && apart2 is { IsCompressed: true } && !apartOffered && outFiles == apartMade.Length,
+                $"{apartAgain.ToDoCount} to do, {Said(apart2)}, {(apartOffered ? "" : "not ")}compressed again, {outFiles} files");
+
             // DLC without their game that have nothing to compress go into one file as they are, and opened again with it, they're done.
             string small2 = Path.Combine(inputs, "dlc_small2.nsp");
             Report("the DLC inputs have make_patch_test.py's dlc_small2.nsp", File.Exists(small2), small2);

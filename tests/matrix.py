@@ -348,7 +348,8 @@ def section_engine():
         rc2, out2 = run([engine, 'convert', '-k', KEYS, *inputs, '--nspdir', b, '--nosignncasig2', *args])
         names = (sorted(os.listdir(a)) if rc1 == 0 and os.path.isdir(a) else None, sorted(os.listdir(b)) if rc2 == 0 and os.path.isdir(b) else None)
         same = rc1 == 0 and rc2 == 0 and names[0] == names[1] and nsp_hashes(a) == nsp_hashes(b)
-        report(f'{name}: the same bytes', same and len(names[0]) == (files or len(names[0])) > 0, '' if same else f'{rc1} {rc2} {names} {out2[-300:]}')
+        ok = same and len(names[0]) == (files or len(names[0])) > 0
+        report(f'{name}: the same bytes', ok, '' if ok else f'{rc1} {rc2} {names} {out2[-300:]}')
 
     # The last is a game that holds some of its own data again, which both have to find the same way.
     went_back_somewhere = set()
@@ -989,6 +990,26 @@ def section_batch():
         rc, out, one = made('copy_base', inputs=(copy, base, small))
         ok, detail = whole(one[0], 1) if rc == 0 and len(one) == 1 else (False, out[-400:])
         report('dlcs: a copy newer than the original given beside it is made again with its DLC', ok and "Its DLC isn't in its file" in out, f'{one} {detail}')
+        # Given with its original and each DLC in a file of its own, as 1.5.0 left them: the copy is kept and made again from itself with them,
+        # rather than the original compressed again.
+        rc, out, one = made('copy_original_loose', inputs=(copy, base, update, dlc, small))
+        ok, detail = whole(one[0], 2) if rc == 0 and len(one) == 1 else (False, out[-400:])
+        report('dlcs: a copy given with its original and its DLC in files of their own is kept, and made again from itself with them',
+               ok and "Its DLC isn't in its file" in out and "Compressed from 'base.nsp' and 'update.nsp'" in out, f'{one} {detail}')
+        # With --separatedlc, a DLC with nothing to compress whose only copy is inside the merged original gets a file of its own beside the
+        # copy, with a minimum saving or without, and given that file, a second run makes nothing new.
+        for minimum in ('off', '5'):
+            folder = os.path.join(d, f'copy_merged_apart_{minimum}')
+            os.makedirs(folder)
+            shutil.copy(copy, folder)
+            again = [TOOL, 'convert', '-k', KEYS, merged, folder, '--nspdir', folder, '--nosignncasig2', '--separatedlc', '--minsaving', minimum]
+            rc1, out1 = run(again)
+            first = sorted(os.listdir(folder))
+            rc2, out2 = run(again)
+            report(f'dlcs: with --separatedlc and minimum {minimum}, a DLC only inside the merged original gets a file of its own beside the copy',
+                   rc1 == 0 and len(first) == 3 and any('0100ABCD12341002' in n for n in first), f'{first} {out1[-400:]}')
+            report(f'dlcs: and with minimum {minimum}, a second run makes nothing new', rc2 == 0 and sorted(os.listdir(folder)) == first,
+                   f'{sorted(os.listdir(folder))} {out2[-300:]}')
 
     # The same twice for things that would otherwise be made again on every run: DLC without their game that have nothing to compress, which
     # go into one file as they are, and a DLC that can't be made, as its file lacks an NCA its content meta lists.
