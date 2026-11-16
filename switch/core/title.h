@@ -258,6 +258,8 @@ struct ConvertOptions {
     i64 keepSmallSections = 0;
     /// Titles that would save less than this percentage aren't worth the time. Zero means none are left out.
     int minSavingPercent = 0;
+    /// A game's new file holds its DLC too, after it in title ID order. Off, each DLC gets a file of its own.
+    bool dlcInGameFile = true;
     /// Game data that's already stored compressed goes across as it is, rather than being compressed all over again.
     bool keepCompressed = false;
     /// Read back what's written and compare it. What it comes to is the same either way.
@@ -300,10 +302,12 @@ class NspOutput : public TitleOutput, private NcaStream {
 public:
     /// The size it may come to says what kind of file it takes, on a card that can't hold 4 GB in one, and how much room to set aside. A file
     /// already at the path is only replaced when that's asked for, as by a tool given a path to write to: the app saves under a free name.
-    NspOutput(std::string path, int contentCount, i64 sizeHint = 0, bool replace = false);
+    /// Several titles can go into one file, a game and then its DLC, each written by TitleConverter::run with this same output. The file is
+    /// only finished after the last of them. The content count covers all of them, not counting their meta NCAs.
+    NspOutput(std::string path, int contentCount, i64 sizeHint = 0, bool replace = false, int titleCount = 1);
     ~NspOutput() override;
 
-    static i64 headerSize(int contentCount);
+    static i64 headerSize(int contentCount, int titleCount = 1);
 
     NcaStream& beginNca(const char* label, i64 size, const char* extension) override;
     void endNca(const NcaInfo& info, const char* extension) override;
@@ -328,6 +332,7 @@ private:
     sys::File _file;
     i64 _dataStart;
     int _expectedFiles;
+    int _titlesLeft;
     i64 _position;
     i64 _ncaStart = 0;
     std::vector<FileRecord> _files;

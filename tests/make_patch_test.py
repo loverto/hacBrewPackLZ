@@ -19,6 +19,9 @@ update_v2.nsp and update_same_v2.nsp are the same two as a newer version (131072
 A last, programs (0100ABCD9AC20000, "Two Programs Test"), writes only programs.nsp: a collection, one game with two programs in it, which
 have different program IDs and the same content index, each with a RomFS of its own. Both hold data/same.bin with different bytes, and only
 the second holds data/only_in_two.bin.
+
+dlcs writes what plain does, plus dlc_small.nsp, a second DLC (0100ABCD12341002) with under 64 KB of game data, too little to compress, and
+merged.nsp, which holds the game, its update and both DLC in one file, the small DLC first.
 """
 import hashlib, os, random, shutil, struct, subprocess, sys
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
@@ -430,7 +433,7 @@ with open(os.path.join(romfs_new, 'added_by_update.bin'), 'wb') as f:
 os.remove(os.path.join(romfs_new, 'b', 'short'))
 
 base_path = build(work, 'base', romfs_old, os.path.join(TITLE, 'control'), VARIANT == 'compressed_both')
-new_path = build(work, 'new', romfs_new, os.path.join(TITLE, 'control'), VARIANT not in ('plain', 'shared', 'repeats', 'copies'))
+new_path = build(work, 'new', romfs_new, os.path.join(TITLE, 'control'), VARIANT not in ('plain', 'shared', 'repeats', 'copies', 'dlcs'))
 
 base_files = read_nsp(base_path)
 new_files = read_nsp(new_path)
@@ -516,23 +519,33 @@ for name, program in (('update_v2.nsp', patch_program), ('update_same_v2.nsp', s
 shutil.rmtree(os.path.join(OUT, 'exefs_new'), ignore_errors=True)
 shutil.copytree(os.path.join(TITLE, 'exefs'), os.path.join(OUT, 'exefs_new'))
 
-# DLC: a single Data NCA holding a RomFS, under its own title ID.
-dlc_id = title_id + 0x1001
+def make_dlc(name, dlc_id, folder):
+    """A DLC: a single Data NCA holding a RomFS of the folder, under its own title ID."""
+    built = read_nsp(build(work, name, romfs_old, folder, False))
+    raw = next(v for k, v in built.items() if k.endswith('.nca') and not k.endswith('.cnmt.nca') and Nca(v).content_type == 2)
+    header = bytearray(xts(raw[:0xC00], False))
+    header[0x205] = 4
+    struct.pack_into('<Q', header, 0x210, dlc_id)
+    nca = xts(bytes(header), True) + raw[0xC00:]
+    meta = meta_nca(dlc_id, f'AddOnContent_{dlc_id:016x}.cnmt', cnmt(dlc_id, 0, 0x82, struct.pack('<QII', title_id, 0, 0), [record(nca, 2)]))
+    open(os.path.join(OUT, name + '.nsp'), 'wb').write(write_pfs0([(nca_name(nca), nca), (nca_name(meta, '.cnmt.nca'), meta)]))
+
+
 dlc_dir = os.path.join(work, 'dlc_romfs')
 shutil.copytree(os.path.join(TITLE, 'control'), dlc_dir)
 with open(os.path.join(dlc_dir, 'dlc_data.bin'), 'wb') as f:
     f.write(b'DLC content that compresses well. ' * 40000)
-dlc_build = read_nsp(build(work, 'dlc', romfs_old, dlc_dir, False))
-dlc_raw = next(v for k, v in dlc_build.items() if k.endswith('.nca') and not k.endswith('.cnmt.nca') and Nca(v).content_type == 2)
-dlc_header = bytearray(xts(dlc_raw[:0xC00], False))
-dlc_header[0x205] = 4
-struct.pack_into('<Q', dlc_header, 0x210, dlc_id)
-dlc_nca = xts(bytes(dlc_header), True) + dlc_raw[0xC00:]
-dlc_meta = meta_nca(dlc_id, f'AddOnContent_{dlc_id:016x}.cnmt',
-                    cnmt(dlc_id, 0, 0x82, struct.pack('<QII', title_id, 0, 0), [record(dlc_nca, 2)]))
-open(os.path.join(OUT, 'dlc.nsp'), 'wb').write(write_pfs0([(nca_name(dlc_nca), dlc_nca), (nca_name(dlc_meta, '.cnmt.nca'), dlc_meta)]))
+make_dlc('dlc', title_id + 0x1001, dlc_dir)
 shutil.rmtree(os.path.join(OUT, 'dlc_romfs'), ignore_errors=True)
 shutil.copytree(dlc_dir, os.path.join(OUT, 'dlc_romfs'))
+
+if VARIANT == 'dlcs':
+    small_dir = os.path.join(work, 'dlc_small_romfs')
+    shutil.copytree(os.path.join(TITLE, 'control'), small_dir)
+    open(os.path.join(small_dir, 'dlc_small.bin'), 'wb').write(b'A small DLC. ' * 100)
+    make_dlc('dlc_small', title_id + 0x1002, small_dir)
+    open(os.path.join(OUT, 'merged.nsp'), 'wb').write(write_pfs0(
+        [f for name in ('dlc_small', 'base', 'update', 'dlc') for f in read_nsp(os.path.join(OUT, name + '.nsp')).items()]))
 
 shutil.rmtree(work, ignore_errors=True)
 print('ready', OUT)

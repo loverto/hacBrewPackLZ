@@ -150,16 +150,22 @@ internal static class RoomCheck
     /// <summary>An NSP can't be split, so this is the end of it on a disk that can't hold 4 GB in one file.</summary>
     private const long Fat32Limit = 0xFFFFFFFFL;
 
-    public static void ForTitle(TitleJob job, Options options, string folder)
+    /// <summary>For the titles that go into one file: a game, and its DLC with it.</summary>
+    public static void ForTitles(IReadOnlyList<TitleJob> jobs, Options options, string folder)
     {
         // Compressed, it can't come to much more than what it's made from before any compression, so with room for that there's no need to work it out.
         long free = FreeSpace(folder, out bool fat32);
-        long most = job.Main.Meta.Records.Sum(r => r.Size) + (job.Update?.Meta.Records.Sum(r => r.Size) ?? 0);
+        long most = jobs.Sum(job => job.Main.Meta.Records.Sum(r => r.Size) + (job.Update?.Meta.Records.Sum(r => r.Size) ?? 0));
         most += most / 8;
         if (options.Compress && free >= most + RoomToSpare && (!fat32 || most < Fat32Limit))
             return;
-        var estimate = Analyzer.Estimate(job, options);
-        Require(estimate.OutputBytes + estimate.MarginBytes, free, fat32, folder);
+        long output = 0;
+        foreach (var job in jobs)
+        {
+            var estimate = Analyzer.Estimate(job, options);
+            output += estimate.OutputBytes + estimate.MarginBytes;
+        }
+        Require(output, free, fat32, folder);
     }
 
     public static void ForBuild(Options options, string folder)
@@ -194,6 +200,9 @@ internal static class RoomCheck
     private static long FreeSpace(string folder, out bool fat32)
     {
         fat32 = false;
+        // For the tests: a disk with only this much free.
+        if (long.TryParse(Environment.GetEnvironmentVariable("HACBREWPACKLZ_TEST_FREE_SPACE"), out long test))
+            return test;
         try
         {
             var drive = new DriveInfo(Path.GetFullPath(folder));

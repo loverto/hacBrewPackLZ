@@ -43,6 +43,9 @@ internal sealed class Options
     public int Threads = Environment.ProcessorCount;
     public bool VerifyAfterBuild;
 
+    /// <summary>Each DLC gets a file of its own, rather than going into its game's new file.</summary>
+    public bool SeparateDlc;
+
     /// <summary>Titles that would save less than this percentage aren't worth the time. Zero means none are left out.</summary>
     public int MinSavingPercent;
 
@@ -136,6 +139,7 @@ internal sealed class Options
                 case "--blocksize": o.BlockSize = ParseBlockSize(Value()); break;
                 case "--threads": o.Threads = ParseInt(Value(), 1, 1024, arg); break;
                 case "--verify": o.VerifyAfterBuild = true; break;
+                case "--separatedlc": o.SeparateDlc = true; break;
                 case "--minsaving": o.MinSavingPercent = ParsePercent(Value(), arg); break;
                 case "--hidesmall": o.HideSmall = true; break;
                 case "--noautoupdate": break; // only means something to the home screen and the GUI

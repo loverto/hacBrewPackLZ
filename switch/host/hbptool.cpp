@@ -1,5 +1,5 @@
 // The engine on a PC, with just enough of a command line to hold it against the C# tool:
-//   hbptool convert  -k keys [--nosignncasig2] [--nocompress] [--level N] [--blocksize N] --nspdir out inputs...
+//   hbptool convert  -k keys [--nosignncasig2] [--nocompress] [--level N] [--blocksize N] [--separatedlc] --nspdir out inputs...
 //   hbptool analyze  -k keys inputs...
 //   hbptool extract  -k keys --outdir out inputs...
 //   hbptool build    -k keys [--nosignncasig2] [--nocompress] [--level N] [--blocksize N] --nspdir out folders...
@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <map>
 #include <random>
+#include <set>
 
 #include "../core/crypto.h"
 #include "../core/title.h"
@@ -76,6 +77,8 @@ Args parse(int argc, char** argv) {
             a.options.threads = atoi(value().c_str());
         else if (arg == "--minsaving")
             a.options.minSavingPercent = atoi(value().c_str());
+        else if (arg == "--separatedlc")
+            a.options.dlcInGameFile = false;
         else
             a.inputs.push_back(arg);
     }
@@ -109,6 +112,9 @@ int runTitles(const char* mode, const Args& args) {
     printf("Found %d title(s)\n", (int)set.jobs.size());
 
     int failures = 0;
+    // As on the PC: once a game's new file is made, none of its DLC is left out. It's in that file, or with --separatedlc in one of its own.
+    std::set<const TitleJob*> inGameFile;
+    std::set<u64> gamesMade;
     for (auto& job : set.jobs) {
         printf("%s\n", job.describe().c_str());
         try {
@@ -130,9 +136,14 @@ int runTitles(const char* mode, const Args& args) {
                 ExtractResult result = extractTitle(job, set, args.outDir);
                 printf("  Extracted %lld files, %lld bytes, to %s\n", (long long)result.files, (long long)result.bytes, result.path.c_str());
             } else {
+                if (inGameFile.count(&job)) {
+                    printf("  In the game's file\n");
+                    continue;
+                }
                 ConvertOptions options = args.options;
                 options.tempDir = args.temp.empty() ? args.nspDir : args.temp;
-                if (SavingRule::applies(options)) {
+                u64 application = job.isBaseGame() ? job.main->meta.titleId : job.main->meta.linkedId();
+                if (SavingRule::applies(options) && !gamesMade.count(application)) {
                     SizeEstimate e = estimateTitle(job, options);
                     if (!SavingRule::worthCompressing(e, options)) {
                         // As the command line on the PC: one a first look can't vouch for is measured, writing nothing.
@@ -149,12 +160,26 @@ int runTitles(const char* mode, const Args& args) {
                         }
                     }
                 }
+                std::vector<const TitleJob*> dlc;
+                int contents = (int)job.contents.size();
+                for (auto& other : set.jobs) {
+                    if (job.isBaseGame() && options.dlcInGameFile && !other.isBaseGame() && other.main->meta.linkedId() == application) {
+                        dlc.push_back(&other);
+                        contents += (int)other.contents.size();
+                    }
+                }
+                std::sort(dlc.begin(), dlc.end(), [](const TitleJob* a, const TitleJob* b) { return a->main->meta.titleId < b->main->meta.titleId; });
                 sys::makeDirectories(args.nspDir);
                 TitleConverter converter(options, keyset);
                 std::string path = args.nspDir + "/" + outputFileName(job, set, options);
-                NspOutput output(path, (int)job.contents.size(), 0, true);
+                NspOutput output(path, contents, 0, true, 1 + (int)dlc.size());
                 converter.run(job, output);
+                for (const TitleJob* each : dlc)
+                    converter.run(*each, output);
                 printf("  Created %s, %lld bytes\n", path.c_str(), (long long)output.outputBytes());
+                if (job.isBaseGame())
+                    gamesMade.insert(application);
+                inGameFile.insert(dlc.begin(), dlc.end());
             }
         } catch (const ToolError& e) {
             printf("  FAILED: %s\n", e.what());

@@ -62,6 +62,9 @@ internal static class Batch
         string? spool = options.TempDir ?? (options.NspDirSet ? options.NspDir : null);
         int failures = 0;
         int leftOut = 0;
+        // Once a game's new file is made, none of its DLC is left out: it's in that file, or with --separatedlc in one of its own.
+        var inGameFile = new HashSet<TitleJob>();
+        var gamesMade = new HashSet<ulong>();
         var clock = Stopwatch.StartNew();
         for (int i = 0; i < set.Jobs.Count; i++)
         {
@@ -76,6 +79,11 @@ internal static class Batch
                     Ui.Success("It's whole: it read back as it should");
                     continue;
                 }
+                if (inGameFile.Contains(job))
+                {
+                    Ui.Info("In the game's file");
+                    continue;
+                }
                 if (converter is not null && job.IsOwnOutput && options.Compress)
                 {
                     leftOut++;
@@ -85,7 +93,8 @@ internal static class Batch
                 if (converter is not null)
                 {
                     // What it saves on the console, which for an NSZ isn't what the file comes to.
-                    if (SavingRule.Applies(options) && Analyzer.Estimate(job, options).AsInstalled() is var estimate && !SavingRule.WorthCompressing(estimate, options))
+                    if (SavingRule.Applies(options) && !gamesMade.Contains(job.ApplicationId)
+                        && Analyzer.Estimate(job, options).AsInstalled() is var estimate && !SavingRule.WorthCompressing(estimate, options))
                     {
                         // A first look can say a game is worth it, but not that it isn't. One it can't vouch for is left out, as everywhere
                         // else, unless --measure asks for it to be read in full first, writing nothing.
@@ -109,7 +118,11 @@ internal static class Batch
                             continue;
                         }
                     }
-                    converter.Run(job, set);
+                    var dlc = job.IsBaseGame && !options.SeparateDlc ? set.Jobs.Where(j => !j.IsBaseGame && j.ApplicationId == job.ApplicationId).ToList() : [];
+                    converter.Run(job, set, dlc);
+                    if (job.IsBaseGame)
+                        gamesMade.Add(job.ApplicationId);
+                    inGameFile.UnionWith(dlc);
                 }
                 else
                 {
@@ -347,68 +360,78 @@ internal sealed class TitleConverter
     private static bool IsExefs(ContentPair content, NcaFsSection section) =>
         content.Type == Cnmt.ContentTypeProgram && section.Index == 0;
 
+    /// <param name="dlc">DLC that goes into the game's file after it, in title ID order.</param>
     /// <returns>The finished file and its size.</returns>
-    public (string path, long bytes) Run(TitleJob job, TitleSet set)
+    public (string path, long bytes) Run(TitleJob job, TitleSet set, IReadOnlyList<TitleJob>? dlc = null)
     {
         // For the tests, a game that can't be done, with a name and an error code in what it says, as real ones have.
         if (ProblemReports.TestProblem == "job")
             throw new ToolException($"Couldn't write '{job.Main.Meta.TitleId:X16} in a folder of yours' (2002-0002), for the tests");
-        uint version = _options.TitleVersion ?? job.Update?.Meta.Version ?? job.Main.Meta.Version;
-        string path = OutputPath(job, set, version);
+        List<TitleJob> titles = [job, .. (dlc ?? []).OrderBy(d => d.Main.Meta.TitleId)];
+        string path = OutputPath(job, set, VersionOf(job));
         string directory = Path.GetDirectoryName(Path.GetFullPath(path))!;
         Directory.CreateDirectory(directory);
-        RoomCheck.ForTitle(job, _options, directory);
+        RoomCheck.ForTitles(titles, _options, directory);
         string tempDir = _options.TempDir ?? directory;
         Directory.CreateDirectory(tempDir);
         NczSource.SpoolFolder = tempDir;
 
-        bool compressed = false;
-        var records = new List<ContentRecord>();
-        // The map goes in compressed or not: a newer update is made part of either with it, on the Switch over what's installed.
-        _map = UpdateMap.For(job);
-        _mark = _options.Compress ? CopyMark.For(job, _options) : null;
         try
         {
-            using var nsp = new NspWriter(path, job.Contents.Count);
-            foreach (var content in job.Contents)
-                records.Add(new ContentRecord(WriteContent(nsp, content, ref compressed), content.Type, content.IdOffset));
-
-            var meta = job.Main.Meta;
-            var cnmt = meta.Rebuild(version, RequiredSystemVersion(job, compressed), records);
-            var pfs0 = Pfs0Builder.Build([(Cnmt.FileName(meta.TitleId, meta.Type), new BytesSource(cnmt))]);
-            var sections = new NcaSection?[] { NcaSections.Pfs0(pfs0, NcaSections.MetaHashBlockSize, !_options.Plaintext) };
-            nsp.WriteNca(_writer, "Meta", NcaContentType.Meta, meta.TitleId, sections, null, ".cnmt.nca", 0, Sdk(job.Main.MetaNca));
-
+            using var nsp = new NspWriter(path, titles.Sum(t => t.Contents.Count), titles.Count);
+            foreach (var title in titles)
+                WriteTitle(nsp, title);
             nsp.Finish();
             if (_options.KeepNcaDir)
                 nsp.ExportNcas(_options.NcaDir);
         }
         finally
         {
-            job.ReleaseMemory();
+            titles.ForEach(t => t.ReleaseMemory());
         }
 
         long output = new FileInfo(path).Length;
+        long input = titles.Sum(t => t.InputBytes);
         Ui.Info($"Created: {path}");
         // An NSZ is compared with what it takes installed as it is, which installing unpacks it to, while this goes on the console as it is.
         // As a file it can be smaller than this, which is said, so a bigger file doesn't look like a loss.
-        if (Analyzer.IsPacked(job))
+        if (titles.Any(Analyzer.IsPacked))
         {
-            long installed = CopyMark.InstalledBytes(job);
+            long installed = titles.Sum(CopyMark.InstalledBytes);
             Ui.Success($"Size: {ProgressReporter.Format(installed)} installed as it is, {ProgressReporter.Format(output)} out ({output * 100.0 / installed:0.0}%)");
-            if (output > job.InputBytes)
-                Ui.Info($"The file it came from is smaller, {ProgressReporter.Format(job.InputBytes)}, as it's packed tighter, but installing unpacks it. This one installs as it is"
+            if (output > input)
+                Ui.Info($"The file it came from is smaller, {ProgressReporter.Format(input)}, as it's packed tighter, but installing unpacks it. This one installs as it is"
                     + (installed > output ? $", {ProgressReporter.Format(installed - output)} less on the console." : "."));
         }
         else
         {
-            Ui.Success($"Size: {ProgressReporter.Format(job.InputBytes)} in, {ProgressReporter.Format(output)} out ({output * 100.0 / job.InputBytes:0.0}%)");
+            Ui.Success($"Size: {ProgressReporter.Format(input)} in, {ProgressReporter.Format(output)} out ({output * 100.0 / input:0.0}%)");
         }
 
         if (_options.VerifyAfterBuild && Verifier.Check(path, _keyset, null, null) != 0)
             throw new ToolException($"'{path}' failed verification");
         return (path, output);
     }
+
+    /// <summary>A title's NCAs and then its content meta, made just as they would be in a file of their own.</summary>
+    private void WriteTitle(NspWriter nsp, TitleJob job)
+    {
+        bool compressed = false;
+        var records = new List<ContentRecord>();
+        // The map goes in compressed or not: a newer update is made part of either with it, on the Switch over what's installed.
+        _map = UpdateMap.For(job);
+        _mark = _options.Compress ? CopyMark.For(job, _options) : null;
+        foreach (var content in job.Contents)
+            records.Add(new ContentRecord(WriteContent(nsp, content, ref compressed), content.Type, content.IdOffset));
+
+        var meta = job.Main.Meta;
+        var cnmt = meta.Rebuild(VersionOf(job), RequiredSystemVersion(job, compressed), records);
+        var pfs0 = Pfs0Builder.Build([(Cnmt.FileName(meta.TitleId, meta.Type), new BytesSource(cnmt))]);
+        var sections = new NcaSection?[] { NcaSections.Pfs0(pfs0, NcaSections.MetaHashBlockSize, !_options.Plaintext) };
+        nsp.WriteNca(_writer, "Meta", NcaContentType.Meta, meta.TitleId, sections, null, ".cnmt.nca", 0, Sdk(job.Main.MetaNca));
+    }
+
+    private uint VersionOf(TitleJob job) => _options.TitleVersion ?? job.Update?.Meta.Version ?? job.Main.Meta.Version;
 
     private string OutputPath(TitleJob job, TitleSet set, uint version)
     {

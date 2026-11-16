@@ -103,6 +103,9 @@ class Check:
         self.env.update({'HACBREWPACKLZ_REPORT_SITE': 'none', 'HBP_TEST_REPORT_SITE': 'none', 'TEMP': self.tmp, 'TMP': self.tmp})
         if local.get('vswhere'):
             self.env['PATH'] = local['vswhere'] + os.pathsep + self.env.get('PATH', '')
+        # A game with two DLC, one too small to compress, and a merged file of all of them, from make_patch_test.py's dlcs, for the checkers.
+        if local.get('dlc_inputs'):
+            self.env['HBP_TEST_DLC_INPUTS'] = local['dlc_inputs']
         self.started = time.time()
 
     # ---- what the copy has

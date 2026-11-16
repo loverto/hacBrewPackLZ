@@ -25,13 +25,14 @@ internal sealed class NspWriter : IDisposable
     private readonly List<PosixSignalRegistration> _signals = [];
     private bool _finished;
 
-    /// <param name="contentCount">How many NCAs will be written, not counting the meta NCA.</param>
-    public NspWriter(string path, int contentCount)
+    /// <param name="contentCount">How many NCAs will be written, not counting the meta NCAs.</param>
+    /// <param name="titleCount">How many titles go in, each with a meta NCA of its own: a game and its DLC.</param>
+    public NspWriter(string path, int contentCount, int titleCount = 1)
     {
         _path = path;
         _partPath = path + ".part";
-        _expectedFiles = contentCount + 1;
-        _dataStart = HeaderSize(contentCount);
+        _expectedFiles = contentCount + titleCount;
+        _dataStart = HeaderSize(contentCount, titleCount);
 
         _file = new FileStream(_partPath, FileMode.Create, FileAccess.ReadWrite, FileShare.None, 1 << 20);
         _file.SetLength(_dataStart);
@@ -46,10 +47,10 @@ internal sealed class NspWriter : IDisposable
         }
     }
 
-    public static long HeaderSize(int contentCount)
+    public static long HeaderSize(int contentCount, int titleCount = 1)
     {
-        int nameTable = Align(contentCount * (NcaNameLength + 1) + MetaNcaNameLength + 1, 0x20);
-        return 0x10 + (contentCount + 1) * PfsEntrySize + nameTable;
+        int nameTable = Align(contentCount * (NcaNameLength + 1) + titleCount * (MetaNcaNameLength + 1), 0x20);
+        return 0x10 + (contentCount + titleCount) * PfsEntrySize + nameTable;
     }
 
     public NcaInfo WriteNca(NcaWriter writer, string label, NcaContentType type, ulong titleId, NcaSection?[] sections, RSA? signer,

@@ -153,6 +153,11 @@ internal static class OptionCatalog
         {
             Brief = "Reads each one back to check it",
         },
+        new("--separatedlc", "Put DLC in the game's file", OptionKind.Toggle, OptionUse.Convert,
+            "On, a game's new file holds its DLC too, so emulators find it without installing it. Off, each DLC gets a file of its own.")
+        {
+            Inverted = true, CommandHelp = "Save each DLC as its own file, not in the game's file",
+        },
         new("--keepncadir", "Also write the NCAs", OptionKind.Toggle, Rebuilds,
             "Copies the finished NCAs to the NCA folder as well.")
         {

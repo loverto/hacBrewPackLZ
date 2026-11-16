@@ -27,6 +27,7 @@
   ],
   "solid_files": "E:\\path\\to\\solid NSZ files for app_test real",
   "matrix_work": "E:\\path\\to\\the matrix's TESTDIR",
+  "dlc_inputs": "E:\\path\\to\\the files make_patch_test.py dlcs writes",
   "gui_large": "D:\\path\\to\\an NSP that takes over 15 s to compress.nsp",
   "linux_wsl": "the name wsl -l shows for a WSL distribution",
 

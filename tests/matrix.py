@@ -340,7 +340,7 @@ def section_engine():
         report('HBPTOOL points at the engine', False, str(engine))
         return
 
-    def compare(d, name, inputs, *args):
+    def compare(d, name, inputs, *args, files=None):
         a, b = os.path.join(d, 'cs'), os.path.join(d, 'cpp')
         shutil.rmtree(a, ignore_errors=True)
         shutil.rmtree(b, ignore_errors=True)
@@ -348,7 +348,7 @@ def section_engine():
         rc2, out2 = run([engine, 'convert', '-k', KEYS, *inputs, '--nspdir', b, '--nosignncasig2', *args])
         names = (sorted(os.listdir(a)) if rc1 == 0 else None, sorted(os.listdir(b)) if rc2 == 0 else None)
         same = rc1 == 0 and rc2 == 0 and names[0] == names[1] and nsp_hashes(a) == nsp_hashes(b)
-        report(f'{name}: the same bytes', same and len(names[0]) > 0, '' if same else f'{rc1} {rc2} {names} {out2[-300:]}')
+        report(f'{name}: the same bytes', same and len(names[0]) == (files or len(names[0])) > 0, '' if same else f'{rc1} {rc2} {names} {out2[-300:]}')
 
     # The last is a game that holds some of its own data again, which both have to find the same way.
     went_back_somewhere = set()
@@ -496,6 +496,17 @@ def section_engine():
     for kind in ('solid', 'xcz-solid'):
         report(f'{kind}: some test game goes back, so each way of keeping it is tried', kind in went_back_somewhere, str(sorted(went_back_somewhere)))
 
+    # A game and its DLC in one file, with the smaller DLC given first, so both have to put them in title ID order.
+    d = fresh('engine_dlcs')
+    rc, out = run([sys.executable, '-I', os.path.join(S, 'make_patch_test.py'), KEYS, TOOL, T1, d, 'dlcs'])
+    if rc != 0:
+        report('dlcs: test titles generated', False, out[-300:])
+    inputs = [os.path.join(d, n + '.nsp') for n in ('dlc_small', 'base', 'update', 'dlc')]
+    compare(d, 'dlcs, a game and its DLC in one file', inputs, files=1)
+    compare(d, 'dlcs, each DLC in a file of its own, none left out', inputs, '--separatedlc', '--minsaving', '5', files=3)
+    compare(d, 'dlcs, a merged file', [os.path.join(d, 'merged.nsp')], files=1)
+    shutil.rmtree(d, ignore_errors=True)
+
     d = fresh('engine_broken')
     rc, out = run([sys.executable, '-I', os.path.join(S, 'make_patch_test.py'), KEYS, TOOL, T1, d, 'plain'])
     base = os.path.join(d, 'base.nsp')
@@ -586,7 +597,8 @@ def nsp_hashes(folder):
 
 def section_formats():
     """Whatever form a game arrives in, the same NSP has to come out, and the same files."""
-    fixed = ['--nosignncasig2']
+    # Each DLC in a file of its own, so each file can be compared with the estimate for its title.
+    fixed = ['--nosignncasig2', '--separatedlc']
     for variant in ('plain', 'compressed_update', 'compressed_both'):
         d = fresh('formats_' + variant)
         rc, out = run([sys.executable, '-I', os.path.join(S, 'make_patch_test.py'), KEYS, TOOL, T1, d, variant])
@@ -838,7 +850,7 @@ def section_batch():
     shutil.copy(dlc, folder)
     rc, out = run([TOOL, 'convert', '-k', KEYS, folder])
     made = sorted(n for _, _, ns in os.walk(folder) for n in ns if '[LZ4]' in n)
-    report('a folder is searched and grouped: base + update + DLC give two NSPs', rc == 0 and len(made) == 2 and '2 of 2 succeeded' in out, str(made) + (out[-300:] if rc else ''))
+    report('a folder is searched and grouped: base + update + DLC give one NSP', rc == 0 and len(made) == 1 and '2 of 2 succeeded' in out, str(made) + (out[-300:] if rc else ''))
     rc, out = run([TOOL, 'convert', '-k', KEYS, folder])
     made2 = sorted(n for _, _, ns in os.walk(folder) for n in ns if '[LZ4]' in n)
     report('running it again ignores its own output', rc == 0 and made == made2 and 'already compressed' in out, out[-300:] if rc else '')
@@ -869,6 +881,91 @@ def section_batch():
     time.sleep(0.5)
     left = os.listdir(stopped)
     report('stopping a build leaves no partial or temporary file', seen and running and not left, f'seen={seen} running={running} left={left}')
+
+    # A game's DLC goes into its new file, or each into a file of its own with --separatedlc, and once the game's file is made none is left
+    # out. The smaller DLC is given first, so the order in the file has to come from the title IDs.
+    d = fresh('batch_dlcs')
+    rc, out = run([sys.executable, '-I', os.path.join(S, 'make_patch_test.py'), KEYS, TOOL, T1, d, 'dlcs'])
+    report('dlcs: test titles generated', rc == 0, out[-600:] if rc else '')
+    base, update, dlc, small, merged = [os.path.join(d, n + '.nsp') for n in ('base', 'update', 'dlc', 'dlc_small', 'merged')]
+
+    def made(name, *args, inputs=(small, base, update, dlc), env=None):
+        target = os.path.join(d, name)
+        rc, out = run([TOOL, 'convert', '-k', KEYS, *inputs, '--nspdir', target, '--nosignncasig2', *args], env=env)
+        return rc, out, sorted(os.path.join(target, f) for f in os.listdir(target)) if os.path.isdir(target) else []
+
+    def whole(nsp, dlcs):
+        """check reads all of it back, and details counts its DLC."""
+        rc1, out1 = run([TOOL, 'check', '-k', KEYS, nsp])
+        rc2, out2 = run([TOOL, 'details', '-k', KEYS, nsp])
+        said = re.search(r'^\s*DLC\s+(\S+)', out2, re.M)
+        return rc1 == 0 and 'every game read back as it should' in out1 and rc2 == 0 and said is not None and said.group(1) == str(dlcs), out1[-200:] + out2[-200:]
+
+    rc, out, together = made('together')
+    ok, detail = whole(together[0], 2) if rc == 0 and len(together) == 1 else (False, out[-400:])
+    report("dlcs: a game's DLC goes into its file, which reads back whole", ok and 'In the game\'s file' in out, f'{together} {detail}')
+    rc, out, apart = made('apart', '--separatedlc', '--minsaving', '5')
+    names = [os.path.basename(p) for p in apart]
+    report('dlcs: with --separatedlc each DLC gets its own file, even one that saves nothing', rc == 0 and len(apart) == 3 and any(n.startswith('dlc_small') for n in names),
+           f'{names} {out[-300:]}')
+    if len(together) == 1 and len(apart) == 3:
+        game = next(p for p in apart if not os.path.basename(p).startswith('dlc'))
+        each = [game, next(p for p in apart if os.path.basename(p).startswith('dlc [')), next(p for p in apart if os.path.basename(p).startswith('dlc_small'))]
+        same = nsp_names(together[0]) == [n for p in each for n in nsp_names(p)]
+        report("dlcs: the game's file holds each title as its own file does, then its DLC in title ID order", same,
+               '' if same else f'{nsp_names(together[0])} {[nsp_names(p) for p in each]}')
+
+    rc, out, one = made('merged', inputs=(merged,))
+    ok, detail = whole(one[0], 2) if rc == 0 and len(one) == 1 else (False, out[-400:])
+    report('dlcs: a merged file comes out as one file with all its DLC', ok, f'{one} {detail}')
+    rc, out, three = made('merged_apart', '--separatedlc', inputs=(merged,))
+    report('dlcs: and with --separatedlc as three', rc == 0 and len(three) == 3, f'{three} {out[-300:]}')
+
+    rc, out, older = made('older', inputs=(dlc,))
+    if rc == 0 and len(older) == 1:
+        rc, out, one = made('with_older', inputs=(base, update, older[0]))
+        ok, detail = whole(one[0], 1) if rc == 0 and len(one) == 1 else (False, out[-400:])
+        report('dlcs: a DLC compressed before goes into the game\'s file, which reads back whole', ok, f'{one} {detail}')
+    else:
+        report('dlcs: a DLC compressed before goes into the game\'s file, which reads back whole', False, out[-300:])
+
+    # A disk with room for the game but not its DLC as well. Without compressing, the size is known exactly, and 64 MB is kept free on top.
+    def needs(*inputs):
+        rc, out = run([TOOL, 'analyze', '-k', KEYS, *inputs, '--nocompress', '--nosignncasig2'])
+        return sum(int(n) + int(m) for n, m in re.findall(r'In bytes:\s+(\d+) \+/- (\d+)', out)[:len(inputs)])
+    free = needs(base, update) + (64 << 20) + needs(dlc, small) // 2
+    rc, out, left = made('room', '--nocompress', env={'HACBREWPACKLZ_TEST_FREE_SPACE': str(free)})
+    game_left = [p for p in left if not os.path.basename(p).startswith('dlc')]
+    report("dlcs: with no room for the game and its DLC, it says so before anything is written", rc != 0 and 'It needs about' in out and not game_left,
+           f'{left} {out[-300:]}')
+    rc, out, alone = made('room_alone', '--nocompress', inputs=(base, update), env={'HACBREWPACKLZ_TEST_FREE_SPACE': str(free)})
+    report('dlcs: and the game alone fits', rc == 0 and len(alone) == 1, out[-300:])
+
+    # Slow settings, so the DLC is still being written when the stop comes, just after the game's content meta.
+    stopped = os.path.join(d, 'stopped')
+    os.makedirs(stopped)
+    p = subprocess.Popen([TOOL, 'convert', '-k', KEYS, base, update, dlc, '--level', '12', '--blocksize', '4K', '--nspdir', stopped], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace', creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
+    seen = False
+    for line in p.stdout:
+        if 'Writing Meta NCA: done' in line:
+            seen = True
+            p.send_signal(signal.CTRL_BREAK_EVENT)
+            break
+    p.communicate(timeout=60)
+    time.sleep(0.5)
+    left = os.listdir(stopped)
+    report('dlcs: stopping while the DLC is written leaves nothing, not even the game', seen and p.returncode != 0 and not left, f'seen={seen} rc={p.returncode} left={left}')
+    shutil.rmtree(d, ignore_errors=True)
+
+
+def nsp_names(path):
+    """The files in an NSP, in the order its header lists them."""
+    with open(path, 'rb') as f:
+        count, table = struct.unpack('<II', f.read(0x10)[4:12])
+        header = f.read(count * 0x18 + table)
+    names = header[count * 0x18:]
+    return [names[at:names.index(b'\0', at)].decode() for at in (struct.unpack_from('<I', header, i * 0x18 + 0x10)[0] for i in range(count))]
 
 
 def section_matrix():

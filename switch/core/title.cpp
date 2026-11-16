@@ -892,13 +892,14 @@ constexpr int NcaNameLength = 36;      // 32 hex digits + ".nca"
 constexpr int MetaNcaNameLength = 41;  // 32 hex digits + ".cnmt.nca"
 }  // namespace
 
-i64 NspOutput::headerSize(int contentCount) {
-    int nameTable = (contentCount * (NcaNameLength + 1) + MetaNcaNameLength + 1 + 0x1F) & ~0x1F;
-    return 0x10 + (contentCount + 1) * PfsEntrySize + nameTable;
+i64 NspOutput::headerSize(int contentCount, int titleCount) {
+    int nameTable = (contentCount * (NcaNameLength + 1) + titleCount * (MetaNcaNameLength + 1) + 0x1F) & ~0x1F;
+    return 0x10 + (contentCount + titleCount) * PfsEntrySize + nameTable;
 }
 
-NspOutput::NspOutput(std::string path, int contentCount, i64 sizeHint, bool replace)
-    : _path(std::move(path)), _partPath(_path + ".part"), _file(_partPath, sys::File::Mode::Create, sizeHint), _dataStart(headerSize(contentCount)), _expectedFiles(contentCount + 1), _position(_dataStart), _replace(replace) {
+NspOutput::NspOutput(std::string path, int contentCount, i64 sizeHint, bool replace, int titleCount)
+    : _path(std::move(path)), _partPath(_path + ".part"), _file(_partPath, sys::File::Mode::Create, sizeHint), _dataStart(headerSize(contentCount, titleCount)),
+      _expectedFiles(contentCount + titleCount), _titlesLeft(titleCount), _position(_dataStart), _replace(replace) {
     Bytes reserved((size_t)_dataStart);
     _file.write(0, reserved.data(), reserved.size());
     _setsAside = sizeHint > 0;
@@ -951,6 +952,9 @@ void NspOutput::readBack(i64 offset, void* data, size_t size) { _file.read(_ncaS
 void NspOutput::endNca(const NcaInfo& info, const char* extension) { _files.push_back(FileRecord{info.id() + extension, _ncaStart - _dataStart, info.size}); }
 
 void NspOutput::finish(const ContentMeta&, const NcaInfo&) {
+    // A game's DLC goes on in the same file after it.
+    if (--_titlesLeft > 0)
+        return;
     if ((int)_files.size() != _expectedFiles)
         throw ToolError(format("Internal error: an NSP reserved %d files but received %d", _expectedFiles, (int)_files.size()));
 
