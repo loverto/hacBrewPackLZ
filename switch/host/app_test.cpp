@@ -2283,6 +2283,26 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         }
         report("and doing what's ticked makes nothing new", savedFiles() == files, outcome + "; " + savedSaid());
 
+        // A refused read never means a file isn't there. The same files with the other DLC's own file too, which the card turns down: until
+        // it's read, that DLC isn't taken to have no file of its own, so with the setting on the copy isn't given up for its original, and
+        // with it off no file of that DLC is made. Doing what's ticked writes nothing, and once the read goes through, still nothing.
+        copyTo(from + "/dlc_small.nsp", games + "/dlc_small.nsp");
+        for (const char* setting : {"", "dlcingamefile=0\n"}) {
+            std::string which = *setting ? "off" : "on";
+            sys::removeTree(saved);
+            settingsWith(std::string("installgamefiles=0\n") + setting);
+            std::vector<std::string> was = filesHere();
+            _putenv_s("HBP_TEST_REFUSE", (games + "/dlc_small.nsp").c_str());
+            auto [refused, didRefused] = openedAgain("dlcfile_refused_" + which);
+            _putenv_s("HBP_TEST_REFUSE", "");
+            auto [read, didRead] = openedAgain("dlcfile_refused_read_" + which);
+            report("with it " + which + ", a DLC's own file the card turns down doesn't count as missing: the copy stays as it is, and nothing is written",
+                   refused.one && refused.mainFile == games + "/a copy.nsp" && !refused.ticked && didRefused.empty() && filesHere() == was,
+                   refused.said + "done: " + didRefused + "; " + savedSaid());
+            report("and with it " + which + ", once that file is read, still nothing is written",
+                   read.one && read.mainFile == games + "/a copy.nsp" && didRead.empty() && filesHere() == was, read.said + "done: " + didRead + "; " + savedSaid());
+        }
+
         // An installed game with its DLC, saved as an NSP, the same: one file with it on, and with it off, a file each.
         fresh();
         std::string kept = root + "/sd/dlc one file";
