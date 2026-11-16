@@ -476,11 +476,10 @@ void App::scanInstalled() {
         logLine(format("Read the names and icons of %d games in %.1f s", read.load(), sys::now() - readingStarted));
 
     // An update file for a game that's installed is only listed once the game's known to be installed, which may be after the game
-    // files were looked through.
-    std::vector<std::string> roots = fileRoots();
+    // files were looked through. The list is made from what it was last made from, with what this made in an NSP folder elsewhere.
     sys::Lock lock(_mutex);
     if (_scanned[TabFiles])
-        showIndexRowsLocked(indexedPathsLocked(roots), true);
+        showIndexRowsLocked(_listedPaths, true);
 }
 
 // -------------------------------------------------------------------------------------------------------------------
@@ -1031,17 +1030,29 @@ std::vector<App::Row> App::rowsFromIndexLocked(const std::vector<std::string>& p
         bool compressed = true;
         bool hasBase = basesOf.count(application) > 0;
         const auto& dlcsHere = dlcOf[application];
+        // Each of its DLC with its newest version here, and what's known of each file, worked out once: a game can have dozens of DLC, and
+        // this is done under the lock every few files while they're looked through.
+        std::vector<std::pair<u64, u32>> newest;
+        std::map<const IndexedFile*, bool> holding;
         std::function<bool(const IndexedFile&)> holdsAll;
         if (together) {
-            holdsAll = [&dlcsHere](const IndexedFile& file) {
-                return std::all_of(dlcsHere.begin(), dlcsHere.end(), [&](const std::pair<const u64, std::vector<IndexedCopy>>& dlc) {
-                    u32 newest = 0;
-                    for (auto& copy : dlc.second)
-                        newest = std::max(newest, copy.title->version);
+            for (auto& dlc : dlcsHere) {
+                u32 version = 0;
+                for (auto& copy : dlc.second)
+                    version = std::max(version, copy.title->version);
+                newest.emplace_back(dlc.first, version);
+            }
+            holdsAll = [&newest, &holding](const IndexedFile& file) {
+                auto known = holding.find(&file);
+                if (known != holding.end())
+                    return known->second;
+                bool all = std::all_of(newest.begin(), newest.end(), [&](const std::pair<u64, u32>& dlc) {
                     return std::any_of(file.titles.begin(), file.titles.end(), [&](const IndexedTitle& title) {
-                        return title.type == Cnmt::MetaAddOnContent && title.id == dlc.first && title.version >= newest;
+                        return title.type == Cnmt::MetaAddOnContent && title.id == dlc.first && title.version >= dlc.second;
                     });
                 });
+                holding.emplace(&file, all);
+                return all;
             };
         }
         if (hasBase) {
@@ -1072,6 +1083,8 @@ std::vector<App::Row> App::rowsFromIndexLocked(const std::vector<std::string>& p
         remake = remake && apart > 0;
         rows.push_back(rowForGame(main, update.title ? &update : nullptr, chosenDlcs, std::move(notes), compressed && !remake, hasBase && remake ? apart : 0));
         rows.back().dlcNotInFile = remake;
+        // Made again or not, what this tool made only grows repacked with compression off.
+        rows.back().compressedFile = compressed;
     }
     // An update file on its own, for a game that's installed and older: it's installed made part of what's installed, compressed with it.
     // That's whatever's installed, compressed or not, and the original game's file isn't needed.
@@ -1186,11 +1199,15 @@ bool App::chooseCopy(const std::vector<IndexedCopy>& all, const std::vector<Inde
     // made, or with all its game's DLC and something else this tool made, this tool put it there, as small as it gets, and it counts as
     // compressed with them.
     auto madeHere = [&](const IndexedCopy& copy) {
+        if (copy.title->madeHere)
+            return true;
+        if (copy.title->type != Cnmt::MetaAddOnContent)
+            return false;
+        bool held = holds(copy);
         auto& titles = copy.file->titles;
-        return copy.title->madeHere ||
-               (copy.title->type == Cnmt::MetaAddOnContent && std::any_of(titles.begin(), titles.end(), [&](const IndexedTitle& title) {
-                    return (title.type == Cnmt::MetaApplication && title.id == copy.title->linked && title.madeHere) || (title.madeHere && holds(copy));
-                }));
+        return std::any_of(titles.begin(), titles.end(), [&](const IndexedTitle& title) {
+            return title.madeHere && (held || (title.type == Cnmt::MetaApplication && title.id == copy.title->linked));
+        });
     };
     std::vector<IndexedCopy> originals, compressed;
     for (auto& copy : all)

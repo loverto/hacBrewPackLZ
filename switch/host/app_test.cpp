@@ -1657,7 +1657,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         // Opens the app on a list, does what's ticked there, and says what came of it. Tick all ticks every game listed by hand, as done or
         // not. What the list showed by itself, and after the job, are kept.
         App::Snapshot listedFirst, listedAfter;
-        auto doTicked = [&](SimConsole& console, int tab, const std::string& shot, bool backToList = false) {
+        auto doTicked = [&](SimConsole& console, int tab, const std::string& shot, bool backToList = false, bool shotFirst = false) {
             HostPlatform platform(root, keys, &console);
             App app(platform);
             app.start();
@@ -1667,6 +1667,8 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             person.waitUntilIdle();
             person.settle();
             listedFirst = app.snapshot();
+            if (shotFirst)
+                person.shot(shot + "_first");
             if (app.snapshot().tickHint == "Tick all")
                 person.press(ButtonY);
             person.press(ButtonX);
@@ -1990,6 +1992,8 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             report("two DLC without their game with nothing to compress don't count as compressed, and ticked they make one file holding both",
                    plain.one && !plain.compressed && wentThrough(outcome) && savedHeld() == std::vector<std::vector<u64>>{{smallDlc, smallDlc2}},
                    plain.said + outcome + "; " + savedSaid());
+            // With no game to say its DLC aren't in its file, their line says why they're settled, as any other's does.
+            report("and their line says they've nothing to gain", startsWith(plain.second, "Nothing to gain"), plain.said);
             {
                 SimConsole console(consoleHere, keyset);
                 outcome = doTicked(console, 1, "dlcfile_plain_again");
@@ -2035,17 +2039,31 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
 
         // A copy this tool made of the game and its update, without its DLC, given with a DLC and not the original: it's to do, saying its DLC
         // isn't in its file, and saving it makes the game's file again with the DLC. The same files a second time make nothing new.
+        // Its file has a long name, as the copies people keep often do: the line on the list still shows that its DLC isn't in its file.
         fresh();
-        copyOf(games + "/a copy.nsp", {});
+        copyOf(games + "/LZ Test Complete Edition with Every Extra and Bonus Content [0100ABCD12340000][v65536][LZ4].nsp", {});
         copyTo(from + "/dlc.nsp", games + "/dlc.nsp");
         settingsWith("installgamefiles=0\n");
         {
             SimConsole console(consoleHere, keyset);
-            outcome = doTicked(console, 1, "dlcfile_copy");
+            outcome = doTicked(console, 1, "dlcfile_copy", false, true);
         }
         Listed copy = gameIn(listedFirst);
-        report("a copy whose DLC isn't in its file is to do, and says so", copy.one && copy.toDo && !copy.compressed && copy.second.find("1 DLC not in its file") != std::string::npos,
-               copy.said);
+        report("a copy whose DLC isn't in its file is to do and ticked, and says so",
+               copy.one && copy.toDo && copy.ticked && !copy.compressed && copy.second.find("1 DLC not in its file") != std::string::npos, copy.said);
+        // As the line under its name is drawn, 500 wide at 14.5, a little smaller first, then cut short (Canvas::textFit), with the font that
+        // stands in for the console's here.
+        std::string drawn;
+        {
+            Bytes face = readWhole("C:/Windows/Fonts/segoeui.ttf");
+            Font font;
+            font.addFace(face.data(), face.size());
+            float size = 14.5f;
+            while (size > 14.5f * 0.82f && font.measure(copy.second, size) > 500)
+                size -= 0.5f;
+            drawn = fitText(font, copy.second, size, 500);
+        }
+        report("and with a long file name, its line still shows that", drawn.find("1 DLC not in its file") != std::string::npos, drawn);
         files = savedFiles();
         report("and saving it makes one file holding the game and the DLC", wentThrough(outcome) && savedHeld() == std::vector<std::vector<u64>>{{game, dlc}},
                outcome + "; " + savedSaid());
@@ -2111,6 +2129,56 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         }
         report("and ticked, it makes one file holding the game and the DLC", wentThrough(outcome) && savedHeld() == std::vector<std::vector<u64>>{{game, smallDlc}},
                outcome + "; " + savedSaid());
+
+        // A copy holding one of its DLC, with the other given beside it: two DLC, one not in its file, and saving makes one file holding both.
+        fresh();
+        copyOf(games + "/a copy.nsp", {"dlc_small.nsp"});
+        copyTo(from + "/dlc.nsp", games + "/dlc.nsp");
+        settingsWith("installgamefiles=0\n");
+        {
+            SimConsole console(consoleHere, keyset);
+            outcome = doTicked(console, 1, "dlcfile_copy_one_apart");
+        }
+        Listed oneApart = gameIn(listedFirst);
+        report("a copy holding one of its two DLC says one isn't in its file, and saving makes one file holding the game and both",
+               oneApart.one && oneApart.detail.find("2 DLC, 1 not in its file") != std::string::npos && wentThrough(outcome) &&
+                   savedHeld() == std::vector<std::vector<u64>>{{game, dlc, smallDlc}},
+               oneApart.said + outcome + "; " + savedSaid());
+
+        // With compression off, a copy whose DLC isn't in its file is still a file this tool compressed, which repacking only makes bigger. Asked
+        // to repack it before its first look is in, that's known already, and it isn't asked about as a game without an update would be. Its DLC
+        // here is one this tool compressed in a file of its own.
+        fresh();
+        copyOf(games + "/a copy.nsp", {});
+        {
+            TitleSet set(keyset);
+            set.add(std::make_shared<FileArchive>(from + "/dlc.nsp"));
+            set.group();
+            ConvertOptions options;
+            NspOutput nsp(games + "/" + outputFileName(set.jobs.at(0), set, options), (int)set.jobs.at(0).contents.size(), 0, true);
+            TitleConverter(options, keyset).run(set.jobs.at(0), nsp);
+        }
+        settingsWith("installgamefiles=0\ncompress=0\n");
+        _putenv_s("HBP_TEST_SLOW_LOOK", "20000");
+        {
+            SimConsole console(consoleHere, keyset);
+            HostPlatform platform(root, keys, &console);
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            goToTab(person, app, 1);
+            person.waitFor([&] { return app.snapshot().scanned[1] && gameIn(app.snapshot()).one; }, 60);
+            Listed before = gameIn(app.snapshot());
+            person.press(ButtonX);
+            person.waitFor([&] { return !app.snapshot().dialog.empty(); }, 60);
+            std::string asked = app.snapshot().dialog;
+            report("with compression off, a copy whose DLC isn't in its file isn't asked about as a game without an update", !asked.empty() && asked.find("no update") == std::string::npos,
+                   before.said + "asked: " + asked);
+            if (!asked.empty())
+                person.press(ButtonB);
+            person.settle();
+        }
+        _putenv_s("HBP_TEST_SLOW_LOOK", "");
 
         // Of two copies of the game as new, one without the DLC and one with it, the one with it is used, and it's done: nothing new is made.
         fresh();
