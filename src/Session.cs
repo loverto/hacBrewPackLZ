@@ -697,7 +697,14 @@ internal sealed class Session : IUiSink, IDisposable
             return;
         }
 
-        bool decidesSize = flag is "--nocompress" or "--level" or "--blocksize";
+        // Game and DLC in one file decides which copy of a game is used and what's done, which reading the files again works out, and what's
+        // made of a game, which its estimate goes by.
+        if (flag == "--separatedlc")
+        {
+            lock (_gate)
+                _reloadNeeded = true;
+        }
+        bool decidesSize = flag is "--nocompress" or "--level" or "--blocksize" or "--separatedlc";
         bool decidesSelection = flag is "--minsaving";
         lock (_gate)
         {
@@ -717,6 +724,8 @@ internal sealed class Session : IUiSink, IDisposable
                 _rows = _rows.Select(r => Judged(r, options)).ToList();
         }
         Notify();
+        if (flag == "--separatedlc")
+            StartReading();
     }
 
     private Options? TryReadOptions()
@@ -865,8 +874,8 @@ internal sealed class Session : IUiSink, IDisposable
                     bytes = new FileInfo(path).Length;
                 }
                 // The game first. Once its file is made, all its DLC goes into that file, or each into a file of its own with --separatedlc, as
-                // on the command line, apart from a DLC this tool compressed before, which is a file of its own already. Otherwise whatever of
-                // it is already compressed stays as it is.
+                // on the command line, apart from a DLC this tool compressed before, which is a file of its own already. DLC without their game
+                // go together into one file. Otherwise whatever of it is already compressed stays as it is.
                 bool gameMade = false;
                 foreach (var job in jobs)
                 {
@@ -877,7 +886,7 @@ internal sealed class Session : IUiSink, IDisposable
                         continue;
                     }
                     Ui.Heading(job.Describe());
-                    var dlc = job.IsBaseGame && !options.SeparateDlc ? jobs.Where(j => !j.IsBaseGame).ToList() : [];
+                    var dlc = !options.SeparateDlc && (job.IsBaseGame || !jobs[0].IsBaseGame) ? jobs.Where(j => j != job && !j.IsBaseGame).ToList() : [];
                     var (made, size) = converter.Run(job, _set!, dlc);
                     path ??= made;
                     bytes += size;
@@ -1566,11 +1575,13 @@ internal sealed class Session : IUiSink, IDisposable
             return;
         }
 
+        // Game and DLC in one file decides which copy of a game is used, so the files are read again when it changes.
+        bool together = TryReadOptions() is not { SeparateDlc: true };
         var set = TitleSet.Load(files, keyset, (done, count) =>
         {
             token.ThrowIfCancellationRequested();
             reading("Opening game files", done, count);
-        }, token);
+        }, token, dlcInGameFile: together);
         // A copy this made where NSPs go belongs with the game it was made from, as one found in the same folder does: otherwise a game compressed
         // into the NSP folder is to do again the next time this opens. Only copies of games on the list come in.
         if (CopiesOf(set, files) is { Count: > 0 } madeHere)
@@ -1580,7 +1591,7 @@ internal sealed class Session : IUiSink, IDisposable
             {
                 token.ThrowIfCancellationRequested();
                 reading("Opening game files", done, count);
-            }, token);
+            }, token, dlcInGameFile: together);
         }
         // Games under 1 MB, like forwarders, are left off as on the Switch, with the option to list them.
         if (TryReadOptions() is { } current)
@@ -1632,22 +1643,26 @@ internal sealed class Session : IUiSink, IDisposable
                 string key = $"game|{game.Key:X16}";
                 var paths = jobs.SelectMany(j => j.Update is { } update ? new[] { j.Main.Archive.FilePath, update.Archive.FilePath } : [j.Main.Archive.FilePath]).ToArray();
                 // A DLC with nothing to compress goes into its game's file as it is, so its headers don't say this tool made it. Beside a game
-                // this tool made, it counts as done too.
+                // this tool made, or other DLC without their game in a file this tool made, it counts as done too.
                 bool gameOurs = main.IsBaseGame && main.IsOwnOutput;
-                bool compressed = jobs.All(j => j.IsOwnOutput || (gameOurs && Analyzer.IsAlreadyCompressed(j, compressing)));
+                bool compressed = jobs.All(j => j.IsOwnOutput || ((gameOurs || set.DlcHeld(game.Key)) && Analyzer.IsAlreadyCompressed(j, compressing)));
                 // A copy made since 1.5 says what the game came to before, so how much smaller it is.
                 long smaller = compressed ? jobs.Sum(j => CopyMark.In(j) is { } mark ? Math.Max(0, mark.OriginalBytes - j.InputBytes) : 0) : 0;
-                string what = !main.IsBaseGame ? "" : compressed || main.IsOwnOutput
+                // A copy without DLC of its game that's here is to do: its file is made again with them.
+                bool copy = main.IsBaseGame && main.DlcNotInFile;
+                string what = !main.IsBaseGame ? "" : compressed || main.IsOwnOutput || copy
                     ? "compressed" + (smaller > 0 ? $", {ProgressReporter.Format(smaller)} smaller" : "") : main.Detail;
-                string shortWhat = !main.IsBaseGame ? "" : compressed || main.IsOwnOutput ? "compressed" : main.Update is not null ? "with its update" : main.Detail;
+                string shortWhat = !main.IsBaseGame ? "" : compressed || main.IsOwnOutput || copy ? "compressed" : main.Update is not null ? "with its update" : main.Detail;
                 // An NSZ or XCZ counts at what it takes installed as it is, which any installer unpacks it to, as what's made of it goes on the
                 // console compressed as it is. Its files are smaller than that, which the row says.
                 long fileBytes = jobs.Sum(j => j.InputBytes);
                 bool packed = jobs.Any(Analyzer.IsPacked);
                 long counted = packed ? jobs.Sum(j => Analyzer.IsPacked(j) ? CopyMark.InstalledBytes(j) : j.InputBytes) : fileBytes;
                 string packedAs = !packed ? "" : $"{ProgressReporter.Format(fileBytes)} packed as {(paths.Any(p => p.EndsWith(".xcz", StringComparison.OrdinalIgnoreCase)) ? "XCZ" : "NSZ")}";
-                string detail = string.Join(", ", new[] { what, dlc == 0 ? "" : $"{dlc} DLC", packedAs }.Where(s => s.Length > 0));
-                string shortDetail = string.Join(", ", new[] { shortWhat, dlc == 0 ? "" : $"{dlc} DLC" }.Where(s => s.Length > 0));
+                int apart = copy ? jobs.Count(j => !j.IsBaseGame && !set.InFileOf(main, j)) : 0;
+                string dlcs = dlc == 0 ? "" : apart == 0 ? $"{dlc} DLC" : apart == dlc ? $"{dlc} DLC not in its file" : $"{dlc} DLC, {apart} not in its file";
+                string detail = string.Join(", ", new[] { what, dlcs, packedAs }.Where(s => s.Length > 0));
+                string shortDetail = string.Join(", ", new[] { shortWhat, dlc == 0 ? "" : apart > 0 ? "DLC not in its file" : $"{dlc} DLC" }.Where(s => s.Length > 0));
                 var rowNotes = jobs.SelectMany(j => j.IsBaseGame || j.Notes.Count == 0 ? j.Notes : j.Notes.Select(n => $"DLC {j.Main.Meta.TitleId:X16}: {n}")).ToArray();
                 var row = new TitleRow(key, main.IsBaseGame ? main.DisplayName : DlcName(main), detail, counted, paths)
                 {

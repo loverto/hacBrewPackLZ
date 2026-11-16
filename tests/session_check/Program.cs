@@ -431,8 +431,9 @@ internal static class Program
     /// <summary>
     /// Game and DLC in one file: on, a game, its update and a DLC with nothing to compress come out as one file holding both titles. Off,
     /// they come out as two. A file made with it on and opened again from its folder is one row, compressed, under Done, with its DLC, and
-    /// isn't compressed again. The DLC in it had nothing to compress, so its headers don't say this tool made it. Runs in sessions and
-    /// settings of its own, before anything else.
+    /// isn't compressed again. The DLC in it had nothing to compress, so its headers don't say this tool made it. DLC without their game come
+    /// out as one file. A copy made without the DLC it's given with is to do, saying so, and doing it makes the game's file again with the DLC,
+    /// which opened again is done. Runs in sessions and settings of its own, before anything else.
     /// </summary>
     private static void CheckDlcInGameFile(string keys, string settings)
     {
@@ -516,6 +517,46 @@ internal static class Program
                 shown.EverythingCount == 1 && shown.DoneCount == 1 && shown.ToDoCount == 0 && row is { IsCompressed: true } && row.Detail.Contains("1 DLC") && !offered,
                 $"{shown.EverythingCount} rows, {shown.DoneCount} under Done, {shown.ToDoCount} to do, "
                 + $"{(row is null ? "none shown there" : $"\"{row.Detail}\", {(row.IsCompressed ? "" : "not ")}compressed")}, {(offered ? "" : "not ")}compressed again");
+
+            // DLC without their game go together into one file.
+            var alone = Made("alone", [Path.Combine(inputs, "dlc.nsp"), files[2]]);
+            Report("DLC without their game come out as one file holding both", Holds(alone) == "a DLC, a DLC", Holds(alone));
+
+            // A copy of the game and its update made without DLC, given with a DLC and not the original: it's to do, saying its DLC isn't in its
+            // file, and doing it makes the game's file again with the DLC, which opened again is done.
+            string bare = Path.Combine(folder, "bare");
+            Ui.Sink = new QuietSink();
+            using (var set = TitleSet.Load(files[..2], s_keyset!))
+                new TitleConverter(Options.Parse(["--nspdir", bare]), s_keyset!).Run(set.Jobs[0], set);
+            File.Copy(files[2], Path.Combine(bare, Path.GetFileName(files[2])));
+            string remade = Path.Combine(folder, "remade");
+            File.WriteAllLines(own, ["welcomed=1", $"--keyset={keys}", "--noautoupdate=1", "--minsaving=Off", $"--nspdir={remade}"]);
+            var given = new Session();
+            Ui.Sink = given;
+            // By its folder, as files added by themselves count as asked for, which would put them under To do whatever they are.
+            given.AddInputs([bare]);
+            WaitUntilIdle(given);
+            given.SetView(GamesShown.ToDo);
+            var toDo = given.Snapshot().Rows.FirstOrDefault();
+            given.SetView(GamesShown.Everything);
+            given.Compress();
+            WaitUntilIdle(given);
+            given.Dispose();
+            Ui.Token = CancellationToken.None;
+            var once = Directory.Exists(remade) ? Directory.GetFiles(remade) : [];
+            Report("a copy given with a DLC not in its file is to do, saying so", toDo is { IsCompressed: false } && toDo.Detail.Contains("1 DLC not in its file"),
+                toDo is null ? "nothing to do" : $"\"{toDo.Detail}\"");
+            Report("and doing it makes one file holding the game and the DLC", Holds(once) == "a DLC, the game", Holds(once));
+            File.WriteAllLines(own, ["welcomed=1", $"--keyset={keys}", "--noautoupdate=1"]);
+            var reopened = new Session();
+            Ui.Sink = reopened;
+            reopened.AddInputs([remade]);
+            WaitUntilIdle(reopened);
+            reopened.SetView(GamesShown.Done);
+            var done = reopened.Snapshot();
+            reopened.Dispose();
+            Ui.Token = CancellationToken.None;
+            Report("which opened again is under Done", done.DoneCount == 1 && done.ToDoCount == 0, $"{done.DoneCount} under Done, {done.ToDoCount} to do");
         }
         finally
         {
@@ -764,18 +805,20 @@ internal static class Program
                 string made = Path.Combine(s_work, "size");
                 try
                 {
-                    using var set = TitleSet.Load(row.Files, s_keyset!);
+                    using var set = TitleSet.Load(row.Files, s_keyset!, dlcInGameFile: !options.SeparateDlc);
                     var converter = new TitleConverter(options, s_keyset!);
-                    // The same as the list makes it: once the game's file is made, its DLC goes into it, or each into a file of its own.
+                    // The same as the list makes it: once the game's file is made, its DLC goes into it, or each into a file of its own, and DLC
+                    // without their game go into one file.
                     bool gameMade = false;
-                    foreach (var job in set.Jobs.OrderBy(j => j.IsBaseGame ? 0 : 1))
+                    var jobs = set.Jobs.OrderBy(j => j.IsBaseGame ? 0 : 1).ToList();
+                    foreach (var job in jobs)
                     {
                         if (options.Compress && (job.IsOwnOutput || (!gameMade && Analyzer.IsAlreadyCompressed(job, options))))
                         {
                             real += job.InputBytes;
                             continue;
                         }
-                        var dlc = job.IsBaseGame && !options.SeparateDlc ? set.Jobs.Where(j => !j.IsBaseGame).ToList() : [];
+                        var dlc = !options.SeparateDlc && (job.IsBaseGame || !jobs[0].IsBaseGame) ? jobs.Where(j => j != job && !j.IsBaseGame).ToList() : [];
                         real += converter.Run(job, set, dlc).bytes;
                         gameMade |= job.IsBaseGame;
                         if (dlc.Count > 0)
