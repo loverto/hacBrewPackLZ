@@ -1610,7 +1610,7 @@ void App::saveNsps(const std::vector<const TitleJob*>& jobs, const TitleSet& set
             contents += (int)title->contents.size();
             bytes += title->inputBytes;
         }
-        std::string path = freeOutputPath(folder, outputFileName(*titles[0], set, options));
+        std::string path = freeOutputPath(folder, outputFileName(*titles[0], set, options, (int)titles.size() - 1));
         NspOutput nsp(path, contents, sizeHintFor(estimate, bytes), false, (int)titles.size());
         TitleConverter converter(options, _keyset);
         converter.run(*titles[0], nsp);

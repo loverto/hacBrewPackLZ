@@ -504,6 +504,9 @@ def section_engine():
         report('dlcs: test titles generated', False, out[-300:])
     inputs = [os.path.join(d, n + '.nsp') for n in ('dlc_small', 'base', 'update', 'dlc')]
     compare(d, 'dlcs, a game and its DLC in one file', inputs, files=1)
+    # Named the same with each part of a name left out.
+    for flag in ('--noidinname', '--noversioninname', '--nodlccountinname', '--nolz4inname'):
+        compare(d, f'dlcs, a game and its DLC in one file, {flag}', inputs, flag, files=1)
     compare(d, 'dlcs, each DLC in a file of its own, none left out', inputs, '--separatedlc', '--minsaving', '5', files=3)
     compare(d, 'dlcs, a merged file', [os.path.join(d, 'merged.nsp')], files=1)
     compare(d, 'dlcs, DLC without their game in one file', inputs[:1] + inputs[3:], files=1)
@@ -1458,9 +1461,10 @@ def without_tickets(path, keep=lambda name: not name.endswith(('.tik', '.cert'))
 
 def section_names():
     """What's saved never goes over a file that's there: converted where something has the name it would get, such as an original game named
-    the way this names what it makes, a game comes out as "... (2).nsp", then "... (3).nsp", and what was there stays as it was."""
+    the way this names what it makes, a game comes out as "... (2).nsp", then "... (3).nsp", and what was there stays as it was. A game's
+    name says how many DLC its file holds, and each part after the game's name can be left out."""
     d = fresh('names')
-    rc, out = run([sys.executable, '-I', os.path.join(S, 'make_patch_test.py'), KEYS, TOOL, T1, d, 'plain'])
+    rc, out = run([sys.executable, '-I', os.path.join(S, 'make_patch_test.py'), KEYS, TOOL, T1, d, 'dlcs'])
     if rc != 0:
         report('names: test title generated', False, out[-300:])
         return
@@ -1485,6 +1489,23 @@ def section_names():
     report("names: and again, as '... (3).nsp'", rc == 0 and third == sorted([first[0], stem + ' (2).nsp', stem + ' (3).nsp']), str(third))
     with open(taken, 'rb') as f:
         report('names: and the file that was there is as it was', f.read() == b"somebody else's file")
+
+    games = [os.path.join(d, n + '.nsp') for n in ('base', 'update', 'dlc', 'dlc_small', 'dlc_small2')]
+
+    def named(*flags):
+        made = os.path.join(d, 'named')
+        shutil.rmtree(made, ignore_errors=True)
+        rc, out = run([TOOL, 'convert', '-k', KEYS, *games, '--nspdir', made, '--nosignncasig2', *flags])
+        return sorted(os.listdir(made)) if rc == 0 and os.path.isdir(made) else out[-300:]
+
+    got = named()
+    report('names: a game with three DLC in its file says so', got == ['LZ Test [0100ABCD12340000][v65536][3DLC][LZ4].nsp'], str(got))
+    for flag, wanted in (('--noidinname', 'LZ Test [v65536][3DLC][LZ4].nsp'), ('--noversioninname', 'LZ Test [0100ABCD12340000][3DLC][LZ4].nsp'),
+                         ('--nodlccountinname', 'LZ Test [0100ABCD12340000][v65536][LZ4].nsp'), ('--nolz4inname', 'LZ Test [0100ABCD12340000][v65536][3DLC].nsp')):
+        got = named(flag)
+        report(f'names: {flag} leaves that part out', got == [wanted], str(got))
+    got = named('--noidinname', '--noversioninname', '--nodlccountinname', '--nolz4inname')
+    report('names: and with all four, it is the game name alone', got == ['LZ Test.nsp'], str(got))
     shutil.rmtree(d, ignore_errors=True)
 
 

@@ -171,6 +171,17 @@ internal static class OptionCatalog
         },
     ]);
 
+    private const string NamePartHelp = "Whether new and renamed files' names have it.";
+
+    /// <summary>Which parts a game's new file name has. The screens show what a name is like under each, as it's ticked (Settings.HelpOf).</summary>
+    public static readonly OptionGroup Names = new("File names",
+    [
+        new("--noidinname", "Title ID", OptionKind.Toggle, Rebuilds, NamePartHelp) { Inverted = true },
+        new("--noversioninname", "Version", OptionKind.Toggle, Rebuilds, NamePartHelp) { Inverted = true },
+        new("--nodlccountinname", "How many DLC", OptionKind.Toggle, Rebuilds, NamePartHelp) { Inverted = true },
+        new("--nolz4inname", "[LZ4]", OptionKind.Toggle, Rebuilds, NamePartHelp) { Inverted = true },
+    ]);
+
     public static readonly OptionGroup Keys = new("Keys and signing",
     [
         new("--keyset", "Keys file", OptionKind.File, All,
@@ -311,7 +322,7 @@ internal static class OptionCatalog
         },
     ]);
 
-    public static readonly OptionGroup[] Groups = [Compression, Worthwhile, Output, Keys, Versions, BuildFolders, BuildTitle, Updates];
+    public static readonly OptionGroup[] Groups = [Compression, Worthwhile, Output, Names, Keys, Versions, BuildFolders, BuildTitle, Updates];
 
     /// <summary>Looks for a newer version there and then. The command line has the update command instead.</summary>
     public static readonly OptionSpec CheckForUpdates = new("check-for-updates", "Check for a new version", OptionKind.Action, 0,
@@ -355,7 +366,7 @@ internal static class OptionCatalog
     /// <summary>The groups a list of titles uses, with checking for updates and the welcome beside the setting that updates by itself.</summary>
     public static readonly OptionGroup[] GeneralGroups =
     [
-        WithoutCommandLineOnly(Compression), Worthwhile, WithoutCommandLineOnly(Output), WithoutCommandLineOnly(Keys) with { Title = "Keys" },
+        WithoutCommandLineOnly(Compression), Worthwhile, WithoutCommandLineOnly(Output), Names, WithoutCommandLineOnly(Keys) with { Title = "Keys" },
         Updates with { Title = "This app", Options = [.. Updates.Options, CheckForUpdates, ShowWelcome] },
     ];
 
@@ -544,6 +555,16 @@ internal sealed class Settings
 
     /// <summary>The value as entered, with a toggle's being "1" when its flag is on. Empty means the default.</summary>
     public string Get(string flag) => _values.GetValueOrDefault(flag, "");
+
+    /// <summary>What the screens say under an option: for a part of a file name, with what a game's name is like as they're ticked now.</summary>
+    public string HelpOf(OptionSpec option)
+    {
+        if (!OptionCatalog.Names.Options.Contains(option))
+            return option.Help;
+        // Each is on while its flag isn't.
+        var parts = new NameParts(Get("--noidinname") != "1", Get("--noversioninname") != "1", Get("--nodlccountinname") != "1", Get("--nolz4inname") != "1");
+        return $"{option.Help}\nLike: {FileNames.ForGame("Horizon Chase Turbo", 0x01009EA00B714000, 1572864, 3, true, parts)}";
+    }
 
     /// <summary>What's set, as it's saved.</summary>
     public IEnumerable<string> Lines() => _values.Select(v => $"{v.Key}={v.Value}");

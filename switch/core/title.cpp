@@ -1054,8 +1054,18 @@ Bytes readTitleIcon(const TitleJob& job, bool verify) {
     return {};
 }
 
-std::string outputFileName(const TitleJob& job, const TitleSet& set, const ConvertOptions& options) {
+std::string fileNameForGame(const std::string& gameName, u64 titleId, u32 version, int dlcCount, bool compressed, const NameParts& parts) {
+    std::string brackets = (parts.titleId ? format("[%016llX]", (unsigned long long)titleId) : std::string()) + (parts.version ? format("[v%u]", version) : std::string()) +
+                           (parts.dlcCount && dlcCount > 0 ? format("[%dDLC]", dlcCount) : std::string()) + (parts.lz4 && compressed ? "[LZ4]" : "");
+    std::string name = LocalNames::forOutputName(gameName);
+    return (brackets.empty() ? name : name + " " + brackets) + ".nsp";
+}
+
+std::string outputFileName(const TitleJob& job, const TitleSet& set, const ConvertOptions& options, int dlcCount) {
     u32 version = job.update ? job.update->meta.version : job.main->meta.version;
+    if (job.isBaseGame() && !job.titleName.empty())
+        return fileNameForGame(job.titleName, job.main->meta.titleId, version, dlcCount, options.compress, options.name);
+    // DLC without their game, and a game with no name, are named after their file.
     std::string stem = job.stem(version, set.sharesFile(job));
     std::string suffix = !options.compress ? "" : (!stem.empty() && stem.back() == ']') ? "[LZ4]" : " [LZ4]";
     return stem + suffix + ".nsp";

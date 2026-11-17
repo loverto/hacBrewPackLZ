@@ -285,6 +285,11 @@ private:
 /// 12.0.0, the first system version that reads compressed game data, as a game's record writes a version.
 constexpr u32 CompressionMinSystemVersion = 12u << 26;
 
+/// Which parts a game's file name has after the game's name. All of them to begin with.
+struct NameParts {
+    bool titleId = true, version = true, dlcCount = true, lz4 = true;
+};
+
 struct ConvertOptions {
     bool compress = true;
     int level = 9;
@@ -301,6 +306,8 @@ struct ConvertOptions {
     int minSavingPercent = 0;
     /// A game's new file holds its DLC too, after it in title ID order. Off, each DLC gets a file of its own.
     bool dlcInGameFile = true;
+    /// Which parts a game's new file name has.
+    NameParts name;
     /// Game data that's already stored compressed goes across as it is, rather than being compressed all over again.
     bool keepCompressed = false;
     /// Read back what's written and compare it. What it comes to is the same either way.
@@ -467,8 +474,13 @@ private:
     i64 _foundBytes = 0;
 };
 
-/// The output name a rebuilt title gets: Title [TitleID][vVersion][LZ4].nsp
-std::string outputFileName(const TitleJob& job, const TitleSet& set, const ConvertOptions& options);
+/// What a game's new file is called: its name, then each part that's ticked, in brackets, as on the PC (FileNames.ForGame):
+/// Title [TitleID][vVersion][3DLC][LZ4].nsp
+std::string fileNameForGame(const std::string& gameName, u64 titleId, u32 version, int dlcCount, bool compressed, const NameParts& parts);
+
+/// The output name a rebuilt title gets, holding dlcCount DLC after it. A game with a name is named by fileNameForGame. DLC without their
+/// game, and a game with no name, are named after their file.
+std::string outputFileName(const TitleJob& job, const TitleSet& set, const ConvertOptions& options, int dlcCount);
 
 /// The JPEG a title's icon is stored as. Empty if it has none. Only something to look at, so it needn't take the time to be checked.
 Bytes readTitleIcon(const TitleJob& job, bool verify = true);

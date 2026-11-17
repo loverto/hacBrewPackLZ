@@ -89,7 +89,7 @@ internal sealed class GameFolder
         chosen.TitleVersion = Version;
         string directory = chosen.NspDirSet ? chosen.NspDir : System.IO.Path.GetDirectoryName(Path)!;
         // Beside the folder, where the game it was extracted from may well be, under this very name.
-        chosen.OutputPath = LocalNames.FreePath(System.IO.Path.Combine(directory, $"{LocalNames.ForOutputName(Name)} [{TitleId:X16}][v{Version}]{(chosen.Compress ? "[LZ4]" : "")}.nsp"));
+        chosen.OutputPath = LocalNames.FreePath(System.IO.Path.Combine(directory, FileNames.ForGame(Name, TitleId, Version, 0, chosen.Compress, chosen.Name)));
         return chosen;
     }
 

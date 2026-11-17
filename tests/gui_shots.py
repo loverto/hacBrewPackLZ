@@ -413,7 +413,7 @@ def walk_empty(tool, keys):
     report('options open, in the main window', wait_for_name(layout, 'done') and wait_for_name(layout, 'back'))
     if layout.text('done') is not None:
         # What's only for building NSPs by hand stays on the command line.
-        report('the options are only what the GUI goes by', [layout.text(n) for n in sections(layout)] == ['Compression', 'Which games are worth it', 'Output', 'Keys', 'This app'],
+        report('the options are only what the GUI goes by', [layout.text(n) for n in sections(layout)] == ['Compression', 'Which games are worth it', 'Output', 'File names', 'Keys', 'This app'],
                str([layout.text(n) for n in sections(layout)]))
         for page, name in enumerate(sections(layout)):
             click(window, *layout.middle(name))

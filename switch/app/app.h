@@ -234,6 +234,8 @@ public:
         std::string insideSavedTo;
         std::vector<std::string> options;
         int optionFocus = 0;
+        /// What's said under the setting the focus is on.
+        std::string optionHelp;
         std::vector<std::string> menu;
         int menuFocus = 0;
         std::vector<std::string> welcome;
@@ -440,6 +442,11 @@ private:
         bool installFiles = true;
         /// An NSP saved of a game holds its DLC too, after it in title ID order. Off, each DLC gets a file of its own.
         bool dlcInGameFile = true;
+        /// Which parts a game's new file name has after the game's name (NameParts).
+        bool nameId = true;
+        bool nameVersion = true;
+        bool nameDlc = true;
+        bool nameLz4 = true;
         /// Where a game that isn't installed yet goes. One that is stays where it is.
         bool installToConsole = false;
         bool deleteInstalled = false;

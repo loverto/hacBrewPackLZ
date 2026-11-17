@@ -151,7 +151,7 @@ void Checker::setUp(const Settings& settings) {
             options.tempDir = made;
             options.threads = sys::workerCount();
             for (auto& job : set.jobs) {
-                _compressedCopy = made + "/" + outputFileName(job, set, options);
+                _compressedCopy = made + "/" + outputFileName(job, set, options, 0);
                 NspOutput output(_compressedCopy, (int)job.contents.size(), 0, true);
                 TitleConverter(options, _keyset).run(job, output);
             }
@@ -436,7 +436,7 @@ void Checker::checkSizes(const App::Snapshot& running, const std::string& step) 
                 options.threads = sys::workerCount();
                 TitleConverter converter(options, _keyset);
                 for (auto& job : set.jobs) {
-                    NspOutput output(made + "/" + outputFileName(job, set, options), (int)job.contents.size(), 0, true);
+                    NspOutput output(made + "/" + outputFileName(job, set, options, 0), (int)job.contents.size(), 0, true);
                     converter.run(job, output);
                     total += output.outputBytes();
                 }

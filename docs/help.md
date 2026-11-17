@@ -73,7 +73,7 @@ From a phone, use Wi-Fi.
 
 ## Where things are
 
-- **Compressed games** go beside the originals, ending in `[LZ4].nsp`, unless the options say somewhere else. On the Switch, saved NSPs go in `sdmc:/hacBrewPackLZ`.
+- **Compressed games** go beside the originals, unless the options say somewhere else. They're named like `Horizon Chase Turbo [01009EA00B714000][v1572864][3DLC][LZ4].nsp`, where `[3DLC]` is how many DLC the file holds. **File names**, in the options and under More settings on the Switch, says which of those parts a name has. On the Switch, saved NSPs go in `sdmc:/hacBrewPackLZ`.
 - **Files from games**: what Look inside saves goes in a `Files from games` folder, never where extracted games go, so it can't pass for a game: beside the game on a PC, or beside where extracting puts games when the options say where, and in `sdmc:/hacBrewPackLZ` on the Switch. On Android, Save to… puts it in the folder you choose.
 - **Settings** are in `%APPDATA%\hacBrewPackLZ` on Windows, inside the app on Android, and in `sdmc:/switch/hacBrewPackLZ` on the Switch.
 - **The Switch app's log** is `sdmc:/switch/hacBrewPackLZ/log.txt`, or `log-other.txt` beside it while the console won't let that name be made.

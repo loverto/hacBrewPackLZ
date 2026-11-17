@@ -1457,7 +1457,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             TitleSet set(keyset);
             set.add(std::make_shared<FileArchive>(source));
             set.group();
-            expected = outputFileName(set.jobs.at(0), set, ConvertOptions());
+            expected = outputFileName(set.jobs.at(0), set, ConvertOptions(), 0);
         }
         std::string stem = expected.substr(0, expected.size() - 4), second = saved + "/" + stem + " (2).nsp";
         writeText(saved + "/" + expected, "somebody else's file");
@@ -1591,6 +1591,128 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         sys::removeTree(saved);
         if (sys::isDirectory(keptAside))
             sys::renameFile(keptAside, games);
+    };
+
+    // A game's file name has the parts ticked under File names, the same as on the PC (session_check's CheckFileNames). Saved with three DLC
+    // in its file, its name says so. The settings say what a name is like under each tick, and it changes as it's ticked.
+    auto namedByTicks = [&] {
+        auto named = [](const NameParts& parts, int dlc = 3, bool compressed = true) {
+            return fileNameForGame("Horizon Chase Turbo", 0x01009EA00B714000ULL, 1572864, dlc, compressed, parts);
+        };
+        auto without = [](bool NameParts::*part) {
+            NameParts parts;
+            parts.*part = false;
+            return parts;
+        };
+        struct Case {
+            const char* said;
+            std::string got;
+            const char* wanted;
+        };
+        for (const Case& each : {Case{"with every part", named(NameParts()), "Horizon Chase Turbo [01009EA00B714000][v1572864][3DLC][LZ4].nsp"},
+                                 Case{"without the title ID", named(without(&NameParts::titleId)), "Horizon Chase Turbo [v1572864][3DLC][LZ4].nsp"},
+                                 Case{"without the version", named(without(&NameParts::version)), "Horizon Chase Turbo [01009EA00B714000][3DLC][LZ4].nsp"},
+                                 Case{"without how many DLC", named(without(&NameParts::dlcCount)), "Horizon Chase Turbo [01009EA00B714000][v1572864][LZ4].nsp"},
+                                 Case{"without [LZ4]", named(without(&NameParts::lz4)), "Horizon Chase Turbo [01009EA00B714000][v1572864][3DLC].nsp"},
+                                 Case{"with none of them", named(NameParts{false, false, false, false}), "Horizon Chase Turbo.nsp"},
+                                 Case{"with no DLC", named(NameParts(), 0), "Horizon Chase Turbo [01009EA00B714000][v1572864][LZ4].nsp"},
+                                 Case{"not compressed", named(NameParts(), 3, false), "Horizon Chase Turbo [01009EA00B714000][v1572864][3DLC].nsp"},
+                                 Case{"with only how many DLC, and no DLC", named(NameParts{false, false, true, false}, 0), "Horizon Chase Turbo.nsp"}})
+            report(std::string("a file name ") + each.said + ": " + each.wanted, each.got == each.wanted, each.got);
+
+        const char* inputs = getenv("HBP_TEST_DLC_INPUTS");
+        if (!inputs || !*inputs || !sys::exists(std::string(inputs) + "/dlc_small2.nsp")) {
+            printf("  skipped: a game saved with its DLC needs HBP_TEST_DLC_INPUTS, from make_patch_test.py's dlcs\n");
+            return;
+        }
+        std::string from = inputs, games = root + "/sd/named games", saved = games + "/saved", consoleHere = root + "/console_named";
+        auto savedNames = [&] {
+            std::string all;
+            for (auto& entry : sys::list(saved))
+                all += (all.empty() ? "" : ", ") + entry.name;
+            return all;
+        };
+        // A game, its update and three DLC, from the SD card, saved as NSPs.
+        auto fresh = [&] {
+            sys::removeTree(games);
+            sys::removeTree(consoleHere);
+            sys::makeDirectories(games);
+            for (const char* name : {"base.nsp", "update.nsp", "dlc.nsp", "dlc_small.nsp", "dlc_small2.nsp"}) {
+                Bytes bytes = readWhole(from + "/" + name);
+                sys::File out(games + "/" + name, sys::File::Mode::Create);
+                out.write(0, bytes.data(), bytes.size());
+            }
+            wipeData(root);
+            writeText(root + "/data/settings.txt", "welcomed=1\nproblemsasked=1\nmeasureall=0\ndeleteasked=1\ninstallgamefiles=0\nminimumsaving=0\nhidecompressed=0\nmoresettings=1\n"
+                                                   "writelog=1\nfrompcnetwork=0\nfrompccable=0\nfilesfolder=" + games + "\nnspfolder=" + saved + "\n");
+        };
+        // Does what's ticked on the list of game files, every game ticked, and says what came of it.
+        auto doTicked = [&](App& app, Person& person, const std::string& shot) {
+            goToTab(person, app, 1);
+            person.waitUntilIdle();
+            person.settle();
+            if (app.snapshot().tickHint == "Tick all")
+                person.press(ButtonY);
+            person.press(ButtonX);
+            person.waitFor([&] { return !app.snapshot().dialog.empty(); }, 60);
+            person.press(ButtonA);
+            person.waitUntilIdle();
+            person.shot(shot);
+            std::string outcome = app.snapshot().resultsTitle;
+            for (auto& line : app.snapshot().results)
+                outcome += " | " + line;
+            if (app.snapshot().screen == "Results")
+                person.press(ButtonA);
+            person.settle();
+            return outcome;
+        };
+
+        fresh();
+        {
+            SimConsole console(consoleHere, keyset);
+            HostPlatform platform(root, keys, &console);
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            person.waitUntilIdle();
+            std::string outcome = doTicked(app, person, "names_three_dlc");
+            report("a game saved with three DLC in its file is named '… [3DLC][LZ4].nsp'", savedNames() == "LZ Test [0100ABCD12340000][v65536][3DLC][LZ4].nsp",
+                   outcome + "; " + savedNames());
+        }
+
+        // Title ID ticked off in the settings: what a name is like says so straight away, it's kept, and the next file is named that way.
+        fresh();
+        {
+            SimConsole console(consoleHere, keyset);
+            HostPlatform platform(root, keys, &console);
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            person.waitUntilIdle();
+            openSettings(person, app);
+            person.settle();
+            if (optionValue(app, "Title ID") == "(no such option)") {
+                report("More settings has File names, with Title ID", false, "no such option");
+                return;
+            }
+            goToOption(person, app, "Title ID");
+            person.settle();
+            person.shot("names_setting");
+            std::string before = app.snapshot().optionHelp;
+            bool whole = app.snapshot().cut.empty();
+            person.press(ButtonA);
+            person.settle();
+            std::string after = app.snapshot().optionHelp;
+            report("Title ID says what a name is like, and nothing on the screen is cut off",
+                   before == "Whether new and renamed files' names have it.\nLike: Horizon Chase Turbo [01009EA00B714000][v1572864][3DLC][LZ4].nsp" && whole, before);
+            report("ticked off, it's off, and what a name is like changes with it", optionValue(app, "Title ID") == "Off" &&
+                   after == "Whether new and renamed files' names have it.\nLike: Horizon Chase Turbo [v1572864][3DLC][LZ4].nsp", optionValue(app, "Title ID") + "; " + after);
+            report("which is kept", readText(root + "/data/settings.txt").find("nameid=0") != std::string::npos);
+            std::string outcome = doTicked(app, person, "names_without_id");
+            report("and the next file is named without it", savedNames() == "LZ Test [v65536][3DLC][LZ4].nsp", outcome + "; " + savedNames());
+        }
+        sys::removeTree(games);
+        sys::removeTree(consoleHere);
     };
 
     // Saving NSPs, a game's DLC goes into its file with it, as on the PC, or with Game and DLC in one file off, each into a file of its own,
@@ -1846,7 +1968,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             set.add(std::make_shared<FileArchive>(from + "/dlc.nsp"));
             set.group();
             ConvertOptions options;
-            NspOutput nsp(games + "/" + outputFileName(set.jobs.at(0), set, options), (int)set.jobs.at(0).contents.size(), 0, true);
+            NspOutput nsp(games + "/" + outputFileName(set.jobs.at(0), set, options, 0), (int)set.jobs.at(0).contents.size(), 0, true);
             TitleConverter(options, keyset).run(set.jobs.at(0), nsp);
         }
         struct Case {
@@ -2155,7 +2277,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             set.add(std::make_shared<FileArchive>(from + "/dlc.nsp"));
             set.group();
             ConvertOptions options;
-            NspOutput nsp(games + "/" + outputFileName(set.jobs.at(0), set, options), (int)set.jobs.at(0).contents.size(), 0, true);
+            NspOutput nsp(games + "/" + outputFileName(set.jobs.at(0), set, options, 0), (int)set.jobs.at(0).contents.size(), 0, true);
             TitleConverter(options, keyset).run(set.jobs.at(0), nsp);
         }
         settingsWith("installgamefiles=0\ncompress=0\n");
@@ -2239,7 +2361,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             set.add(std::make_shared<FileArchive>(from + "/dlc.nsp"));
             set.group();
             ConvertOptions options;
-            NspOutput nsp(games + "/" + outputFileName(set.jobs.at(0), set, options), (int)set.jobs.at(0).contents.size(), 0, true);
+            NspOutput nsp(games + "/" + outputFileName(set.jobs.at(0), set, options, 0), (int)set.jobs.at(0).contents.size(), 0, true);
             TitleConverter(options, keyset).run(set.jobs.at(0), nsp);
         }
         settingsWith("installgamefiles=0\ndlcingamefile=0\n");
@@ -2264,7 +2386,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             set.add(std::make_shared<FileArchive>(from + "/dlc.nsp"));
             set.group();
             ConvertOptions options;
-            NspOutput nsp(games + "/" + outputFileName(set.jobs.at(0), set, options), (int)set.jobs.at(0).contents.size(), 0, true);
+            NspOutput nsp(games + "/" + outputFileName(set.jobs.at(0), set, options, 0), (int)set.jobs.at(0).contents.size(), 0, true);
             TitleConverter(options, keyset).run(set.jobs.at(0), nsp);
         }
         settingsWith("installgamefiles=0\ndlcingamefile=0\n");
@@ -4059,6 +4181,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
 
     if (getenv("HBP_TEST_ONLY_NAMES")) {
         savedUnderAFreeName();
+        namedByTicks();
         printf("%d passed, %d failed\n", g_passes, g_failures);
         return g_failures > 0 ? 1 : 0;
     }
@@ -4874,6 +4997,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
     refusedAtStart();
     goneFromConsole();
     savedUnderAFreeName();
+    namedByTicks();
     dlcInGameFile();
     solidCopyIsSaid();
     logRefused();
@@ -6914,7 +7038,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             set.add(std::make_shared<FileArchive>(games + "/base.nsp"));
             set.group();
             ConvertOptions options;
-            std::string made = games + "/" + outputFileName(set.jobs.at(0), set, options);
+            std::string made = games + "/" + outputFileName(set.jobs.at(0), set, options, 0);
             NspOutput nsp(made, (int)set.jobs.at(0).contents.size(), 0, true);
             TitleConverter(options, keyset).run(set.jobs.at(0), nsp);
         }

@@ -250,6 +250,10 @@ const std::pair<const char*, bool App::Settings::*> App::SavedFlags[] = {
     // A new name, as the old one was saved off when off was all there was to begin with.
     {"installgamefiles", &Settings::installFiles},
     {"dlcingamefile", &Settings::dlcInGameFile},
+    {"nameid", &Settings::nameId},
+    {"nameversion", &Settings::nameVersion},
+    {"namedlc", &Settings::nameDlc},
+    {"namelz4", &Settings::nameLz4},
     {"deleteinstalled", &Settings::deleteInstalled},
     {"boost", &Settings::boost},
     {"warned", &Settings::warned},
@@ -317,6 +321,7 @@ ConvertOptions App::convertOptions() const {
     options.blockSize = _settings.blockSize;
     options.minSavingPercent = _settings.minSaving;
     options.dlcInGameFile = _settings.dlcInGameFile;
+    options.name = NameParts{_settings.nameId, _settings.nameVersion, _settings.nameDlc, _settings.nameLz4};
     options.threads = sys::workerCount();
     options.tempDir = _platform.dataFolder() + "/temp";
     // A new copy is always read back from the card, which works out its hash and checks every byte of it in the one read. Kept in memory

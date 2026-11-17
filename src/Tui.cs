@@ -1611,7 +1611,8 @@ internal sealed partial class Tui
         // The description of the chosen option wraps, with room for the longest one so the list doesn't jump about
         // while moving through it, as long as at least a few options still show. A blank row keeps it apart from them.
         int textWidth = width - Margin * 2;
-        int describeRows = _options.Max(o => Terminal.Wrap(o.Help, textWidth).Count);
+        List<string> Described(OptionSpec o) => _session.Settings.HelpOf(o).Split('\n').SelectMany(line => Terminal.Wrap(line, textWidth)).ToList();
+        int describeRows = _options.Max(o => Described(o).Count);
         describeRows = Math.Clamp(describeRows, 1, Math.Max(1, height - rows.Count - 8));
         int footer = height - 4 - describeRows;
         int visible = Math.Max(footer - 1 - rows.Count, 1);
@@ -1621,7 +1622,7 @@ internal sealed partial class Tui
         rows.AddRange(body.Skip(first).Take(visible).Select(b => b.row));
         Pad(rows, footer);
 
-        var description = Terminal.Wrap(_options[_optionSelected].Help, textWidth);
+        var description = Described(_options[_optionSelected]);
         for (int i = 0; i < describeRows; i++)
         {
             string text = i < describeRows - 1 || description.Count <= describeRows
@@ -1746,7 +1747,7 @@ internal sealed partial class Tui
 
         Paragraph("1. Drop game files or folders on this window, or press P to type a path. Folders are searched for games.");
         Paragraph("2. Press A to see how much each game would save. Only the ones worth it stay ticked, and Space ticks or unticks the one the pointer is on.");
-        Paragraph("3. Press C to compress the ticked games. While it works, only those games show, and then what came of each. Enter goes back to the list, where the ones compressed are under Done. The new files go beside the originals, ending in [LZ4].nsp.");
+        Paragraph("3. Press C to compress the ticked games. While it works, only those games show, and then what came of each. Enter goes back to the list, where the ones compressed are under Done. The new files go beside the originals.");
         lines.Add(("", UiLevel.Info));
         Paragraph("Left and right go between To do, Done and Everything. Enter opens the Details of the game the pointer's on, with what can be done to it: L looks inside it, E extracts it, and V checks it for damage. D shows the log of the last job, and O the options. Everything else is under More, M: what to do with the ticked games, sending games to a Switch, and this help. The letter beside each one also works by itself.");
         lines.Add(("", UiLevel.Info));

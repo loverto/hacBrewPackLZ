@@ -434,7 +434,7 @@ internal sealed class TitleConverter
         if (ProblemReports.TestProblem == "job")
             throw new ToolException($"Couldn't write '{job.Main.Meta.TitleId:X16} in a folder of yours' (2002-0002), for the tests");
         List<TitleJob> titles = [job, .. (dlc ?? []).OrderBy(d => d.Main.Meta.TitleId)];
-        string path = OutputPath(job, set, VersionOf(job));
+        string path = OutputPath(job, set, VersionOf(job), titles.Count - 1);
         string directory = Path.GetDirectoryName(Path.GetFullPath(path))!;
         Directory.CreateDirectory(directory);
         RoomCheck.ForTitles(titles, _options, directory);
@@ -518,7 +518,8 @@ internal sealed class TitleConverter
 
     private uint VersionOf(TitleJob job) => _options.TitleVersion ?? job.Update?.Meta.Version ?? job.Main.Meta.Version;
 
-    private string OutputPath(TitleJob job, TitleSet set, uint version)
+    /// <param name="dlcCount">How many DLC go into the file after it.</param>
+    private string OutputPath(TitleJob job, TitleSet set, uint version, int dlcCount)
     {
         if (_options.OutputPath is { } exact)
         {
@@ -528,10 +529,19 @@ internal sealed class TitleConverter
         }
 
         string directory = _options.NspDirSet ? _options.NspDir : Path.GetDirectoryName(Path.GetFullPath(job.Main.Archive.FilePath))!;
-        string stem = job.Stem(version, set.SharesFile(job));
-        string suffix = !_options.Compress ? "" : stem.EndsWith(']') ? "[LZ4]" : " [LZ4]";
+        string name;
+        if (job.IsBaseGame && job.TitleName is { } title)
+        {
+            name = FileNames.ForGame(title, job.Main.Meta.TitleId, version, dlcCount, _options.Compress, _options.Name);
+        }
+        else
+        {
+            // DLC without their game, and a game with no name, are named after their file.
+            string stem = job.Stem(version, set.SharesFile(job));
+            name = stem + (!_options.Compress ? "" : stem.EndsWith(']') ? "[LZ4]" : " [LZ4]") + ".nsp";
+        }
         // An input of this run is there already, so it's never written over.
-        return LocalNames.FreePath(Path.Combine(directory, stem + suffix + ".nsp"));
+        return LocalNames.FreePath(Path.Combine(directory, name));
     }
 
     private uint? RequiredSystemVersion(TitleJob job, bool compressed)

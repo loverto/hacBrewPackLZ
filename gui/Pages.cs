@@ -115,6 +115,9 @@ internal sealed class FormPage : Page
         {
             if (OptionCatalog.DecidesShown(option))
                 ShowPage(_page, keepScroll: true);
+            // What a name is like, under each part of it, changes, and may take another line.
+            else if (OptionCatalog.Names.Options.Contains(option))
+                Window.Relayout();
         });
         if (groups.Length > 1)
         {

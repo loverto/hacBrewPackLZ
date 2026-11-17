@@ -2196,6 +2196,22 @@ void App::buildOptions() {
         });
     }, true);
 
+    // Each part of a game's file name, with what a name is like as they're ticked now, which changes as one is.
+    section = "File names";
+    std::string nameHelp = "Whether new and renamed files' names have it.\nLike: " +
+                           fileNameForGame("Horizon Chase Turbo", 0x01009EA00B714000ULL, 1572864, 3, true, NameParts{_settings.nameId, _settings.nameVersion, _settings.nameDlc, _settings.nameLz4});
+    auto namePart = [this](bool& setting) {
+        return [this, &setting](int) {
+            setting = !setting;
+            saveSettings();
+            _rebuildOptions = true;
+        };
+    };
+    add(section, "Title ID", nameHelp.c_str(), onOff(_settings.nameId), namePart(_settings.nameId));
+    add(section, "Version", nameHelp.c_str(), onOff(_settings.nameVersion), namePart(_settings.nameVersion));
+    add(section, "How many DLC", nameHelp.c_str(), onOff(_settings.nameDlc), namePart(_settings.nameDlc));
+    add(section, "[LZ4]", nameHelp.c_str(), onOff(_settings.nameLz4), namePart(_settings.nameLz4));
+
     section = "This app";
     _options.push_back(autoUpdateOption(section));
     _options.push_back(sendProblemsOption(section));
@@ -2226,7 +2242,7 @@ void App::buildOptions() {
     add(section, "About", "The version, where the keys came from, and where the log is.", [] { return std::string(); }, [this](int) { showAbout(); }, true);
 
     // What most people will never need to change is out of the way until it's asked for.
-    static const char* const Rarely[] = {"Keep a log", "Hide games under 1 MB", "Compression", "Compression level", "Game and DLC in one file", "Once a file is installed", "Run the processor faster", "Keep this app up to date", "Send problem reports", "Check for a new version", "Welcome screen", "About"};
+    static const char* const Rarely[] = {"Keep a log", "Hide games under 1 MB", "Compression", "Compression level", "Game and DLC in one file", "Title ID", "Version", "How many DLC", "[LZ4]", "Once a file is installed", "Run the processor faster", "Keep this app up to date", "Send problem reports", "Check for a new version", "Welcome screen", "About"};
     if (!_settings.moreSettings) {
         _options.erase(std::remove_if(_options.begin(), _options.end(), [](const OptionItem& item) {
             return std::any_of(std::begin(Rarely), std::end(Rarely), [&](const char* label) { return item.label == label; });

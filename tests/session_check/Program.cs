@@ -216,8 +216,46 @@ internal static class Program
         }
         CheckSendingWhileShown();
         CheckCopyMarks();
+        CheckFileNames();
         Console.WriteLine($"{s_passes} passed, {s_failures} failed");
         return s_failures > 0 ? 1 : 0;
+    }
+
+    /// <summary>A game's file name has the parts that are ticked, the same on the Switch (app_test's NAMES), and the options show what the
+    /// ticks make of a name.</summary>
+    private static void CheckFileNames()
+    {
+        var all = new NameParts(true, true, true, true);
+        string Name(NameParts parts, int dlc = 3, bool compressed = true) => FileNames.ForGame("Horizon Chase Turbo", 0x01009EA00B714000, 1572864, dlc, compressed, parts);
+        (string said, string got, string wanted)[] cases =
+        [
+            ("with every part", Name(all), "Horizon Chase Turbo [01009EA00B714000][v1572864][3DLC][LZ4].nsp"),
+            ("without the title ID", Name(all with { TitleId = false }), "Horizon Chase Turbo [v1572864][3DLC][LZ4].nsp"),
+            ("without the version", Name(all with { Version = false }), "Horizon Chase Turbo [01009EA00B714000][3DLC][LZ4].nsp"),
+            ("without how many DLC", Name(all with { DlcCount = false }), "Horizon Chase Turbo [01009EA00B714000][v1572864][LZ4].nsp"),
+            ("without [LZ4]", Name(all with { Lz4 = false }), "Horizon Chase Turbo [01009EA00B714000][v1572864][3DLC].nsp"),
+            ("with none of them", Name(new NameParts(false, false, false, false)), "Horizon Chase Turbo.nsp"),
+            ("with no DLC", Name(all, dlc: 0), "Horizon Chase Turbo [01009EA00B714000][v1572864][LZ4].nsp"),
+            ("not compressed", Name(all, compressed: false), "Horizon Chase Turbo [01009EA00B714000][v1572864][3DLC].nsp"),
+            ("with only how many DLC, and no DLC", Name(new NameParts(false, false, true, false), dlc: 0), "Horizon Chase Turbo.nsp"),
+        ];
+        foreach (var (said, got, wanted) in cases)
+            Report($"a file name {said}: {wanted}", got == wanted, got);
+        Report("the command line ticks a part off", Options.Parse(["--nodlccountinname", "--nolz4inname"]).Name == all with { DlcCount = false, Lz4 = false }
+            && Options.Parse([]).Name == all, $"{Options.Parse(["--nodlccountinname", "--nolz4inname"]).Name}");
+
+        var settings = new Settings();
+        var lz4 = OptionCatalog.AllOptions.First(o => o.Flag == "--nolz4inname");
+        string before = settings.HelpOf(lz4);
+        settings.Set("--nolz4inname", "1");
+        string after = settings.HelpOf(lz4);
+        Report("the options say what a name is like, as it's ticked",
+            before == "Whether new and renamed files' names have it.\nLike: Horizon Chase Turbo [01009EA00B714000][v1572864][3DLC][LZ4].nsp"
+            && after.EndsWith("\nLike: Horizon Chase Turbo [01009EA00B714000][v1572864][3DLC].nsp", StringComparison.Ordinal)
+            && settings.HelpOf(OptionCatalog.AllOptions.First(o => o.Flag == "--verify")) == OptionCatalog.AllOptions.First(o => o.Flag == "--verify").Help,
+            $"{before} / {after}");
+        Report("and the screens put them under File names", OptionCatalog.GeneralGroups.Any(g => g.Title == "File names"
+            && g.Options.Select(o => o.Label).SequenceEqual(["Title ID", "Version", "How many DLC", "[LZ4]"])));
     }
 
     private static void CheckCopyMarks()

@@ -705,6 +705,8 @@ App::Snapshot App::snapshot() {
     for (auto& item : _options)
         s.options.push_back(item.label + ": " + item.value());
     s.optionFocus = _optionFocus;
+    if (_optionFocus >= 0 && _optionFocus < (int)_options.size())
+        s.optionHelp = _options[(size_t)_optionFocus].help;
     if (_menu) {
         for (auto& item : _menu->items)
             s.menu.push_back(item.value ? item.label + ": " + item.value() : item.label);

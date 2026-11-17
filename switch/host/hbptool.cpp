@@ -1,5 +1,6 @@
 // The engine on a PC, with just enough of a command line to hold it against the C# tool:
-//   hbptool convert  -k keys [--nosignncasig2] [--nocompress] [--level N] [--blocksize N] [--separatedlc] --nspdir out inputs...
+//   hbptool convert  -k keys [--nosignncasig2] [--nocompress] [--level N] [--blocksize N] [--separatedlc] [--noidinname] [--noversioninname]
+//                    [--nodlccountinname] [--nolz4inname] --nspdir out inputs...
 //   hbptool analyze  -k keys inputs...
 //   hbptool extract  -k keys --outdir out inputs...
 //   hbptool build    -k keys [--nosignncasig2] [--nocompress] [--level N] [--blocksize N] --nspdir out folders...
@@ -79,6 +80,14 @@ Args parse(int argc, char** argv) {
             a.options.minSavingPercent = atoi(value().c_str());
         else if (arg == "--separatedlc")
             a.options.dlcInGameFile = false;
+        else if (arg == "--noidinname")
+            a.options.name.titleId = false;
+        else if (arg == "--noversioninname")
+            a.options.name.version = false;
+        else if (arg == "--nodlccountinname")
+            a.options.name.dlcCount = false;
+        else if (arg == "--nolz4inname")
+            a.options.name.lz4 = false;
         else
             a.inputs.push_back(arg);
     }
@@ -175,7 +184,7 @@ int runTitles(const char* mode, const Args& args) {
                     contents += (int)each->contents.size();
                 sys::makeDirectories(args.nspDir);
                 TitleConverter converter(options, keyset);
-                std::string path = args.nspDir + "/" + outputFileName(*titles[0], set, options);
+                std::string path = args.nspDir + "/" + outputFileName(*titles[0], set, options, (int)titles.size() - 1);
                 NspOutput output(path, contents, 0, true, (int)titles.size());
                 for (const TitleJob* each : titles)
                     converter.run(*each, output);

@@ -59,7 +59,7 @@ All of them are on the [Releases page](https://gitlab.com/ismaellozanoperezserra
 1. Open `hacbrewpacklz-gui.exe`, or double click `hacbrewpacklz.exe`.
 2. Drop your game files or folders on it. Give a game and its update together and they become one game.
 3. **Analyze** shows how much each would save. Only the ones worth it stay ticked.
-4. **Compress**. The new files go beside the originals, ending in `[LZ4].nsp`.
+4. **Compress**. The new files go beside the originals, named like `Horizon Chase Turbo [01009EA00B714000][v1572864][3DLC][LZ4].nsp`. **File names**, in the options, says which of those parts a name has.
 
 On Android it's the same: the first time, choose your `prod.keys` and allow access to your files, then add games with the **+** at the top.
 

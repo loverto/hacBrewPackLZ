@@ -468,7 +468,7 @@ ExtractedGame ExtractedGame::open(const std::string& folder) {
 int ExtractedGame::contentCount() const { return 2 + (hasHtmlDoc ? 1 : 0) + (hasLegalInfo ? 1 : 0); }
 
 std::string ExtractedGame::outputFileName(const ConvertOptions& options) const {
-    return format("%s [%016llX][v%u]%s.nsp", LocalNames::forOutputName(name).c_str(), (unsigned long long)titleId, version, options.compress ? "[LZ4]" : "");
+    return fileNameForGame(name, titleId, version, 0, options.compress, options.name);
 }
 
 Bytes ExtractedGame::readIcon(const std::string& folder) {

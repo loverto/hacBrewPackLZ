@@ -44,7 +44,7 @@ internal static class Help
             "Use Send to Switch, and open hacBrewPackLZ on the Switch, on the same Wi-Fi. The games come up on its Game files: tick them and press X. A USB cable works too. From Windows, it needs the WinUSB driver from Zadig. From a Mac, it needs libusb: brew install libusb. From Linux, it needs libusb, which nearly every Linux has, and this rule, once, so your user can use the Switch: echo 'SUBSYSTEM==\"usb\", ATTRS{idVendor}==\"057e\", ATTRS{idProduct}==\"3000\", MODE=\"0666\"' | sudo tee /etc/udev/rules.d/70-hacbrewpacklz.rules, then sudo udevadm control --reload-rules && sudo udevadm trigger",
             "sending-games-to-the-switch"),
         new("Where things are",
-            "Compressed games go beside the originals, ending in [LZ4].nsp, unless the options say somewhere else. What Look inside saves goes in Files from games, beside the game, or on Android where Save to… puts it. A report goes on the desktop, or is shared on Android.",
+            "Compressed games go beside the originals, unless the options say somewhere else. File names, in the options, says what they're called. What Look inside saves goes in Files from games, beside the game, or on Android where Save to… puts it. A report goes on the desktop, or is shared on Android.",
             "where-things-are"),
     ];
 
