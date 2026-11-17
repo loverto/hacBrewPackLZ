@@ -2227,6 +2227,32 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         report("and ticked, it makes one file holding the game and the DLC", wentThrough(outcome) && savedHeld() == std::vector<std::vector<u64>>{{game, smallDlc}},
                outcome + "; " + savedSaid());
 
+        // The same with a copy an older version made: compressing only gives that DLC a file of its own and leaves the copy as it is, so its line
+        // doesn't say it can be smaller made again.
+        fresh();
+        _putenv_s("HBP_TEST_MADE_BY", "1.4.3");
+        copyOf(games + "/a copy.nsp", {});
+        _putenv_s("HBP_TEST_MADE_BY", "");
+        copyTo(from + "/merged.nsp", games + "/merged.nsp");
+        {
+            TitleSet set(keyset);
+            set.add(std::make_shared<FileArchive>(from + "/dlc.nsp"));
+            set.group();
+            ConvertOptions options;
+            NspOutput nsp(games + "/" + outputFileName(set.jobs.at(0), set, options), (int)set.jobs.at(0).contents.size(), 0, true);
+            TitleConverter(options, keyset).run(set.jobs.at(0), nsp);
+        }
+        settingsWith("installgamefiles=0\ndlcingamefile=0\n");
+        {
+            SimConsole console(consoleHere, keyset);
+            outcome = doTicked(console, 1, "dlcfile_merged_off_older");
+        }
+        Listed olderApart = gameIn(listedFirst);
+        report("off, an older copy that only gives its other DLC a file of its own doesn't say it can be smaller made again, and only that DLC's file is made",
+               olderApart.one && olderApart.second.find("smaller made again") == std::string::npos && wentThrough(outcome) &&
+                   savedHeld() == std::vector<std::vector<u64>>{{smallDlc}},
+               olderApart.said + outcome + "; " + savedSaid());
+
         // With Game and DLC in one file off, the copy given with this tool's file of one DLC and the merged original, where the other DLC is: that
         // DLC has no file of its own, so the row is to do and ticked after its first look, and doing it makes a file of that DLC. Opened again,
         // nothing is written, the row is done, and doing what's ticked makes nothing new.
@@ -3070,6 +3096,29 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         startOver(root);
     };
 
+    // Every answer in both copies of analysis.txt cut to the thirteen figures 1.5.1 wrote.
+    auto answersAs151 = [&] {
+        for (const char* where : {"/data/", "/config/"}) {
+            std::string text = readText(root + where + "analysis.txt"), cut;
+            for (size_t at = 0; at < text.size();) {
+                size_t end = text.find('\n', at);
+                std::string line = text.substr(at, end == std::string::npos ? std::string::npos : end - at);
+                at = end == std::string::npos ? text.size() : end + 1;
+                size_t tab = line.find('\t');
+                if (tab != std::string::npos) {
+                    std::string answer = line.substr(tab + 1);
+                    size_t cutAt = 0;
+                    for (int field = 0; field < 13 && cutAt != std::string::npos; field++)
+                        cutAt = answer.find(' ', cutAt + (field > 0 ? 1 : 0));
+                    if (cutAt != std::string::npos && answer[0] >= '0' && answer[0] <= '9')
+                        line = line.substr(0, tab + 1) + answer.substr(0, cutAt);
+                }
+                cut += line + "\n";
+            }
+            writeText(root + where + "analysis.txt", cut);
+        }
+    };
+
     // A compressed game file is analyzed for what making it again saves, whoever made it, unless its mark says it was made as it would be now:
     // by this version's way of storing, for this game, at the level chosen or higher, with the same block size.
     auto compressedFilesAnalyzed = [&] {
@@ -3233,6 +3282,13 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             Opened saving = open(false);
             report("analyzed while game files are installed, an older copy beside a DLC is analyzed again when saving NSPs", installing.rows == 1 && analyzed(installing) &&
                    installing.row.hasEstimate && saving.rows == 1 && analyzed(saving) && saving.row.hasEstimate, says(installing) + "; then " + says(saving));
+            // What 1.5.1 worked out for it took the older copy as it was, under-stating what making it again saves: it's worked out once more,
+            // then remembered.
+            answersAs151();
+            Opened from151 = open(false);
+            Opened after151 = open(false);
+            report("an answer 1.5.1 saved for an older copy beside a DLC is worked out once more, then remembered", from151.rows == 1 && analyzed(from151) &&
+                   after151.rows == 1 && !analyzed(after151) && after151.row.hasEstimate, says(from151) + "; then " + says(after151));
         } else {
             printf("  skipped: an older copy beside a DLC needs the DLC among the inputs\n");
         }
@@ -3309,6 +3365,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
                outcome + format(", %d DLC contents before", (int)before.size()) + (sameAgain ? ", the DLC was made again to the same bytes" : ""));
         std::string problem = console.checkConsistent(keyset);
         report("and everything is whole", problem.empty(), problem);
+
         sys::removeTree(consoleHere);
         sys::removeTree(made);
         startOver(root);
@@ -3347,26 +3404,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             return std::make_pair(compressed, readText(logPath).find("Analyzing ") != std::string::npos);
         };
         open(true);
-        // Each answer cut to the thirteen figures 1.5.1 wrote.
-        for (const char* where : {"/data/", "/config/"}) {
-            std::string text = readText(root + where + "analysis.txt"), cut;
-            for (size_t at = 0; at < text.size();) {
-                size_t end = text.find('\n', at);
-                std::string line = text.substr(at, end == std::string::npos ? std::string::npos : end - at);
-                at = end == std::string::npos ? text.size() : end + 1;
-                size_t tab = line.find('\t');
-                if (tab != std::string::npos) {
-                    std::string answer = line.substr(tab + 1);
-                    size_t cutAt = 0;
-                    for (int field = 0; field < 13 && cutAt != std::string::npos; field++)
-                        cutAt = answer.find(' ', cutAt + (field > 0 ? 1 : 0));
-                    if (cutAt != std::string::npos && answer[0] >= '0' && answer[0] <= '9')
-                        line = line.substr(0, tab + 1) + answer.substr(0, cutAt);
-                }
-                cut += line + "\n";
-            }
-            writeText(root + where + "analysis.txt", cut);
-        }
+        answersAs151();
         auto first = open(false);
         report("an analysis saved by 1.5.1 that said already compressed is made again once", first.second && first.first, format("analyzed %d, compressed %d", first.second, first.first));
         auto second = open(false);

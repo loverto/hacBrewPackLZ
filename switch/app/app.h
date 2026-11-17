@@ -349,8 +349,8 @@ private:
         /// analyzed: made again, its updates would then need the original game. An installed game's estimate says so once it's analyzed.
         bool byMakers = false;
         /// Some of a game file is compressed, by anyone, which its headers say. Installing copies that across as it is, so what it comes to
-        /// then isn't what saving an NSP of it comes to.
-        bool compressedPart = false;
+        /// then isn't what saving an NSP of it comes to. Whether it is isn't known for a file a PC from before 1.5.2 shares.
+        bool compressedPart = false, compressionNotKnown = false;
         /// With Game and DLC in one file, while game files are saved as NSPs: a copy this tool made whose DLC here isn't all in its file, or DLC
         /// without their game that no one file holds. Saving makes their file again with all of them. The usual rules say whether that's worth
         /// it, and until then it doesn't count as compressed.
@@ -686,8 +686,8 @@ private:
         /// This tool compressed it, which its headers say, whatever the file is called, and what the copy says about itself, if it does.
         bool madeHere = false;
         CopyMark mark;
-        /// Some of its game data is compressed, by anyone, which its headers say.
-        bool compressed = false;
+        /// Some of its game data is compressed, by anyone, which its headers say, when that's known: a PC from before 1.5.2 doesn't say.
+        bool compressed = false, compressedKnown = true;
         /// Its largest stream packed solid, as an NSZ's solid compression packs it: what keeping it aside takes, if an update reads it.
         i64 solidBytes = 0;
     };

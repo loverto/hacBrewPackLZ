@@ -726,6 +726,9 @@ bool App::fromPc(const std::string& path, IndexedFile& entry) {
             } else {
                 title.madeHere = isOwnOutput(path);
             }
+            // Whether some of its game data is compressed, by anyone, which a PC from before 1.5.2 doesn't say.
+            title.compressed = fields.size() >= 13 && fields[12] == "1";
+            title.compressedKnown = fields.size() >= 13;
             // Against what's left, as a size like -1 would wrap the sum round.
             if (iconSize > answer.size() - iconAt)
                 return false;
@@ -1112,6 +1115,8 @@ std::vector<App::Row> App::rowsFromIndexLocked(const std::vector<std::string>& p
         rows.back().dlcNotInFile = remake;
         auto compressedCopy = [](const IndexedCopy& copy) { return copy.title && (copy.title->compressed || copy.title->madeHere); };
         rows.back().compressedPart = compressedCopy(main) || compressedCopy(update) || std::any_of(chosenDlcs.begin(), chosenDlcs.end(), compressedCopy);
+        auto notKnown = [](const IndexedCopy& copy) { return copy.title && !copy.title->compressedKnown; };
+        rows.back().compressionNotKnown = notKnown(main) || notKnown(update) || std::any_of(chosenDlcs.begin(), chosenDlcs.end(), notKnown);
         // What its developer or another tool compressed, its headers say, isn't ticked by itself, before it's analyzed too. Installed, it's
         // copied across as it is.
         if (!asItIs && !installsGameFiles()) {

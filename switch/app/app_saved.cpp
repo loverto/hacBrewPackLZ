@@ -411,8 +411,8 @@ void App::saveCacheSoonLocked() {
 void App::rememberEstimateLocked(const Row& row) {
     const SizeEstimate& e = row.estimate;
     // What a game file to be installed comes to, as installing copies what's compressed across as it is, isn't what it comes to saved as an
-    // NSP, which the same answer stands for: one with any part compressed is worked out again each time instead.
-    if (row.tab == TabFiles && goesOnConsole(row) && (row.compressedPart || (e.alreadyCompressed && e.byMakers)))
+    // NSP, which the same answer stands for: one with any part compressed, or that may have, is worked out again each time instead.
+    if (row.tab == TabFiles && goesOnConsole(row) && (row.compressedPart || row.compressionNotKnown || (e.alreadyCompressed && e.byMakers)))
         return;
     // What came after the first six goes last, where a version from before it leaves it alone: whether it was measured, what compressing it
     // freed, whether its makers compressed it, and whether it was compressed before, by anyone.
@@ -495,9 +495,10 @@ bool App::recallEstimateLocked(Row& row) {
     if (fields < 6)
         return false;
     // A compressed game remembered from before 1.5.2 is analyzed once more, as it was taken as it is whoever made it, and made again it can come
-    // out smaller: a copy an older version made, or one at a lower level, or one its developer or another tool compressed. What's left in the
-    // file waits for that, so nothing is written for it now.
-    if (compressed && fields < 14)
+    // out smaller: a copy an older version made, or one at a lower level, or one its developer or another tool compressed. So is a game file
+    // with a compressed part its headers say, whose answer took that part as it is. What's left in the file waits for that, so nothing is
+    // written for it now.
+    if (fields < 14 && (compressed || row.compressedPart))
         return false;
     row.hasEstimate = true;
     row.estimate = SizeEstimate{input, output, margin, romfs, stored, compressed != 0};
@@ -658,7 +659,9 @@ void App::loadFileIndex() {
                 title.displayVersion = reader.text();
                 title.icon = reader.icon();
                 title.madeHere = reader.number() != 0;
-                title.compressed = reader.number() != 0;
+                u32 compressed = reader.number();
+                title.compressed = compressed == 1;
+                title.compressedKnown = compressed != 2;
                 title.mark.madeBy = reader.text();
                 title.mark.originalBytes = reader.big();
                 title.mark.titleId = (u64)reader.big();
@@ -709,7 +712,7 @@ void App::saveFileIndex() {
                 writer.text(title.displayVersion);
                 writer.icon(title.icon);
                 writer.number(title.madeHere ? 1 : 0);
-                writer.number(title.compressed ? 1 : 0);
+                writer.number(!title.compressedKnown ? 2 : title.compressed ? 1 : 0);
                 writer.text(title.mark.madeBy);
                 writer.big(title.mark.originalBytes);
                 writer.big((i64)title.mark.titleId);
