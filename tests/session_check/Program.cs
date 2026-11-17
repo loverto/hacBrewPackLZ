@@ -747,6 +747,28 @@ internal static class Program
             Report("a file named with [LZ4] that this app didn't make isn't taken for a copy",
                 apartDecoy.ToDoCount == 1 && apart4 is { IsCompressed: false } && !apart4.Files.Any(f => Path.GetDirectoryName(f) == decoyDir), $"{apartDecoy.ToDoCount} to do, {Said(apart4)}");
 
+            // A file where NSPs go that another program holds open can't be told from a copy that's there: it's said as a file that couldn't
+            // be opened, rather than left out as though the game had no copy.
+            string heldDir = Path.Combine(folder, "held");
+            Directory.CreateDirectory(heldDir);
+            string held = Path.Combine(heldDir, "someone has this open.nsp");
+            File.Copy(Path.Combine(inputs, "merged.nsp"), held, true);
+            File.WriteAllLines(own, ["welcomed=1", $"--keyset={keys}", "--noautoupdate=1", "--minsaving=5%", "--separatedlc=1", $"--nspdir={heldDir}"]);
+            SessionSnapshot heldShown;
+            using (var hold = new FileStream(held, FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                var holding = new Session();
+                Ui.Sink = holding;
+                holding.AddInputs([mergedIn]);
+                WaitUntilIdle(holding);
+                holding.SetView(GamesShown.Everything);
+                heldShown = holding.Snapshot();
+                holding.Dispose();
+                Ui.Token = CancellationToken.None;
+            }
+            Report("a file where NSPs go that another program holds open is said to be one that couldn't be opened",
+                heldShown.Issues.Any(i => i.Paths.Contains(held)), string.Join("; ", heldShown.Issues.Select(i => i.Message)));
+
             // DLC without their game that have nothing to compress go into one file as they are, and opened again with it, they're done.
             string small2 = Path.Combine(inputs, "dlc_small2.nsp");
             Report("the DLC inputs have make_patch_test.py's dlc_small2.nsp", File.Exists(small2), small2);

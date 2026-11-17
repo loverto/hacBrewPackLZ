@@ -1346,6 +1346,8 @@ private:
     std::set<std::string> _hidden;
     std::map<std::string, IndexedFile> _fileIndex;
     bool _fileIndexChanged = false;
+    /// A file where NSPs are saved was turned down by the card, so what it holds isn't known yet.
+    bool _nspFolderUnsettled = false;
     /// What the list of game files was last made from, which it's made from again when a setting changes which copy of a game is used.
     std::vector<std::string> _listedPaths;
     FoundGames _found;

@@ -1604,6 +1604,15 @@ internal sealed class Session : IUiSink, IDisposable
         {
             try
             {
+                // One another program holds open can't be told from a copy that's there, so it's brought in, to be said as a file that couldn't be opened.
+                try
+                {
+                    using var _ = File.Open(file, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                {
+                    return true;
+                }
                 using var opened = TitleSet.OpenOnly([file], keyset);
                 var titles = opened.Summarize();
                 // Its mark counts as well as its compressed data: a game this had nothing to compress in has a mark and no compressed data.

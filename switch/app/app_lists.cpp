@@ -861,6 +861,7 @@ void App::scanFiles() {
 /// would: otherwise a game compressed there would be to do again the next time this opens. Only copies of its games come, found by what's in
 /// them, whatever they're called: a game file that holds a title this made, of a game on the list or a DLC of one.
 void App::copiesInNspFolder(const std::vector<std::string>& roots, std::vector<std::string>& paths) {
+    _nspFolderUnsettled = false;
     std::string folder = nspFolder();
     if (_settings.filesFolder.empty() || isWithinAny(folder, roots) || !sys::isDirectory(folder))
         return;
@@ -905,7 +906,11 @@ void App::copiesInNspFolder(const std::vector<std::string>& roots, std::vector<s
         ours = ours || (!file.titles.empty() && std::all_of(file.titles.begin(), file.titles.end(), [&](const IndexedTitle& title) {
                    return title.type == Cnmt::MetaAddOnContent && games.count(title.linked);
                }));
-        if (ours)
+        // A read the card turned down tells nothing of what's in the file: it stays among the files, and until it's read no game is offered
+        // to be made, as it may be that file's copy.
+        bool unread = file.titles.empty() && passingProblem(file.problem);
+        _nspFolderUnsettled = _nspFolderUnsettled || unread;
+        if (ours || unread)
             paths.push_back(path);
     }
 }
@@ -948,6 +953,10 @@ void App::showIndexRowsLocked(const std::vector<std::string>& paths, bool ready)
             previous.emplace(row.key, row);
     }
     std::vector<Row> rows = rowsFromIndexLocked(paths);
+    for (auto& row : rows) {
+        if (_nspFolderUnsettled && row.blocked.empty())
+            row.blocked = "Try again in a moment";
+    }
     _rows.erase(std::remove_if(_rows.begin(), _rows.end(), [&](const Row& r) { return r.tab == TabFiles; }), _rows.end());
     for (auto& row : rows) {
         row.ready = ready;

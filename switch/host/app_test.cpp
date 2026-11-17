@@ -2402,7 +2402,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         // named with [LZ4] that this app didn't make isn't taken for a copy.
         {
             std::string away = root + "/sd/dlc saved away";
-            auto oneGame = [&](const std::string& name, bool made, const std::string& shot) {
+            auto oneGame = [&](const std::string& name, bool made, const std::string& shot, bool refused = false) {
                 fresh();
                 sys::removeTree(away);
                 sys::makeDirectories(away);
@@ -2413,6 +2413,8 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
                 else
                     copyTo(from + "/base.nsp", away + "/" + name);
                 settingsWith("installgamefiles=0\nnspfolder=" + away + "\n");
+                if (refused)
+                    _putenv_s("HBP_TEST_REFUSE", (away + "/" + name).c_str());
                 SimConsole console(consoleHere, keyset);
                 HostPlatform platform(root, keys, &console);
                 App app(platform);
@@ -2423,6 +2425,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
                 person.waitUntilIdle();
                 person.settle();
                 person.shot(shot);
+                _putenv_s("HBP_TEST_REFUSE", "");
                 return gameIn(app.snapshot());
             };
             Listed mine = oneGame("my game.nsp", true, "dlcfile_renamed");
@@ -2431,6 +2434,12 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             Listed other = oneGame(format("Plain [%016llX][v0][LZ4].nsp", (unsigned long long)game), false, "dlcfile_decoy");
             report("and a file named with [LZ4] that this app didn't make isn't taken for a copy",
                    other.one && other.toDo && !other.done && !containsNoCase(other.mainFile, "[LZ4]"), other.said);
+            // A refused read tells nothing of what's in a file: the game isn't offered to be made while a file where NSPs are saved can't be read.
+            Listed turnedDown = oneGame("turned down.nsp", true, "dlcfile_copy_refused", true);
+            report("and a file there the card turns down may be that game's copy, so the game isn't ticked to be made again",
+                   turnedDown.one && !turnedDown.done && !turnedDown.ticked, turnedDown.said);
+            Listed readAfter = oneGame("turned down.nsp", true, "dlcfile_copy_read_after");
+            report("and once it's read, the game is done", readAfter.one && readAfter.done && !readAfter.ticked, readAfter.said);
         }
 
         // The setting is with the others that rarely need changing, and is saved.
