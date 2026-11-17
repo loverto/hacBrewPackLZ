@@ -154,7 +154,7 @@ internal sealed class SendAnswers(Func<string, string?> resolve, Func<Keyset> ke
             icons.Add(icon);
             text.Append(CultureInfo.InvariantCulture,
                 $"T\t{title.TitleId:x16}\t{title.Type}\t{title.Version}\t{title.LinkedId:x16}\t{title.Bytes}\t{(title.HoldsOnlyPart ? 1 : 0)}\t{icon.Length}\t{OneLine(title.DisplayVersion ?? "")}\t{OneLine(title.Name ?? "")}"
-                + $"\t{(title.MadeHere ? 1 : 0)}\t{title.OriginalBytes}\n");
+                + $"\t{(title.MadeHere ? 1 : 0)}\t{title.OriginalBytes}\t{(title.Compressed ? 1 : 0)}\n");
         }
         return Together(text, icons);
     }

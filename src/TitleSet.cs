@@ -29,6 +29,9 @@ internal sealed record TitleSummary(ulong TitleId, byte Type, uint Version, ulon
 
     /// <summary>What the game came to before, as a copy this tool made says. Zero if it doesn't say, as a copy from before 1.5 doesn't.</summary>
     public long OriginalBytes { get; init; }
+
+    /// <summary>Some of its game data is compressed, by anyone, which its headers say.</summary>
+    public bool Compressed { get; init; }
 }
 
 /// <summary>Where one section of a title comes from: an update's section may still read from its base game.</summary>
@@ -266,13 +269,15 @@ internal sealed class TitleSet : IDisposable
         var list = new List<TitleSummary>();
         foreach (var item in _items)
         {
-            bool part = false;
+            bool part = false, compressed = false;
             string? name = null, displayVersion = null;
             byte[]? icon = null;
             foreach (var record in item.Meta.Records)
             {
                 try
                 {
+                    if (record.Type is Cnmt.ContentTypeProgram or Cnmt.ContentTypeData)
+                        compressed = compressed || OpenContent(item, record).Sections.Any(section => section is { HasCompression: true });
                     if (record.Type == Cnmt.ContentTypeProgram && item.Meta.Type == Cnmt.MetaApplication)
                         part = part || OpenContent(item, record).HoldsOnlyPart;
                     else if (record.Type == Cnmt.ContentTypeControl)
@@ -294,7 +299,7 @@ internal sealed class TitleSet : IDisposable
             {
             }
             list.Add(new TitleSummary(item.Meta.TitleId, item.Meta.Type, item.Meta.Version, item.Meta.LinkedId, InputBytesOf(item, null), part, name, displayVersion, icon)
-                { MadeHere = IsMadeHere(item), OriginalBytes = original });
+                { MadeHere = IsMadeHere(item), OriginalBytes = original, Compressed = compressed });
         }
         return list;
     }

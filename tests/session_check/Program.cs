@@ -934,6 +934,22 @@ internal static class Program
             Close(listed);
             int byHand = Directory.Exists(made) ? Directory.GetFiles(made).Length : 0;
             Report("and ticked by hand, it's made again", byHand == 1, $"{byHand} files made");
+            // Describing a file it shares, the PC tells the Switch whether some of a title's game data is compressed, by anyone, as the headers
+            // say, so the Switch knows a developer's game before it's analyzed too.
+            string[] Described(string file)
+            {
+                var describer = new SendAnswers(inside => inside == "file" ? file : null, () => s_keyset!);
+                var answer = describer.Describe("file");
+                for (var clock = System.Diagnostics.Stopwatch.StartNew(); !answer.Ready && clock.Elapsed < TimeSpan.FromMinutes(5); answer = describer.Describe("file"))
+                    Thread.Sleep(100);
+                string text = answer.Done ? System.Text.Encoding.UTF8.GetString(answer.Data) : "";
+                return text.Split('\n').FirstOrDefault(l => l.StartsWith("T\t", StringComparison.Ordinal))?.Split('\t') ?? [];
+            }
+            var devLine = Described(Directory.GetFiles(developer).Single());
+            var plainLine = Described(game[0]);
+            Report("the Switch is told a developer's game file has compressed game data, and an original hasn't",
+                devLine.Length >= 13 && devLine[10] == "0" && devLine[12] == "1" && plainLine.Length >= 13 && plainLine[12] == "0",
+                $"{string.Join(' ', devLine.Take(13))}; {string.Join(' ', plainLine.Take(13))}");
 
             // A copy made at the chosen level that holds a DLC with game data enough to be compressed again, as make_patch_test.py's dlc_big.nsp
             // has: the DLC follows the copy, so nothing of it is read. The Switch is told it's already compressed, and ticked by hand, it's
