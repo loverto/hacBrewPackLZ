@@ -815,22 +815,24 @@ void App::detailsOf(Inside& in, const Row& row) {
     if (compressed && !(row.hasEstimate && row.estimate.byMakers))
         needs.lines.push_back({"To start", "Sigpatches", "As every compressed game does"});
 
-    // What compressing it does, or did.
+    // What compressing it does, or did, and who compressed it before, which only Details and the log say, with what its row says making it
+    // again comes to.
     DetailsSection compressing;
+    std::string maker;
+    try {
+        maker = main && hasCompressedGameData(*main) && row.state != RowState::Done ? makerOf(*main) : "";
+    } catch (const ToolError&) {
+    }
     if (compressed) {
         compressing.title = row.tab == TabInstalled ? "Updates" : "Compressing it";
         if (row.tab == TabInstalled)
             compressing.lines.push_back({"Next update", "Made part of it here", "Installed over it, it wouldn't start"});
         else
             compressing.lines.push_back({"Done", "It's compressed already", "Installing it copies it across"});
+        if (!maker.empty())
+            compressing.lines.push_back({"Compressed before", "By " + maker});
     } else {
         compressing.title = "Compressing it";
-        // Who compressed it before, which only Details and the log say, with what its row says making it again comes to.
-        std::string maker;
-        try {
-            maker = main && hasCompressedGameData(*main) && row.state != RowState::Done ? makerOf(*main) : "";
-        } catch (const ToolError&) {
-        }
         if (!maker.empty()) {
             bool theirs = row.byMakers || (row.hasEstimate && row.estimate.byMakers);
             bool worth = row.belowMinimum.empty() && !row.notSure && _settings.compress;

@@ -3220,6 +3220,78 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         startOver(root);
     };
 
+    // This tool's DLC, compressed already, is left as it is when its game is compressed on the console: made again, it would only be written
+    // over with the same bytes.
+    auto ownDlcLeft = [&] {
+        if (nsps.size() < 5) {
+            printf("  skipped: this tool's DLC beside its game needs the game and its DLC among the inputs\n");
+            return;
+        }
+        std::string consoleHere = root + "/console_own_dlc", made = root + "/own dlc";
+        sys::removeTree(consoleHere);
+        sys::removeTree(made);
+        sys::makeDirectories(made);
+        wipeData(root);
+        std::string dlcCopy = made + "/dlc [LZ4].nsp";
+        {
+            TitleSet set(keyset);
+            set.add(std::make_shared<FileArchive>(nsps[4]));
+            set.group();
+            NspOutput nsp(dlcCopy, (int)set.jobs.at(0).contents.size(), 0, true);
+            TitleConverter(ConvertOptions(), keyset).run(set.jobs.at(0), nsp);
+        }
+        SimConsole console(consoleHere, keyset);
+        console.install({nsps[2], dlcCopy}, Storage::Sd);
+        appearance(console);
+        // The DLC's contents as they are on the card, and when each was written.
+        auto dlcContents = [&] {
+            std::map<std::string, std::filesystem::file_time_type> found;
+            for (u64 id : console.listApplications()) {
+                for (auto& meta : console.describe(id).metas) {
+                    if (meta.key.type != Cnmt::MetaAddOnContent)
+                        continue;
+                    for (auto& content : meta.contents) {
+                        std::error_code error;
+                        found[content.id.hex()] = std::filesystem::last_write_time(std::filesystem::u8path(console.contentPath(meta.storage, content.id)), error);
+                    }
+                }
+            }
+            return found;
+        };
+        auto before = dlcContents();
+        std::string outcome;
+        {
+            HostPlatform platform(root, keys, &console);
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            person.waitUntilIdle();
+            goToTab(person, app, 0);
+            person.waitUntilIdle();
+            person.press(ButtonX);
+            person.waitFor([&] { return !app.snapshot().dialog.empty(); }, 60);
+            for (int i = 0; i < 4 && !app.snapshot().dialog.empty(); i++)
+                person.press(ButtonA);
+            person.waitUntilIdle();
+            outcome = app.snapshot().resultsTitle;
+            for (auto& line : app.snapshot().results)
+                outcome += " | " + line;
+            for (int i = 0; i < 4 && app.snapshot().screen == "Results"; i++)
+                person.press(ButtonA);
+            person.waitUntilIdle();
+        }
+        // Made again, the DLC would come to the same bytes, which the console's copy keeps after writing them all aside.
+        std::string log = readText(root + "/data/log.txt");
+        bool sameAgain = log.find("Part of the new copy is the same as what was there") != std::string::npos;
+        report("compressing a game beside this tool's DLC leaves the DLC as it is", outcome.rfind("Finished |", 0) == 0 && !before.empty() && dlcContents() == before && !sameAgain,
+               outcome + format(", %d DLC contents before", (int)before.size()) + (sameAgain ? ", the DLC was made again to the same bytes" : ""));
+        std::string problem = console.checkConsistent(keyset);
+        report("and everything is whole", problem.empty(), problem);
+        sys::removeTree(consoleHere);
+        sys::removeTree(made);
+        startOver(root);
+    };
+
     // What 1.5.1 saved as already compressed was for any game all compressed, whoever made it. Each is analyzed again once, then remembered.
     auto answersFrom151 = [&] {
         std::string consoleHere = root + "/console_again", logPath = root + "/data/log.txt";
@@ -3849,6 +3921,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
 
     if (getenv("HBP_TEST_ONLY_AGAIN")) {
         compressedFilesAnalyzed();
+        ownDlcLeft();
         answersFrom151();
         analyzedAgainFromDone();
         orderKeptWhenAnalyzedAgain();
@@ -4706,6 +4779,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
     walkLevels();
     answersKeptAsTheyAre();
     compressedFilesAnalyzed();
+    ownDlcLeft();
     answersFrom151();
     analyzedAgainFromDone();
     orderKeptWhenAnalyzedAgain();

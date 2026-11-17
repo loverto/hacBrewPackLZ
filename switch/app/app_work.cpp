@@ -200,6 +200,13 @@ static bool heldTogether(const std::vector<const TitleJob*>& jobs, const Convert
     return ours;
 }
 
+/// A DLC this tool compressed, all of it, beside its game's copy that's made again: on the console, and in a file of its own with Game and DLC in
+/// one file off, it's left as it is (compressInstalled, saveNsps), as made again it would only be written over with the same bytes. As this
+/// tool's DLC with --separatedlc on the PC.
+static bool ownDlcStays(const TitleJob& job, const ConvertOptions& options) {
+    return !job.isBaseGame() && isMadeByThisTool(job) && allCompressedAsItIs(job, options);
+}
+
 SizeEstimate App::estimateRow(const Row& row) { return workOutRow(row, false); }
 
 SizeEstimate App::measureRow(const Row& row) { return workOutRow(row, true); }
@@ -250,10 +257,13 @@ SizeEstimate App::workOutRow(const Row& row, bool measure) {
         keep = std::shared_ptr<LoadedGame>(std::move(loaded));
     }
     // Its DLC go with the game's copy when that stays as it is, as compressing leaves them (staysAsItIs), and so do DLC one file holds together.
-    bool gameKept = false;
-    for (const TitleJob* job : jobs)
+    bool gameKept = false, hasGame = false;
+    for (const TitleJob* job : jobs) {
+        hasGame = hasGame || job->isBaseGame();
         gameKept = gameKept || (job->isBaseGame() && staysAsItIs(*job, options, false, false));
+    }
     bool held = row.tab != TabInstalled && heldTogether(jobs, options);
+    bool ownApart = row.tab == TabInstalled || (hasGame && !options.dlcInGameFile);
     SizeEstimate total;
     double margin = 0;
     i64 covered = 0;
@@ -263,7 +273,8 @@ SizeEstimate App::workOutRow(const Row& row, bool measure) {
     // DLC that's to go in its file, doesn't count, unless all of it is left as it is.
     bool anyWas = false, anyByMakers = false, againWas = false, againByMakers = false;
     for (const TitleJob* job : jobs) {
-        SizeEstimate one = workOutJob(*job, options, measure, installing ? allCompressedAsItIs(*job, options) : staysAsItIs(*job, options, gameKept, held));
+        bool asItIs = installing ? allCompressedAsItIs(*job, options) : staysAsItIs(*job, options, gameKept, held) || (ownApart && ownDlcStays(*job, options));
+        SizeEstimate one = workOutJob(*job, options, measure, asItIs);
         anyCompressed = anyCompressed || one.alreadyCompressed;
         // A part with no game data compressing would touch, such as DLC with a few hundred bytes of it, says nothing either way. Any other part
         // that isn't compressed makes a game that isn't, whatever a first look says it gains, as only reading all of it can say it gains
@@ -1467,9 +1478,9 @@ void App::compressInstalled(const Row& row, const SizeEstimate& estimate, const 
             gameKept = gameKept || (!judged && candidate.isBaseGame() && staysAsItIs(candidate, options, false, false));
         judged = true;
         done.insert(job->main->meta.titleId);
-        // A DLC compressing wouldn't change, as it's only a few bytes, or compressed already beside a game that stays as it is, stays as it is
-        // rather than be swapped for the same.
-        if (!job->isBaseGame() && staysAsItIs(*job, options, gameKept, false))
+        // A DLC compressing wouldn't change, as it's only a few bytes, or compressed already beside a game that stays as it is, or this tool
+        // compressed it, stays as it is rather than be swapped for the same.
+        if (!job->isBaseGame() && (staysAsItIs(*job, options, gameKept, false) || ownDlcStays(*job, options)))
             continue;
         replacing.run(loaded->game, *job, options, _keyset);
     }
