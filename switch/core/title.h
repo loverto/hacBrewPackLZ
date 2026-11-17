@@ -160,6 +160,41 @@ struct InputIssue {
     std::string message;
 };
 
+struct ConvertOptions;
+
+/// What a copy this tool made says about itself, kept as a small file in its control data beside its name and icons, where nothing else
+/// looks: which version made it, so a later one knows which copies it can make smaller still, and what the game came to before, so what
+/// compressing it freed can be shown for as long as it's there. As CopyMark on the PC, byte for byte.
+struct CopyMark {
+    static constexpr const char* FileName = "hacbrewpacklz_copy.txt";
+    /// The first version that stores what a game holds more than once only once, wherever it is.
+    static constexpr const char* StoresRepeatsOnce = "1.5.0";
+    std::string madeBy;
+    i64 originalBytes = 0;
+    /// The game it was made for, with the level and block size it was made at. No game (0) when the mark doesn't say.
+    u64 titleId = 0;
+    int level = 0;
+    int blockSize = 0;
+
+    bool isCurrent() const;
+    /// Whether making this copy again at these settings would save nothing: this version's way of storing, this game, this level or
+    /// higher, this block size.
+    bool savesNothingAt(const ConvertOptions& options) const;
+    Bytes toBytes() const;
+    /// False for anything that isn't a mark this made.
+    static bool parse(const Bytes& data, CopyMark& out);
+    /// parse, but false too for a mark of another game.
+    static bool parseFor(const Bytes& data, u64 titleId, CopyMark& out);
+    /// The mark in a game's control data. False if it has none.
+    static bool in(const TitleJob& job, CopyMark& out);
+    /// What a copy made from this job says: this version, and what the game came to before this tool made anything of it.
+    static CopyMark forJob(const TitleJob& job, const ConvertOptions& options);
+    /// What the game takes installed as it is, from its content meta, whatever it's packed in, with the update made part of it.
+    static i64 installedBytes(const TitleJob& job);
+    /// Versions by their numbers, 1.10 after 1.9, and a test version as the one it leads to.
+    static int compareVersions(const std::string& a, const std::string& b);
+};
+
 /// What a game file says about a title in it, which only takes a few small reads.
 struct TitleSummary {
     u64 titleId = 0;
@@ -175,8 +210,11 @@ struct TitleSummary {
     Bytes icon;
     /// Its game data is compressed the way this tool compresses it, which its headers say, whatever the file is called.
     bool madeHere = false;
-    /// What the game came to before, as a copy this tool made says. Zero if it doesn't say, as a copy from before 1.5 doesn't.
-    i64 originalBytes = 0;
+    /// Some of its game data is compressed, by anyone, which its headers say.
+    bool compressed = false;
+    /// What a copy this tool made says about itself: what the game came to before, which version made it, and for which game, level and
+    /// block size. Empty if it says nothing, as a copy from before 1.5 doesn't, nor one whose mark names another game.
+    CopyMark mark;
     /// The largest of its game data packed as one solid stream, as an NSZ's solid compression packs it, which an update can only read out
     /// of order by keeping it aside. Zero if none is.
     i64 solidBytes = 0;
@@ -269,10 +307,6 @@ struct ConvertOptions {
     bool checkResult = true;
     /// It's known not to be on a hard drive, so a slow read isn't one that's had to go looking.
     bool noSeekTime = false;
-    /// A copy an older version made is looked at like any other game, as made again it can come out smaller: what's installed on the
-    /// console, where the space is what counts. So is one its developer compressed, which made again here can come out smaller too, though
-    /// its updates then need its original.
-    bool improveOlderCopies = false;
     /// Measuring, every this many of the blocks stored where they are is compressed, and what those come to goes for the rest. Every one of
     /// them, 1, makes the figure exact, which is for games under MeasureExactlyBelow, where it takes little longer and the margin would be
     /// the most of what they save.
@@ -391,39 +425,6 @@ SourcePtr buildPfs0FromFolder(const std::string& folder, const std::map<std::str
 /// The version written into what's made, which the PC writes too, as its own version. tools/set_version.py sets it with the rest.
 constexpr const char* EngineVersion = "1.5.1";
 
-/// What a copy this tool made says about itself, kept as a small file in its control data beside its name and icons, where nothing else
-/// looks: which version made it, so a later one knows which copies it can make smaller still, and what the game came to before, so what
-/// compressing it freed can be shown for as long as it's there. As CopyMark on the PC, byte for byte.
-struct CopyMark {
-    static constexpr const char* FileName = "hacbrewpacklz_copy.txt";
-    /// The first version that stores what a game holds more than once only once, wherever it is.
-    static constexpr const char* StoresRepeatsOnce = "1.5.0";
-    std::string madeBy;
-    i64 originalBytes = 0;
-    /// The game it was made for, with the level and block size it was made at. No game (0) when the mark doesn't say.
-    u64 titleId = 0;
-    int level = 0;
-    int blockSize = 0;
-
-    bool isCurrent() const;
-    /// Whether making this copy again at these settings would save nothing: this version's way of storing, this game, this level or
-    /// higher, this block size.
-    bool savesNothingAt(const ConvertOptions& options) const;
-    Bytes toBytes() const;
-    /// False for anything that isn't a mark this made.
-    static bool parse(const Bytes& data, CopyMark& out);
-    /// parse, but false too for a mark of another game.
-    static bool parseFor(const Bytes& data, u64 titleId, CopyMark& out);
-    /// The mark in a game's control data. False if it has none.
-    static bool in(const TitleJob& job, CopyMark& out);
-    /// What a copy made from this job says: this version, and what the game came to before this tool made anything of it.
-    static CopyMark forJob(const TitleJob& job, const ConvertOptions& options);
-    /// What the game takes installed as it is, from its content meta, whatever it's packed in, with the update made part of it.
-    static i64 installedBytes(const TitleJob& job);
-    /// Versions by their numbers, 1.10 after 1.9, and a test version as the one it leads to.
-    static int compareVersions(const std::string& a, const std::string& b);
-};
-
 /// Rebuilds a title as a new Application or DLC with no ticket needed. Program and Data RomFS sections are stored compressed, an
 /// update is applied onto its base, and everything else is decrypted and re-encrypted byte for byte.
 class TitleConverter {
@@ -483,9 +484,19 @@ ExtractResult extractTitle(const TitleJob& job, const TitleSet& set, const std::
 /// The folder that would go in.
 std::string extractedFolderOf(const TitleJob& job, const TitleSet& set, const std::string& parent);
 
-/// All its game data is already stored compressed, or there's none compressing would touch, with no update to make part of it, so going
-/// through it again wouldn't come to anything.
+/// Whether every part of it compressing would compress is compressed already, whoever did it, with no update to make part of it. A title
+/// with nothing compressing would touch, such as a game that keeps all its data in its program, counts too.
+bool allCompressedAsItIs(const TitleJob& job, const ConvertOptions& options);
+/// Whether making it again would gain nothing, known without reading it: all of it is compressed already, and its mark says this tool made it
+/// for this game the way it would make it now (CopyMark::savesNothingAt). Anything else compressed is analyzed, as made again it can come out
+/// smaller. As Analyzer.IsAlreadyCompressed on the PC.
 bool isAlreadyCompressed(const TitleJob& job, const ConvertOptions& options);
+/// Nothing of it is compressed and there's nothing to compress, so it's as small as it gets, which is known without reading it.
+bool nothingToCompress(const TitleJob& job, const ConvertOptions& options);
+/// Whether compressing leaves a title as it is, known without reading it, as Analyzer.StaysAsItIs on the PC. A game does when making it again
+/// gains nothing, or it has nothing to compress. A DLC has no mark: it does when it has nothing to compress, or all of it is compressed and it
+/// goes with its game's copy that stays as it is (gameKept), or one file holds it together with its game's other DLC (held).
+bool staysAsItIs(const TitleJob& job, const ConvertOptions& options, bool gameKept, bool held);
 
 
 /// Whether an update reads true over what it's given as its base game, by reading some of the game data it makes, spread across it, with the
@@ -507,10 +518,10 @@ struct SizeEstimate {
     bool alreadyCompressed = false;
     /// For a copy this tool made, what compressing it freed: what the game came to before, which the copy says, less what it is now.
     i64 freedBytes = 0;
-    /// Its makers compressed it, rather than this tool.
+    /// Its developer or another tool compressed it, rather than this tool: made again, its updates would then need the original game.
     bool byMakers = false;
-    /// A copy an older version made, which made again can come out smaller, and is looked at like any other game.
-    bool olderCopy = false;
+    /// Its game data was compressed before, by anyone: this tool, its developer or another tool.
+    bool wasCompressed = false;
     /// For a game file packed with Zstandard, as an NSZ is: the file itself, and what it takes installed as it is, which every other installer
     /// unpacks it to. Installed, it's compared with the second; made into an NSP, with the first. Zero for anything else.
     i64 packedBytes = 0, installedBytes = 0;

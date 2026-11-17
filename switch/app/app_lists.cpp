@@ -654,7 +654,8 @@ App::IndexedFile App::readIndexEntry(const std::string& path, i64 size, bool ext
                 title.displayVersion = summary.displayVersion;
                 title.icon = listIconFrom(summary.icon);
                 title.madeHere = summary.madeHere;
-                title.originalBytes = summary.originalBytes;
+                title.mark = summary.mark;
+                title.compressed = summary.compressed;
                 title.solidBytes = summary.solidBytes;
                 entry.titles.push_back(std::move(title));
             }
@@ -721,7 +722,7 @@ bool App::fromPc(const std::string& path, IndexedFile& entry) {
             }
             if (fields.size() >= 12) {
                 title.madeHere = fields[10] == "1";
-                title.originalBytes = atoll(fields[11].c_str());
+                title.mark.originalBytes = atoll(fields[11].c_str());
             } else {
                 title.madeHere = isOwnOutput(path);
             }
@@ -1029,6 +1030,7 @@ std::vector<App::Row> App::rowsFromIndexLocked(const std::vector<std::string>& p
     // With Game and DLC in one file, while NSPs are saved, a file holds a game's DLC together when it has each one here, at least as new. A copy
     // of the game this tool made that doesn't is made again with them, and so are DLC without their game that aren't all in one file.
     bool together = _settings.dlcInGameFile && !installsGameFiles();
+    ConvertOptions options = convertOptions();
     for (u64 application : order) {
         std::vector<std::string> notes;
         IndexedCopy main, update;
@@ -1101,8 +1103,21 @@ std::vector<App::Row> App::rowsFromIndexLocked(const std::vector<std::string>& p
         for (auto& dlc : chosenDlcs)
             apart += *dlc.path != *main.path ? 1 : 0;
         remake = remake && apart > 0;
-        rows.push_back(rowForGame(main, update.title ? &update : nullptr, chosenDlcs, std::move(notes), compressed && !remake, hasBase && remake ? apart : 0));
+        // What this tool made stays as it is, known without reading it, when its mark says making it again gains nothing, which its DLC go with,
+        // or it's DLC one file holds together, or it's installed, which copies what's compressed across as it is. Anything else it made is
+        // analyzed, as made again it can come out smaller (staysAsItIs).
+        bool asItIs = compressed && !remake &&
+                      (installsGameFiles() || (hasBase ? main.title->mark.savesNothingAt(options) : together && !chosenDlcs.empty() && apart == 0));
+        rows.push_back(rowForGame(main, update.title ? &update : nullptr, chosenDlcs, std::move(notes), asItIs, hasBase && remake ? apart : 0));
         rows.back().dlcNotInFile = remake;
+        // What its developer or another tool compressed, its headers say, isn't ticked by itself, before it's analyzed too. Installed, it's
+        // copied across as it is.
+        if (!asItIs && !installsGameFiles()) {
+            auto theirs = [](const IndexedCopy& copy) { return copy.title && copy.title->compressed && !copy.title->madeHere; };
+            rows.back().byMakers = theirs(main) || theirs(update) || std::any_of(chosenDlcs.begin(), chosenDlcs.end(), theirs);
+            if (rows.back().byMakers)
+                rows.back().ticked = false;
+        }
         // With it off, while NSPs are saved, a DLC with no file of its own beside this tool's copy of its game gets one.
         if (!_settings.dlcInGameFile && !installsGameFiles() && hasBase && main.title->madeHere && !update.title) {
             for (auto& dlc : chosenDlcs) {
@@ -1253,11 +1268,17 @@ bool App::chooseCopy(const std::vector<IndexedCopy>& all, const std::vector<Inde
         }
         madeFrom = std::max(main.title->version, update.title ? update.title->version : 0u);
     }
+    // A copy made again sits beside the one it was made from, so of copies as new, the one the newest version of this tool made goes first, then
+    // the one made at the highest level, as on the PC.
     std::stable_sort(compressed.begin(), compressed.end(), [&](const IndexedCopy& a, const IndexedCopy& b) {
         if (a.title->version != b.title->version)
             return a.title->version > b.title->version;
         if (holds(a) != holds(b))
             return holds(a);
+        if (int newer = CopyMark::compareVersions(a.title->mark.madeBy.empty() ? "0" : a.title->mark.madeBy, b.title->mark.madeBy.empty() ? "0" : b.title->mark.madeBy))
+            return newer > 0;
+        if (a.title->mark.level != b.title->mark.level)
+            return a.title->mark.level > b.title->mark.level;
         return placeRank(*a.path) < placeRank(*b.path);
     });
     // A copy without a DLC that has no file of its own gives way to its original, which can put it in the new file. One whose DLC all have a
@@ -1353,17 +1374,17 @@ App::Row App::rowForGame(const IndexedCopy& main, const IndexedCopy* update, con
     row.icon = update && update->title->icon ? update->title->icon : title.icon;
     if (title.holdsOnlyPart && !update)
         row.blocked = "This only holds part of the game, and the rest of it is in its update";
-    // What this tool made, as new as what it was made from, is compressed, which its headers said when it was first come across. All that's
-    // left is installing it, if game files get installed. A copy made since 1.5 says what the game came to before, so what's smaller about
-    // it. With compression off, it's analyzed like anything else, to say how big it gets.
+    // What this tool made, as new as what it was made from, and left as it is, is compressed, which its headers and its mark said when it was
+    // first come across. All that's left is installing it, if game files get installed. A copy made since 1.5 says what the game came to
+    // before, so what's smaller about it. With compression off, it's analyzed like anything else, to say how big it gets.
     row.compressedFile = compressed;
     if (compressed && _settings.compress) {
         row.hasEstimate = true;
         row.estimate.inputBytes = row.estimate.outputBytes = bytes;
         row.estimate.alreadyCompressed = true;
-        i64 freed = title.originalBytes > 0 ? title.originalBytes - title.bytes : 0;
+        i64 freed = title.mark.originalBytes > 0 ? title.mark.originalBytes - title.bytes : 0;
         for (auto& dlc : dlcs)
-            freed += dlc.title->originalBytes > 0 ? dlc.title->originalBytes - dlc.title->bytes : 0;
+            freed += dlc.title->mark.originalBytes > 0 ? dlc.title->mark.originalBytes - dlc.title->bytes : 0;
         row.estimate.freedBytes = std::max<i64>(freed, 0);
         row.ticked = installsGameFiles();
     }
@@ -1489,8 +1510,8 @@ void App::judgeLocked(Row& row, const ConvertOptions& options) {
         // It won't start as it is, which matters more than whatever making its update part of it saves.
     } else if (row.hasEstimate && options.compress) {
         // A compressed game file can still be installed, which is all that's left to do with it.
-        // One its developer compressed (byMakers) is judged as any other on what making it again here saves, and is to do when that's worth
-        // it, but it's never ticked by itself, below: its updates then need its original, which its line and the question say.
+        // One its developer or another tool compressed (byMakers) is judged as any other on what making it again here saves, and is to do when
+        // that's worth it, but it's never ticked by itself, below: its updates would then need the original game, which its line says.
         if (!row.dlcWithoutFile.empty()) {
             // A DLC with no file of its own gets one, whatever that saves.
         } else if (row.estimate.alreadyCompressed) {
@@ -1528,7 +1549,7 @@ void App::judgeLocked(Row& row, const ConvertOptions& options) {
     }
     if (!row.byHand)
         row.ticked = row.belowMinimum.empty() && !row.notSure && row.blocked.empty() && row.state != RowState::Done && row.state != RowState::Failed &&
-                     !(row.hasEstimate && row.estimate.byMakers && !row.estimate.alreadyCompressed);
+                     !row.byMakers && !(row.hasEstimate && row.estimate.byMakers && !row.estimate.alreadyCompressed);
 }
 
 /// Whether a game file is done, and so ticked, depends on how its game is installed, which can change after it's been judged: once the
@@ -1649,13 +1670,12 @@ bool App::isDoneLocked(const Row& row) const {
         return repackGainsNothingLocked(row);
     if (row.tab == TabFiles && installsGameFiles())
         return installedCompressedLocked(row);
-    // Settled, saying why: measured not worth it, nothing to gain, or compressed already, by this version, an older one or its developer, and
-    // not worth compressing again. To do keeps what's worth doing and what isn't known yet. A copy an older version made is done as it was,
-    // saying what it freed, until compressing it again is sure to be worth it, from its first look or once it's measured: then it's to do,
-    // and ticked.
+    // Settled, saying why: measured not worth it, nothing to gain, or compressed already and not worth compressing again. To do keeps what's
+    // worth doing and what isn't known yet. This tool's copy, made by an older version or at other settings, is done as it was, saying what it
+    // freed, until compressing it again is sure to be worth it, from its first look or once it's measured: then it's to do, and ticked.
     if (row.state == RowState::Ready && row.hasEstimate && !row.belowMinimum.empty() && !row.notSure)
         return true;
-    if (row.state == RowState::Ready && row.hasEstimate && row.estimate.olderCopy && row.notSure)
+    if (row.state == RowState::Ready && row.ownCopyAgain() && row.notSure)
         return true;
     return isCompressed(row);
 }

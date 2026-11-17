@@ -560,15 +560,15 @@ void readNameAndIcon(NcaFile& nca, TitleSummary& out) {
         out.icon.resize((size_t)best->size);
         image->read(best->offset, out.icon.data(), out.icon.size());
     }
-    // What a copy this tool made says about what the game came to before.
+    // What a copy this tool made says about itself, unless it names another game.
     for (auto& file : archive.files) {
         if (file.path != CopyMark::FileName || file.size > 4096)
             continue;
         Bytes data((size_t)file.size);
         image->read(file.offset, data.data(), data.size());
         CopyMark mark;
-        if (CopyMark::parse(data, mark))
-            out.originalBytes = mark.originalBytes;
+        if (CopyMark::parseFor(data, out.titleId, mark))
+            out.mark = mark;
     }
 }
 
@@ -601,6 +601,8 @@ std::vector<TitleSummary> TitleSet::summarize() {
                     if (record.type == Cnmt::ContentTypeProgram && item->meta.type == Cnmt::MetaApplication)
                         summary.holdsOnlyPart = summary.holdsOnlyPart || nca->holdsOnlyPart();
                     summary.madeHere = summary.madeHere || compressedHere(*nca);
+                    for (int i = 0; i < NcaFile::SectionCount; i++)
+                        summary.compressed = summary.compressed || (nca->section(i) && nca->section(i)->hasCompression());
                     summary.solidBytes = std::max(summary.solidBytes, nca->solidBytes());
                 } else if (record.type == Cnmt::ContentTypeControl) {
                     readNameAndIcon(*openContent(*item, record), summary);
@@ -2540,7 +2542,7 @@ SizeEstimate estimateTitle(const TitleJob& job, const ConvertOptions& options) {
 
 SizeEstimate measureTitle(const TitleJob& job, const ConvertOptions& options) { return workOut(job, options, true); }
 
-bool isAlreadyCompressed(const TitleJob& job, const ConvertOptions& options) {
+bool allCompressedAsItIs(const TitleJob& job, const ConvertOptions& options) {
     if (!options.compress || job.update)
         return false;
     for (auto& content : job.contents) {
@@ -2553,23 +2555,20 @@ bool isAlreadyCompressed(const TitleJob& job, const ConvertOptions& options) {
                 return false;
         }
     }
-    // A copy an older version made can come out smaller made again, which is for the console's own games to say. Which version made it is
-    // in a game's control data, which DLC doesn't have, so DLC this tool made is taken as it is, whichever version made it.
-    bool hasControl = false;
-    for (auto& content : job.contents)
-        hasControl = hasControl || content.type == Cnmt::ContentTypeControl;
-    if (options.improveOlderCopies && hasControl && isMadeByThisTool(job)) {
-        CopyMark mark;
-        if (!CopyMark::in(job, mark) || !mark.isCurrent())
-            return false;
-    }
-    // So can one its developer compressed, made again here, which is worked out like any other game. Its updates then need its original,
-    // which is for whoever ticks it to know.
-    if (options.improveOlderCopies && hasControl && !isMadeByThisTool(job) && hasCompressedGameData(job))
-        return false;
-    // Nothing compressing would touch, such as a game that keeps all its data in its program, is as small as it gets too. Otherwise its
-    // compressed copy would come back on the list each time it's analyzed.
     return !job.contents.empty();
+}
+
+bool isAlreadyCompressed(const TitleJob& job, const ConvertOptions& options) {
+    CopyMark mark;
+    return allCompressedAsItIs(job, options) && CopyMark::in(job, mark) && mark.savesNothingAt(options);
+}
+
+bool nothingToCompress(const TitleJob& job, const ConvertOptions& options) { return allCompressedAsItIs(job, options) && !hasCompressedGameData(job); }
+
+bool staysAsItIs(const TitleJob& job, const ConvertOptions& options, bool gameKept, bool held) {
+    if (job.isBaseGame())
+        return isAlreadyCompressed(job, options) || nothingToCompress(job, options);
+    return ((gameKept || held) && allCompressedAsItIs(job, options)) || nothingToCompress(job, options);
 }
 
 bool isMadeByThisTool(const TitleJob& job) {
@@ -2626,7 +2625,8 @@ SizeEstimate alreadyCompressedEstimate(const TitleJob& job, const ConvertOptions
     bool ours = isMadeByThisTool(job);
     if (ours)
         same.freedBytes = freedBy(job, options);
-    same.byMakers = !ours && hasCompressedGameData(job);
+    same.wasCompressed = hasCompressedGameData(job);
+    same.byMakers = same.wasCompressed && !ours;
     return same;
 }
 

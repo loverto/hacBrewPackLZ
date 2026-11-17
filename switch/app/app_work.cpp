@@ -109,37 +109,24 @@ std::unique_ptr<App::LoadedGame> App::loadGame(u64 application) {
 // -------------------------------------------------------------------------------------------------------------------
 // Analyzing
 
-/// A copy an older version made is worked out like any other game, as made again it can come out smaller, and it says what compressing it freed.
-static void noteOlderCopy(const TitleJob& job, const ConvertOptions& options, SizeEstimate& estimate) {
-    if (!options.improveOlderCopies || job.update)
-        return;
-    if (isMadeByThisTool(job)) {
-        estimate.olderCopy = true;
-        estimate.freedBytes = freedBy(job, options);
-    } else if (hasCompressedGameData(job)) {
-        // Its developer compressed it, and what's worked out is what making it again here would come to.
-        estimate.byMakers = true;
-    }
-}
-
-/// There's no working out what a game would gain if all of it is already stored the way this would store it. A copy this tool made still
-/// says what compressing it freed. A copy an older version made, or one its developer compressed, is worked out like any other game.
-SizeEstimate App::estimateJob(const TitleJob& job, const ConvertOptions& options) {
-    if (isAlreadyCompressed(job, options))
-        return alreadyCompressedEstimate(job, options);
-    SizeEstimate estimate = estimateTitle(job, options);
-    noteOlderCopy(job, options, estimate);
-    return estimate;
-}
-
-SizeEstimate App::measureJob(const TitleJob& job, const ConvertOptions& options) {
-    if (isAlreadyCompressed(job, options)) {
+/// What compressing a title comes to, from a first look or from reading all of it. One that compressing leaves as it is (asItIs) isn't read: a
+/// copy this tool made says what compressing it freed. Anything else compressed before, by this tool, its developer or another tool, is worked
+/// out like any other game, as made again it can come out smaller, and who made it goes in the log.
+SizeEstimate App::workOutJob(const TitleJob& job, const ConvertOptions& options, bool measure, bool asItIs) {
+    if (asItIs) {
         SizeEstimate same = alreadyCompressedEstimate(job, options);
-        same.measured = true;
+        same.measured = measure;
         return same;
     }
-    SizeEstimate estimate = measureTitle(job, options);
-    noteOlderCopy(job, options, estimate);
+    SizeEstimate estimate = measure ? measureTitle(job, options) : estimateTitle(job, options);
+    estimate.wasCompressed = hasCompressedGameData(job);
+    bool ours = estimate.wasCompressed && isMadeByThisTool(job);
+    estimate.byMakers = estimate.wasCompressed && !ours;
+    // With an update made part of it, what the copy says it came to before is only part of what it is now.
+    if (ours && !job.update)
+        estimate.freedBytes = freedBy(job, options);
+    if (estimate.wasCompressed && !measure)
+        logLine(job.displayName() + ": compressed before, by " + makerOf(job));
     return estimate;
 }
 
@@ -169,19 +156,22 @@ bool App::estimateOnPc(const Row& row, SizeEstimate& estimate, bool measure) {
     } catch (const ToolError&) {
         return false;
     }
-    long long in = 0, out = 0, margin = 0, romFs = 0, stored = 0, freed = 0;
-    int compressed = 0, measured = 0, byMakers = 0;
-    if (sscanf(answer.c_str(), "%lld %lld %lld %lld %lld %d %d %lld %d", &in, &out, &margin, &romFs, &stored, &compressed, &measured, &freed, &byMakers) < 6)
+    long long in = 0, out = 0, margin = 0, romFs = 0, stored = 0, freed = 0, installed = 0;
+    int compressed = 0, measured = 0, byMakers = 0, was = 0;
+    int fields = sscanf(answer.c_str(), "%lld %lld %lld %lld %lld %d %d %lld %d %lld %d", &in, &out, &margin, &romFs, &stored, &compressed, &measured, &freed, &byMakers,
+                        &installed, &was);
+    if (fields < 6)
+        return false;
+    // A PC from before 1.5.2, without the eleventh, says compressed for anything all compressed, whoever made it, which is worked out here.
+    if (compressed && fields < 11)
         return false;
     estimate = SizeEstimate();
     estimate.measured = measured != 0;
     estimate.freedBytes = freed;
     estimate.byMakers = byMakers != 0;
+    estimate.wasCompressed = fields >= 11 ? was != 0 : estimate.byMakers;
     // What a packed file takes installed as it is, which an older PC doesn't say.
-    long long skip = 0, installed = 0;
-    int flag = 0;
-    if (sscanf(answer.c_str(), "%lld %lld %lld %lld %lld %d %d %lld %d %lld", &skip, &skip, &skip, &skip, &skip, &flag, &flag, &skip, &flag, &installed) == 10 &&
-        installed > 0) {
+    if (fields >= 10 && installed > 0) {
         estimate.packedBytes = row.now;
         estimate.installedBytes = installed + std::max<i64>(row.now - in, 0);
     }
@@ -196,21 +186,35 @@ bool App::estimateOnPc(const Row& row, SizeEstimate& estimate, bool measure) {
     return true;
 }
 
+/// DLC without their game that one file holds together, with Game and DLC in one file, and that this tool made: there's nothing to make of them
+/// when all of each is compressed already, as on the PC (TitleSet.DlcHeld).
+static bool heldTogether(const std::vector<const TitleJob*>& jobs, const ConvertOptions& options) {
+    if (!options.dlcInGameFile || jobs.size() < 2)
+        return false;
+    bool ours = false;
+    for (const TitleJob* job : jobs) {
+        if (job->isBaseGame() || job->main->archive != jobs[0]->main->archive)
+            return false;
+        ours = ours || isMadeByThisTool(*job);
+    }
+    return ours;
+}
+
 SizeEstimate App::estimateRow(const Row& row) { return workOutRow(row, false); }
 
 SizeEstimate App::measureRow(const Row& row) { return workOutRow(row, true); }
 
 SizeEstimate App::workOutRow(const Row& row, bool measure) {
     ConvertOptions options = convertOptions();
-    // On the console, a copy an older version made, or one its developer compressed, can come out smaller made again.
-    options.improveOlderCopies = row.tab == TabInstalled;
     // A game under 1 GB is measured exactly, every block compressed: it takes little longer, and a margin would be most of what it saves.
     if (measure && row.now < MeasureExactlyBelow)
         options.measureEvery = 1;
+    // A game file that's installed has what's compressed in it copied across as it is, whoever compressed it, so that's what it comes to.
+    bool installing = row.tab != TabInstalled && goesOnConsole(row);
     std::string where = !row.extracted.empty() ? row.extracted : row.mainFile;
     // A PC sharing the game works it out far faster than reading samples of it across the network would, and reading all of it far faster still.
     SizeEstimate fromPc;
-    if (row.tab != TabInstalled && remote::isRemote(where) && estimateOnPc(row, fromPc, measure) && fromPc.measured == measure)
+    if (row.tab != TabInstalled && remote::isRemote(where) && estimateOnPc(row, fromPc, measure) && fromPc.measured == measure && !(installing && fromPc.wasCompressed))
         return fromPc;
     // Only a USB drive can be a hard drive. A large game on the SD card can be slow to read as well, but that's not from going looking.
     auto drives = _platform.drives();
@@ -225,7 +229,7 @@ SizeEstimate App::workOutRow(const Row& row, bool measure) {
         // What's installed may be a copy this compressed, which an update doesn't always fit.
         if (row.overInstalled)
             checkUpdateFits(job, false);
-        return measure ? measureJob(job, options) : estimateJob(job, options);
+        return workOutJob(job, options, measure, installing ? allCompressedAsItIs(job, options) : staysAsItIs(job, options, false, false));
     }
 
     // A base game with its update and each DLC come to one row.
@@ -245,25 +249,35 @@ SizeEstimate App::workOutRow(const Row& row, bool measure) {
         }
         keep = std::shared_ptr<LoadedGame>(std::move(loaded));
     }
+    // Its DLC go with the game's copy when that stays as it is, as compressing leaves them (staysAsItIs), and so do DLC one file holds together.
+    bool gameKept = false;
+    for (const TitleJob* job : jobs)
+        gameKept = gameKept || (job->isBaseGame() && staysAsItIs(*job, options, false, false));
+    bool held = row.tab != TabInstalled && heldTogether(jobs, options);
     SizeEstimate total;
     double margin = 0;
     i64 covered = 0;
     // DLC with no game data to it says nothing either way.
-    bool anyCompressed = false, anyNot = false, anyByMakers = false, anyPacked = false;
+    bool anyCompressed = false, anyNot = false, anyPacked = false;
+    // Compressed before, and by whom, as far as making it again goes: a part compressing leaves as it is, such as this tool's copy beside a
+    // DLC that's to go in its file, doesn't count, unless all of it is left as it is.
+    bool anyWas = false, anyByMakers = false, againWas = false, againByMakers = false;
     for (const TitleJob* job : jobs) {
-        SizeEstimate one = measure ? measureJob(*job, options) : estimateJob(*job, options);
+        SizeEstimate one = workOutJob(*job, options, measure, installing ? allCompressedAsItIs(*job, options) : staysAsItIs(*job, options, gameKept, held));
         anyCompressed = anyCompressed || one.alreadyCompressed;
         // A part with no game data compressing would touch, such as DLC with a few hundred bytes of it, says nothing either way. Any other part
         // that isn't compressed makes a game that isn't, whatever a first look says it gains, as only reading all of it can say it gains
-        // nothing: a first look under half a percent made a whole game with DLC count as compressed. A copy an older version made, or one its
-        // developer compressed, is to be looked at too.
-        anyNot = anyNot || one.olderCopy || (!one.alreadyCompressed && one.romFsBytes > 0);
+        // nothing: a first look under half a percent made a whole game with DLC count as compressed. One compressed before, by anyone, that
+        // compressing doesn't leave as it is, is to be looked at too.
+        anyNot = anyNot || (one.wasCompressed && !one.alreadyCompressed) || (!one.alreadyCompressed && one.romFsBytes > 0);
+        anyWas = anyWas || one.wasCompressed;
         anyByMakers = anyByMakers || one.byMakers;
+        againWas = againWas || (one.wasCompressed && !one.alreadyCompressed);
+        againByMakers = againByMakers || (one.byMakers && !one.alreadyCompressed);
         // What's installed as it is, for a row with a packed file in it: each packed part unpacked, and the rest as it is.
         total.installedBytes += one.packedBytes > 0 ? one.installedBytes : one.inputBytes;
         anyPacked = anyPacked || one.packedBytes > 0;
         total.freedBytes += one.freedBytes;
-        total.olderCopy = total.olderCopy || one.olderCopy;
         total.outputBytes += one.outputBytes;
         total.romFsBytes += one.romFsBytes;
         total.romFsStoredBytes += one.romFsStoredBytes;
@@ -272,7 +286,10 @@ SizeEstimate App::workOutRow(const Row& row, bool measure) {
     }
     total.marginBytes = (i64)sqrt(margin);
     total.alreadyCompressed = anyCompressed && !anyNot;
-    total.byMakers = anyByMakers && total.freedBytes == 0;
+    // Any part made again that its developer or another tool compressed makes it so for the whole, as making that part again is what has its
+    // updates need the original.
+    total.wasCompressed = total.alreadyCompressed ? anyWas : againWas;
+    total.byMakers = total.alreadyCompressed ? anyByMakers : againByMakers;
     total.measured = measure;
     total.inputBytes = row.now;
     // Whatever couldn't be gone through stays just as big as it is.
@@ -1177,7 +1194,7 @@ void App::compress(const std::vector<std::string>& keys) {
                 found->byHand = false;
                 found->belowMinimum.clear();
                 // Back to what the game came to before it was ever compressed, for a copy an older version made.
-                found->freed = frees ? result.before - result.after + (copy.hasEstimate && copy.estimate.olderCopy ? copy.estimate.freedBytes : 0) : 0;
+                found->freed = frees ? result.before - result.after + (copy.hasEstimate ? copy.estimate.freedBytes : 0) : 0;
             }
             // Its game files are judged by how it's installed, which may just have changed: a compressed one is done once the game is
             // installed compressed, and stayed ticked to be installed until the app was opened again.
@@ -1309,12 +1326,9 @@ void App::compressOne(const Row& row, ResultLine& result, bool& leftOut) {
         options.holdInMemory = std::max<i64>(options.holdInMemory - std::min(row.solidBytes, solidMemory()), 0);
     checkStop();
 
-    // Installing something that's already compressed only takes copying it across. What's installed already, made by an older version, can
-    // come out smaller made again.
+    // Installing something that's already compressed only takes copying it across.
     if (row.tab != TabInstalled && goesOnConsole(row))
         options.keepCompressed = true;
-    if (row.tab == TabInstalled)
-        options.improveOlderCopies = true;
 
     // A title nobody has analyzed yet gets its answer now, so the time doesn't go on one that gains too little.
     SizeEstimate estimate = row.estimate;
@@ -1342,6 +1356,13 @@ void App::compressOne(const Row& row, ResultLine& result, bool& leftOut) {
     // Asking for it to be installed is asking for it to be installed, whatever it would gain. One a first look can't vouch for is read in full
     // first, and one ticked by hand is done whatever it saves.
     if (!row.byHand && !_installNow) {
+        // One its developer or another tool compressed is made again only when it's ticked by hand, as its updates would then need the original
+        // game. It's never ticked by itself, but an installed game is only known to be one once it's analyzed.
+        if (options.compress && !options.keepCompressed && estimate.byMakers && !estimate.alreadyCompressed) {
+            leftOut = true;
+            result.message = UpdatesNeedOriginal;
+            return;
+        }
         Row judged = row;
         // As it was on the list. Marked as being worked on, a compressed game file didn't count as compressed, and so not as one to install:
         // every ticked one was left out as already compressed.
@@ -1426,6 +1447,8 @@ void App::compressInstalled(const Row& row, const SizeEstimate& estimate, const 
     // A title at a time, reading the console afresh each time, as the last one will have changed what's there.
     Replacer replacing = replacer();
     std::set<u64> done;
+    // Whether the game stays as it is, from what it was before anything was replaced, as its estimate had it.
+    bool gameKept = false, judged = false;
     while (true) {
         auto loaded = loadGame(row.application);
         // The list may have been put together before it was known which game this app runs through, or which is open.
@@ -1440,9 +1463,13 @@ void App::compressInstalled(const Row& row, const SizeEstimate& estimate, const 
         }
         if (!job)
             break;
+        for (auto& candidate : loaded->set->jobs)
+            gameKept = gameKept || (!judged && candidate.isBaseGame() && staysAsItIs(candidate, options, false, false));
+        judged = true;
         done.insert(job->main->meta.titleId);
-        // A DLC compressing wouldn't change, as it's only a few bytes or compressed already, stays as it is rather than be swapped for the same.
-        if (!job->isBaseGame() && isAlreadyCompressed(*job, options))
+        // A DLC compressing wouldn't change, as it's only a few bytes, or compressed already beside a game that stays as it is, stays as it is
+        // rather than be swapped for the same.
+        if (!job->isBaseGame() && staysAsItIs(*job, options, gameKept, false))
             continue;
         replacing.run(loaded->game, *job, options, _keyset);
     }
@@ -1454,10 +1481,10 @@ void App::compressInstalled(const Row& row, const SizeEstimate& estimate, const 
     if (Row* found = findLocked(row.key)) {
         applyContents(*found, now);
         found->estimate = SizeEstimate{result.after, result.after, 0, 0, 0, options.compress};
+        found->estimate.wasCompressed = options.compress;
         // What compressing it has freed, which the copy goes on saying for as long as it's installed: what this freed, and for a copy an older
         // version made, what that had freed already, so it goes back to what the game came to before it was ever compressed.
-        i64 before = estimate.olderCopy ? estimate.freedBytes : 0;
-        found->estimate.freedBytes = options.compress ? std::max<i64>(result.before - result.after + before, 0) : 0;
+        found->estimate.freedBytes = options.compress ? std::max<i64>(result.before - result.after + estimate.freedBytes, 0) : 0;
         found->hasEstimate = true;
         rememberEstimateLocked(*found);
         _listChanged = true;
@@ -1521,8 +1548,11 @@ void App::saveNsps(const std::vector<const TitleJob*>& jobs, const TitleSet& set
                    bool remake, const std::vector<u64>& needFile, ResultLine& result) {
     auto gameAt = std::find_if(jobs.begin(), jobs.end(), [](const TitleJob* job) { return job->isBaseGame(); });
     const TitleJob* game = gameAt == jobs.end() ? nullptr : *gameAt;
+    // As its estimate had it (staysAsItIs): the game's copy stays when making it again gains nothing, or it's only made again to give a DLC a
+    // file of its own, and its DLC go with it then. So do DLC one file holds together.
+    bool gameKept = game && (staysAsItIs(*game, options, false, false) || !needFile.empty()), held = !game && heldTogether(jobs, options);
     auto asItWas = [&](const TitleJob* job) {
-        return leaveCompressed && !remake && isAlreadyCompressed(*job, options) &&
+        return leaveCompressed && !remake && (job == game ? gameKept : staysAsItIs(*job, options, gameKept, held)) &&
                std::find(needFile.begin(), needFile.end(), job->main->meta.titleId) == needFile.end();
     };
     bool gameMade = game && !asItWas(game);

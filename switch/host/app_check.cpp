@@ -978,7 +978,7 @@ void Checker::checkThorough() {
             measured++;
             // Worth it, it's to do and ticked, with its figure. One its developer compressed is to do as well, but only ever ticked by hand, as
             // its updates then need its original, which its line says. Otherwise it's settled: under Done, unticked, saying why.
-            bool developer = row.second.rfind("Compressed by its developer", 0) == 0;
+            bool developer = row.second.rfind("Its updates would then need the original game", 0) == 0;
             bool worthIt = (developer ? !row.ticked || row.byHand : row.ticked) && row.inToDo && row.saved != "Not sure" && !row.saved.empty();
             bool out = !row.ticked && row.inDone && (row.second.rfind("Not worth it", 0) == 0 || row.second.rfind("Nothing to gain", 0) == 0);
             if (!worthIt && !out)
@@ -1023,7 +1023,7 @@ void Checker::checkThorough() {
             continue;
         kept++;
         // One its developer compressed is to do, but only ever ticked by hand (as above).
-        bool developer = row.second.rfind("Compressed by its developer", 0) == 0;
+        bool developer = row.second.rfind("Its updates would then need the original game", 0) == 0;
         bool shows = (developer ? !row.ticked || row.byHand : row.ticked) && row.inToDo && row.saved != "Not sure" && !row.saved.empty();
         bool out = !row.ticked && row.inDone && (row.second.rfind("Not worth it", 0) == 0 || row.second.rfind("Nothing to gain", 0) == 0);
         if (!shows && !out)

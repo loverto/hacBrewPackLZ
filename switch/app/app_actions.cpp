@@ -452,8 +452,8 @@ App::Overview App::workOutOverviewLocked() {
                 done++;
                 // What compressing has freed so far, which each copy says.
                 freed += row.state == RowState::Done ? row.freed : row.hasEstimate ? row.estimate.freedBytes : 0;
-                // A copy an older version made waits under Done until it's known to be worth compressing again, and counts for Measure.
-                if (row.hasEstimate && row.notSure && row.estimate.olderCopy && row.blocked.empty())
+                // This tool's copy that could be made again waits under Done until that's known to be worth it, and counts for Measure.
+                if (row.notSure && row.ownCopyAgain() && row.blocked.empty())
                     notSure++;
                 // DLC on its own isn't a game that can be found installed.
                 bool dlcAlone = row.extracted.empty() && row.titleId != row.application;
@@ -466,7 +466,8 @@ App::Overview App::workOutOverviewLocked() {
             // What a first look can't vouch for has a line of its own, which measures it.
             if (row.hasEstimate && row.notSure && row.blocked.empty())
                 notSure++;
-            // So does what its developer compressed that's worth compressing again, as it's left unticked: its updates then need its original.
+            // So does what its developer or another tool compressed that's worth compressing again, as it's left unticked: its updates would
+            // then need the original game.
             if (!row.ticked && row.blocked.empty() && row.hasEstimate && row.estimate.byMakers && !row.estimate.alreadyCompressed && !row.notSure && _settings.compress) {
                 developer++;
                 developerKeys.push_back(row.key);
@@ -520,11 +521,11 @@ App::Overview App::workOutOverviewLocked() {
         } else if (toDo > 0) {
             add(OverviewLine::ToDo, format("%d %s, none ticked", toDo, toDo == 1 ? "game" : "games"), "Open the list to tick the ones to do");
         }
-        // What its developer compressed, worth compressing again but not ticked, first of what's at the bottom, as it's to do: A opens the list,
-        // where each says why it isn't ticked.
+        // What its developer or another tool compressed, worth compressing again but not ticked, first of what's at the bottom, as it's to do:
+        // A opens the list, where each says why it isn't ticked. Who compressed it is for Details.
         if (developer > 0) {
-            add(OverviewLine::Developer, developer == 1 ? std::string("1 compressed by its developer, not ticked")
-                                                        : format("%d compressed by their developer, not ticked", developer))
+            add(OverviewLine::Developer, developer == 1 ? std::string("1 not ticked: its updates would then need the original game")
+                                                        : format("%d not ticked: their updates would then need the original game", developer))
                 .keys = developerKeys;
         }
         // Copies an older version left saying they need their update come first of what's at the bottom, as those games don't start at all.
@@ -1107,8 +1108,8 @@ std::vector<std::string> App::notSureKeysLocked(int tab, bool readyOnly) {
     for (auto& row : _rows) {
         if (readyOnly && row.state != RowState::Ready)
             continue;
-        // A copy an older version made waits under Done, and is measured all the same.
-        if (row.tab == tab && row.hasEstimate && row.notSure && row.blocked.empty() && (inViewLocked(row, View::ToDo) || (row.estimate.olderCopy && inViewLocked(row, View::Done))))
+        // This tool's copy that could be made again waits under Done, and is measured all the same.
+        if (row.tab == tab && row.hasEstimate && row.notSure && row.blocked.empty() && (inViewLocked(row, View::ToDo) || (row.ownCopyAgain() && inViewLocked(row, View::Done))))
             rows.push_back(&row);
     }
     // The nearer a first look puts one to being worth it, the likelier reading all of it finds it is, so stopping part way leaves the least behind.
@@ -1133,16 +1134,13 @@ bool App::unmeasuredLocked(const Row& row) {
     // Nor is one that reading in full can need a temporary copy on the SD card for: a number isn't worth wearing the card for.
     if (temporaryCopy(row) > 0)
         return false;
-    // Wherever it's shown: what's under Done, such as a copy an older version made or one its developer compressed, is measured all the same.
+    // Wherever it's shown: what's under Done, such as this tool's copy that could be made again, is measured all the same.
     return inViewLocked(row, View::Everything);
 }
 
 std::string App::nothingToGainReason(const Row& row, const SizeEstimate& estimate) {
     if (row.tab != TabInstalled || !estimate.alreadyCompressed)
         return "";
-    // One its developer compressed is worked out like any other game now, so this is only one remembered from before.
-    if (estimate.byMakers)
-        return "Compressed by its developer: nothing to gain";
     return estimate.freedBytes > 0 ? "Already compressed: nothing to gain" : "Nothing to gain: no game data to compress";
 }
 
@@ -2112,6 +2110,10 @@ void App::compressionChanged() {
         }
         recallEstimateLocked(row);
     }
+    // Which of this tool's copies stay as they are depends on the level too, as their marks say, which is read again from what's known about
+    // the files, writing nothing.
+    if (_scanned[TabFiles])
+        showIndexRowsLocked(_listedPaths, true);
     judgeAllLocked();
     // What's hidden as done, or comes back, depends on it, and the list shows what's on it in order.
     sortRowsLocked();

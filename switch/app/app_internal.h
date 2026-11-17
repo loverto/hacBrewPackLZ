@@ -192,6 +192,19 @@ std::string withNextStep(const std::string& failure);
 /// much. The failure itself is under About this game. The same sentences as the PC's (Help.PlainReason).
 std::string plainReason(const std::string& failure);
 
+/// What a row says of a game compressed before that analyzing finds worth making again, and of one its developer or another tool compressed,
+/// in the same words as the PC's (TitleRow.SmallerAgain, TitleRow.UpdatesNeedOriginal). Who made it is for the log and Details.
+constexpr const char* SmallerAgain = "Can be smaller made again";
+constexpr const char* UpdatesNeedOriginal = "Its updates would then need the original game";
+
+/// Who compressed a game before, for the log and Details, as Analyzer.Maker on the PC says it.
+inline std::string makerOf(const TitleJob& job) {
+    if (!isMadeByThisTool(job))
+        return "its developer or another tool";
+    CopyMark mark;
+    return CopyMark::in(job, mark) && !mark.madeBy.empty() ? "hacBrewPackLZ " + mark.madeBy : "hacBrewPackLZ before 1.5.0";
+}
+
 /// A few lines on what people most often need to know, each with where to read the rest.
 struct HelpTopic {
     const char* title;

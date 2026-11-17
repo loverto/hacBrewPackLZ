@@ -766,8 +766,6 @@ void App::detailsOf(Inside& in, const Row& row) {
         i64 asSold = compressed && row.hasEstimate && row.estimate.freedBytes > 0 ? row.now + row.estimate.freedBytes : 0;
         place.lines.push_back({"Where", row.storage == Storage::Nand ? "The console's own storage" : row.storage == Storage::Sd ? "SD card" : "The game card",
                                asSold > 0 ? formatSize(asSold) + " as sold" : ""});
-        if (compressed && row.hasEstimate && row.estimate.byMakers)
-            place.lines.push_back({"Compressed", "By its developer"});
     } else {
         place.title = "The file";
         std::string ext = extensionOf(row.mainFile);
@@ -821,14 +819,23 @@ void App::detailsOf(Inside& in, const Row& row) {
     DetailsSection compressing;
     if (compressed) {
         compressing.title = row.tab == TabInstalled ? "Updates" : "Compressing it";
-        if (row.tab == TabInstalled && row.hasEstimate && row.estimate.byMakers)
-            compressing.lines.push_back({"Next update", "Installs as usual", "Its developer compressed it, so nothing changes"});
-        else if (row.tab == TabInstalled)
+        if (row.tab == TabInstalled)
             compressing.lines.push_back({"Next update", "Made part of it here", "Installed over it, it wouldn't start"});
         else
             compressing.lines.push_back({"Done", "It's compressed already", "Installing it copies it across"});
     } else {
         compressing.title = "Compressing it";
+        // Who compressed it before, which only Details and the log say, with what its row says making it again comes to.
+        std::string maker;
+        try {
+            maker = main && hasCompressedGameData(*main) && row.state != RowState::Done ? makerOf(*main) : "";
+        } catch (const ToolError&) {
+        }
+        if (!maker.empty()) {
+            bool theirs = row.byMakers || (row.hasEstimate && row.estimate.byMakers);
+            bool worth = row.belowMinimum.empty() && !row.notSure && _settings.compress;
+            compressing.lines.push_back({"Compressed before", "By " + maker, theirs ? UpdatesNeedOriginal : worth && row.ownCopyAgain() ? SmallerAgain : ""});
+        }
         if (_settings.compress)
             compressing.lines.push_back({"Then", "Needs sigpatches to start", "As every compressed game does"});
     }
@@ -853,7 +860,7 @@ void App::detailsOf(Inside& in, const Row& row) {
         in.share = (double)row.now / (double)(row.now + row.estimate.freedBytes);
         in.shareWord = "saved";
     } else if (compressed) {
-        in.stateLabel = row.hasEstimate && row.estimate.byMakers ? "Compressed by its developer, it takes" : "Compressed, it takes";
+        in.stateLabel = "Compressed, it takes";
         in.stateBig = formatSize(row.now);
     } else if (row.hasEstimate && !row.notSure && row.estimate.sureSavedBytes() > 0 && row.belowMinimum.empty()) {
         in.stateLabel = installed ? "Compressed, it would take" : "Installed compressed, it would take";

@@ -177,7 +177,7 @@ public:
         bool notSure = false, measured = false;
         /// Analysis hasn't read it in full yet, and would.
         bool unmeasured = false;
-        /// A copy an older version made, looked at again, and what compressing it freed.
+        /// This tool's copy, made by an older version or at other settings, looked at again, and what compressing it freed.
         bool olderCopy = false;
         i64 freedBytes = 0;
         i64 nowBytes = 0, afterBytes = 0, marginBytes = 0, savedBytes = 0;
@@ -345,6 +345,9 @@ private:
         bool hasDlc = false;
         /// A file this compressed, which repacking with compression off only makes bigger.
         bool compressedFile = false;
+        /// A game file its developer or another tool compressed, which its headers say, so it isn't ticked by itself even before it's
+        /// analyzed: made again, its updates would then need the original game. An installed game's estimate says so once it's analyzed.
+        bool byMakers = false;
         /// With Game and DLC in one file, while game files are saved as NSPs: a copy this tool made whose DLC here isn't all in its file, or DLC
         /// without their game that no one file holds. Saving makes their file again with all of them. The usual rules say whether that's worth
         /// it, and until then it doesn't count as compressed.
@@ -358,6 +361,9 @@ private:
         bool byHand = false;
         bool hasEstimate = false;
         SizeEstimate estimate;
+        /// This tool's copy, made by an older version or at other settings, which its analysis says could be made again: its row says what that
+        /// saves, and what compressing it freed before.
+        bool ownCopyAgain() const { return hasEstimate && estimate.wasCompressed && !estimate.byMakers && !estimate.alreadyCompressed; }
         /// Why it isn't worth compressing, which settles it: it's under Done, saying so.
         std::string belowMinimum;
         /// That's only the minimum saving: compressing it saves something, less than that.
@@ -674,9 +680,11 @@ private:
         /// The version people know it by, such as 1.0.2.
         std::string displayVersion;
         std::shared_ptr<Image> icon;
-        /// This tool compressed it, which its headers say, whatever the file is called, and what the game came to before, if the copy says.
+        /// This tool compressed it, which its headers say, whatever the file is called, and what the copy says about itself, if it does.
         bool madeHere = false;
-        i64 originalBytes = 0;
+        CopyMark mark;
+        /// Some of its game data is compressed, by anyone, which its headers say.
+        bool compressed = false;
         /// Its largest stream packed solid, as an NSZ's solid compression packs it: what keeping it aside takes, if an update reads it.
         i64 solidBytes = 0;
     };
@@ -862,8 +870,7 @@ private:
 
     // The work (app_work.cpp)
     std::unique_ptr<LoadedGame> loadGame(u64 application);
-    SizeEstimate estimateJob(const TitleJob& job, const ConvertOptions& options);
-    SizeEstimate measureJob(const TitleJob& job, const ConvertOptions& options);
+    SizeEstimate workOutJob(const TitleJob& job, const ConvertOptions& options, bool measure, bool asItIs);
     bool estimateOnPc(const Row& row, SizeEstimate& estimate, bool measure = false);
     SizeEstimate estimateRow(const Row& row);
     /// The same from reading all of it, writing nothing, for a game a first look can't vouch for.

@@ -15,9 +15,9 @@ namespace {
 constexpr u32 ListMagic = 0x4C504248;  // "HBPL"
 constexpr u32 ListVersion = 3;
 constexpr u32 IndexMagic = 0x46504248;  // "HBPF"
-/// 2 has each title's display version, 3 whether this tool made it, by what's in it rather than its name, and what it came to before, and 4
-/// its largest stream packed solid, so what's known from before gets read again.
-constexpr u32 IndexVersion = 4;
+/// 2 has each title's display version, 3 whether this tool made it, by what's in it rather than its name, and what it came to before, 4
+/// its largest stream packed solid, and 5 what its mark says and whether anyone compressed it, so what's known from before gets read again.
+constexpr u32 IndexVersion = 5;
 
 /// Whatever's saved ends with this, so anything that doesn't was cut off.
 constexpr const char* LastLine = "end\n";
@@ -410,16 +410,21 @@ void App::saveCacheSoonLocked() {
 
 void App::rememberEstimateLocked(const Row& row) {
     const SizeEstimate& e = row.estimate;
+    // What a game file to be installed comes to as it is, as installing copies what's compressed across, isn't what it comes to saved as an
+    // NSP, which the same answer stands for: one its developer or another tool compressed is worked out again each time instead.
+    if (row.tab == TabFiles && goesOnConsole(row) && e.alreadyCompressed && e.byMakers)
+        return;
     // What came after the first six goes last, where a version from before it leaves it alone: whether it was measured, what compressing it
-    // freed, whether its makers compressed it, and whether it's a copy an older version made.
+    // freed, whether its makers compressed it, and whether it was compressed before, by anyone.
     // A packed file is kept as the file itself, and what it takes installed as it is with it, whichever it's being compared with now.
     i64 input = e.packedBytes > 0 ? e.packedBytes : e.inputBytes;
     // The twelfth field says this version's way of telling the copies this tool made worked it out, as one that took older ones for its
     // makers' didn't, and they're looked at once more. The thirteenth says it was worked out as games are now: one under 1 GB measured
-    // exactly, one its developer compressed worked out like any other, and a first look never taken for compressed.
-    _cache[cacheKey(row)] = format("%lld %lld %lld %lld %lld %d %d %lld %d %d %lld 1 1", (long long)input, (long long)e.outputBytes, (long long)e.marginBytes,
+    // exactly, one its developer compressed worked out like any other, and a first look never taken for compressed. The fourteenth says a
+    // compressed game was only taken as it is when its mark said making it again gains nothing, as 1.5.2 has it.
+    _cache[cacheKey(row)] = format("%lld %lld %lld %lld %lld %d %d %lld %d %d %lld 1 1 1", (long long)input, (long long)e.outputBytes, (long long)e.marginBytes,
                                    (long long)e.romFsBytes, (long long)e.romFsStoredBytes, e.alreadyCompressed ? 1 : 0, e.measured ? 1 : 0, (long long)e.freedBytes,
-                                   e.byMakers ? 1 : 0, e.olderCopy ? 1 : 0, (long long)e.installedBytes);
+                                   e.byMakers ? 1 : 0, e.wasCompressed ? 1 : 0, (long long)e.installedBytes);
     _previousAnswers.erase(cacheKey(row));
     // A game read in full took minutes, so what it came to is kept straight away. First looks are kept every few seconds.
     if (e.measured)
@@ -484,25 +489,23 @@ bool App::recallEstimateLocked(Row& row) {
         return false;
     }
     long long input, output, margin, romfs, stored, freed = 0, installed = 0;
-    int compressed, measured = 0, byMakers = 0, olderCopy = 0, told = 0, asNow = 0;
-    int fields = sscanf(remembered->second.c_str(), "%lld %lld %lld %lld %lld %d %d %lld %d %d %lld %d %d", &input, &output, &margin, &romfs, &stored, &compressed,
-                        &measured, &freed, &byMakers, &olderCopy, &installed, &told, &asNow);
+    int compressed, measured = 0, byMakers = 0, was = 0, told = 0, asNow = 0, marked = 0;
+    int fields = sscanf(remembered->second.c_str(), "%lld %lld %lld %lld %lld %d %d %lld %d %d %lld %d %d %d", &input, &output, &margin, &romfs, &stored, &compressed,
+                        &measured, &freed, &byMakers, &was, &installed, &told, &asNow, &marked);
     if (fields < 6)
         return false;
-    // A compressed game remembered from before copies were told apart as they are now is looked at once more: it may be a copy an older
-    // version made, which can come out smaller made again, it says what it freed, and copies made before 1.4 were taken for their makers'.
-    if (compressed && fields < 12)
-        return false;
-    // So is an installed one its developer compressed, which is now worked out like any other game, and one only taken for compressed as a
-    // first look put a part of it under half a percent, which held game data it hadn't compressed.
-    if (compressed && fields < 13 && row.tab == TabInstalled && (byMakers || romfs > 0))
+    // A compressed game remembered from before 1.5.2 is analyzed once more, as it was taken as it is whoever made it, and made again it can come
+    // out smaller: a copy an older version made, or one at a lower level, or one its developer or another tool compressed. What's left in the
+    // file waits for that, so nothing is written for it now.
+    if (compressed && fields < 14)
         return false;
     row.hasEstimate = true;
     row.estimate = SizeEstimate{input, output, margin, romfs, stored, compressed != 0};
     row.estimate.measured = measured != 0;
     row.estimate.freedBytes = freed;
     row.estimate.byMakers = byMakers != 0;
-    row.estimate.olderCopy = olderCopy != 0;
+    // Before 1.5.2, the tenth said a copy an older version made, which was compressed, as one its makers compressed was.
+    row.estimate.wasCompressed = was != 0 || row.estimate.byMakers;
     if (installed > 0) {
         row.estimate.packedBytes = input;
         row.estimate.installedBytes = installed;
@@ -655,7 +658,12 @@ void App::loadFileIndex() {
                 title.displayVersion = reader.text();
                 title.icon = reader.icon();
                 title.madeHere = reader.number() != 0;
-                title.originalBytes = reader.big();
+                title.compressed = reader.number() != 0;
+                title.mark.madeBy = reader.text();
+                title.mark.originalBytes = reader.big();
+                title.mark.titleId = (u64)reader.big();
+                title.mark.level = (int)reader.number();
+                title.mark.blockSize = (int)reader.number();
                 title.solidBytes = reader.big();
                 entry.titles.push_back(std::move(title));
             }
@@ -701,7 +709,12 @@ void App::saveFileIndex() {
                 writer.text(title.displayVersion);
                 writer.icon(title.icon);
                 writer.number(title.madeHere ? 1 : 0);
-                writer.big(title.originalBytes);
+                writer.number(title.compressed ? 1 : 0);
+                writer.text(title.mark.madeBy);
+                writer.big(title.mark.originalBytes);
+                writer.big((i64)title.mark.titleId);
+                writer.number((u32)title.mark.level);
+                writer.number((u32)title.mark.blockSize);
                 writer.big(title.solidBytes);
             }
         }

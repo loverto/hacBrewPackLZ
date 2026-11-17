@@ -630,23 +630,19 @@ App::ShownRow App::shownLocked(const Row& row) const {
         shown.second = "Compressed, not installed yet" + whichFile;
         shown.secondKind = ShownRow::Good;
     } else if (compressed) {
-        // What compressing freed, which a copy this tool made says, or that its makers compressed it. Installed, a game that says neither
-        // had nothing compressed: it's as small as it gets, as a game with all its data in its program is. A game file a version before 1.5
-        // made doesn't say what it came to before, and is only known to be compressed.
+        // What compressing freed, which a copy this tool made says. Installed, a game that doesn't say had nothing compressed: it's as small as
+        // it gets, as a game with all its data in its program is. A game file a version before 1.5 made doesn't say what it came to before, and
+        // is only known to be compressed. Who compressed it is for Details.
         i64 freed = row.hasEstimate ? row.estimate.freedBytes : 0;
         bool installed = row.tab == TabInstalled;
-        shown.second = row.hasEstimate && row.estimate.byMakers ? "Compressed by its developer" + whichFile
-                     : freed > 0 ? format(installed ? "Compressed, %s freed" : "Compressed, %s smaller", formatSize(freed).c_str()) + whichFile
+        shown.second = freed > 0 ? format(installed ? "Compressed, %s freed" : "Compressed, %s smaller", formatSize(freed).c_str()) + whichFile
                      : installed ? "Nothing to gain: no game data to compress" : "Already compressed" + whichFile;
         shown.secondKind = ShownRow::Good;
-    } else if (row.hasEstimate && row.estimate.olderCopy && isDoneLocked(row)) {
-        // Done as it was, until compressing it again is sure to be worth it: what it freed, and the columns what making it again would save.
-        shown.second = row.estimate.freedBytes > 0 ? format("Compressed by an older version, %s freed", formatSize(row.estimate.freedBytes).c_str()) : "Compressed by an older version";
-        shown.secondKind = ShownRow::Good;
-    } else if (row.hasEstimate && row.estimate.byMakers && row.belowMinimum.empty() && !row.notSure && _settings.compress) {
-        // Its developer compressed it, and making it again here is worth it, which the columns say: to do, but only ever ticked by hand, as
-        // its updates then need its original. Not worth it, or not sure yet, it says so as any other game does, below.
-        shown.second = whichFile.empty() ? std::string("Compressed by its developer: updating it then needs its original") : "Compressed by its developer" + whichFile;
+    } else if ((row.byMakers || (row.hasEstimate && row.estimate.byMakers)) && row.belowMinimum.empty() && !row.notSure && _settings.compress) {
+        // Its developer or another tool compressed it, which its headers or its analysis say: to do when making it again here is worth it, which
+        // the columns say, but only ever ticked by hand, as its updates would then need the original game. Not worth it, or not sure yet, it
+        // says so as any other game does, below.
+        shown.second = UpdatesNeedOriginal + whichFile;
         shown.secondKind = ShownRow::Warn;
     } else if (!row.belowMinimum.empty() && !(row.dlcNotInFile && row.titleId == row.application)) {
         // A game whose DLC isn't in its file keeps its details, which say so. Its Saved column says what that saves.
@@ -655,9 +651,9 @@ App::ShownRow App::shownLocked(const Row& row) const {
     } else if (row.notSure) {
         // It may save more than a first look can say. Thorough, it's read in full by itself in turn. Quick, it stays as it is unless it's ticked.
         shown.second = std::string(_settings.thorough ? "May save more: it's measured in turn" : "May save more: Thorough analysis measures it") + whichFile;
-    } else if (row.hasEstimate && row.estimate.olderCopy) {
-        // Made by a version from before repeats were stored once: what it freed then, and the columns say what making it again saves.
-        shown.second = row.estimate.freedBytes > 0 ? format("Compressed by an older version, %s freed", formatSize(row.estimate.freedBytes).c_str()) : "Compressed by an older version";
+    } else if (row.ownCopyAgain()) {
+        // This tool's copy, made by an older version or at other settings, worth making again: the columns say what that saves.
+        shown.second = SmallerAgain + whichFile;
     } else if (row.hasEstimate && row.estimate.packedBytes > 0 && row.estimate.inputBytes != row.estimate.packedBytes) {
         // Being installed, an NSZ is compared with what it takes installed as it is, which its Now says, so this says what the file is.
         shown.second = format("A %s file, %s installed as it is", formatSize(row.estimate.packedBytes).c_str(), formatSize(row.estimate.inputBytes).c_str()) + whichFile;
@@ -689,7 +685,7 @@ App::ShownRow App::shownLocked(const Row& row) const {
     } else if (row.hasEstimate) {
         // What it's sure to save, and what it comes to with that, so the two add up. One that would come out larger says by how much, below
         // zero and in red, when that's a fact about it (sureToGrow).
-        bool grows = row.estimate.sureToGrow(_settings.compress) && !row.estimate.olderCopy && !row.estimate.byMakers;
+        bool grows = row.estimate.sureToGrow(_settings.compress) && !row.estimate.wasCompressed;
         // Whatever it's sure to save is said, however little: the minimum saving is what says whether that's worth it.
         if (row.estimate.sureSavedBytes() > 0 || grows) {
             shown.after = formatSize(row.estimate.mostBytes());
@@ -730,19 +726,10 @@ App::ShownRow App::shownInViewLocked(const Row& row) const {
         return shown;
     bool compressed = isCompressed(row);
     bool apart = !row.blocked.empty() || row.state == RowState::Failed || row.updateOverCopy;
-    bool byMakers = compressed && row.hasEstimate && row.estimate.byMakers;
-    bool older = row.hasEstimate && row.estimate.olderCopy;
+    bool older = row.ownCopyAgain();
     if (!apart) {
-        if (byMakers) {
-            shown.second = "Compressed by its developer" + shown.whichFile;
-            shown.secondKind = ShownRow::Good;
-        } else if (older) {
-            shown.second = "Compressed by an older version" + shown.whichFile;
-            shown.secondKind = ShownRow::Good;
-        } else {
-            shown.second = row.detail;
-            shown.secondKind = ShownRow::Plain;
-        }
+        shown.second = row.detail;
+        shown.secondKind = ShownRow::Plain;
     }
     i64 freed = std::max<i64>(row.freed, row.hasEstimate ? row.estimate.freedBytes : 0);
     shown.share.clear();

@@ -639,10 +639,10 @@ int runDemo(const std::string& keys, const std::string& folder, const std::strin
                     line = each.text;
             }
             person.shot("developer_overview");
-            report("the overview has a line for the game its developer compressed, which isn't ticked", line == "1 compressed by its developer, not ticked", line);
+            report("the overview has a line for the game its developer compressed, which isn't ticked", line == "1 not ticked: its updates would then need the original game", line);
             App::FullRow row = rowOf(developer);
             report("worth compressing again, it's to do, unticked, and its line says its updates then need its original",
-                   row.inToDo && !row.ticked && row.second == "Compressed by its developer: updating it then needs its original",
+                   row.inToDo && !row.ticked && row.second == "Its updates would then need the original game",
                    format("to do %d, ticked %d: ", (int)row.inToDo, (int)row.ticked) + row.second);
             App::FullRow low = rowOf(notWorth);
             report("one its developer compressed that isn't worth it is under Done, saying so as any other game does",
@@ -3070,6 +3070,217 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         startOver(root);
     };
 
+    // A compressed game file is analyzed for what making it again saves, whoever made it, unless its mark says it was made as it would be now:
+    // by this version's way of storing, for this game, at the level chosen or higher, with the same block size.
+    auto compressedFilesAnalyzed = [&] {
+        std::string games = root + "/sd/again games", consoleHere = root + "/console_again", logPath = root + "/data/log.txt";
+        std::string source = nsps.size() > 2 ? nsps[2] : nsps[0];
+        auto clear = [&] {
+            sys::removeTree(games);
+            sys::makeDirectories(games);
+        };
+        // A copy of the game as this tool makes it, at that level and block size, saying the version given made it.
+        auto makeCopy = [&](const std::string& name, int level, int blockSize, const char* madeBy) {
+            _putenv_s("HBP_TEST_MADE_BY", madeBy);
+            TitleSet set(keyset);
+            set.add(std::make_shared<FileArchive>(source));
+            set.group();
+            ConvertOptions options;
+            options.level = level;
+            options.blockSize = blockSize;
+            NspOutput nsp(games + "/" + name, (int)set.jobs.at(0).contents.size(), 0, true);
+            TitleConverter(options, keyset).run(set.jobs.at(0), nsp);
+            _putenv_s("HBP_TEST_MADE_BY", "");
+        };
+        auto settings = [&](int level) {
+            wipeData(root);
+            writeText(root + "/data/settings.txt", format("welcomed=1\nproblemsasked=1\nmeasureall=0\ndeleteasked=1\ninstallgamefiles=0\nminimumsaving=0\ncheckwritten=0\nhidecompressed=0\n"
+                                                          "moresettings=1\nwritelog=1\nfrompcnetwork=0\nfrompccable=0\nlevel=%d\nfilesfolder=%s\nnspfolder=%s\n", level, games.c_str(),
+                                                          games.c_str()));
+        };
+        // The app opened on the list of game files, with what's there worked out, and its log, which each start begins afresh.
+        struct Opened {
+            App::FullRow row;
+            int rows = 0;
+            std::string log, details;
+        };
+        auto open = [&](bool details) {
+            Opened seen;
+            SimConsole console(consoleHere, keyset);
+            HostPlatform platform(root, keys, &console);
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            person.waitUntilIdle();
+            goToTab(person, app, 1);
+            person.waitUntilIdle();
+            person.settle();
+            for (auto& row : app.snapshot().all) {
+                if (row.tab == 1) {
+                    seen.row = row;
+                    seen.rows++;
+                }
+            }
+            if (details && chooseInMenu(person, app, "Details") && person.waitFor([&] { return app.snapshot().insideReady; }, 60)) {
+                person.shot("real_compressed_before_details");
+                for (auto& line : app.snapshot().details)
+                    seen.details += line + "; ";
+                person.press(ButtonB);
+            }
+            seen.log = readText(logPath);
+            return seen;
+        };
+        auto says = [](const Opened& seen) {
+            return format("%d rows, %s: estimate %d, compressed %d, to do %d, done %d, ticked %d, \"%s\"", seen.rows, app::fileNameOf(seen.row.mainFile).c_str(), seen.row.hasEstimate,
+                          seen.row.alreadyCompressed, seen.row.inToDo, seen.row.inDone, seen.row.ticked, seen.row.second.c_str());
+        };
+        auto analyzed = [](const Opened& seen) { return seen.log.find("Analyzing ") != std::string::npos; };
+        sys::removeTree(consoleHere);
+
+        // Made by an older version at a low level: analyzed, and to do, as made again it comes out smaller. Its row says what to do, and who made
+        // it is for the log and Details.
+        clear();
+        makeCopy("A copy.nsp", 1, 4096, "1.4.3");
+        settings(9);
+        Opened older = open(true);
+        report("a game file compressed by an older version is analyzed and to do", older.rows == 1 && analyzed(older) && older.row.hasEstimate && !older.row.alreadyCompressed &&
+               older.row.inToDo && older.row.ticked && startsWith(older.row.second, "Can be smaller made again"), says(older));
+        report("the log says who compressed it before", older.log.find("compressed before, by hacBrewPackLZ 1.4.3") != std::string::npos);
+        report("and so do its details", older.details.find("Compressed before: By hacBrewPackLZ 1.4.3 (Can be smaller made again)") != std::string::npos, older.details);
+        // Made again, the new copy sits beside it, and is what the list goes by from then on.
+        {
+            SimConsole console(consoleHere, keyset);
+            HostPlatform platform(root, keys, &console);
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            person.waitUntilIdle();
+            goToTab(person, app, 1);
+            person.waitUntilIdle();
+            person.press(ButtonX);
+            person.waitFor([&] { return !app.snapshot().dialog.empty(); }, 60);
+            for (int i = 0; i < 4 && !app.snapshot().dialog.empty(); i++)
+                person.press(ButtonA);
+            person.waitUntilIdle();
+            for (int i = 0; i < 4 && app.snapshot().screen == "Results"; i++)
+                person.press(ButtonA);
+            person.waitUntilIdle();
+        }
+        Opened again = open(false);
+        report("made again, the new copy is what the list goes by, done without being read", again.rows == 1 && endsWithNoCase(again.row.mainFile, "[LZ4].nsp") &&
+               again.row.alreadyCompressed && again.row.inDone && !analyzed(again), says(again));
+
+        // At the level chosen, there's nothing to gain, which the mark says without anything being read.
+        clear();
+        makeCopy("LZ Test [0100ABCD12340000][v0][LZ4].nsp", 9, 65536, "");
+        settings(9);
+        Opened current = open(false);
+        report("a file compressed at the chosen level is Done without being read", current.rows == 1 && current.row.alreadyCompressed && current.row.inDone && !analyzed(current) &&
+               current.log.find("compressed before") == std::string::npos, says(current));
+        // The level changed on the settings screen, the list is judged again from what's known about the file, and it's analyzed.
+        {
+            SimConsole console(consoleHere, keyset);
+            HostPlatform platform(root, keys, &console);
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            person.waitUntilIdle();
+            goToOption(person, app, "Compression level");
+            person.press(ButtonRight);
+            person.press(ButtonRight);
+            std::string level = optionValue(app, "Compression level");
+            goToTab(person, app, 1);
+            person.waitUntilIdle();
+            person.settle();
+            Opened changed;
+            for (auto& row : app.snapshot().all) {
+                if (row.tab == 1) {
+                    changed.row = row;
+                    changed.rows++;
+                }
+            }
+            changed.log = readText(logPath);
+            report("with the level changed to 11 on the settings screen, it's analyzed", level == "11" && changed.rows == 1 && analyzed(changed) && changed.row.hasEstimate &&
+                   !changed.row.alreadyCompressed, "level " + level + ", " + says(changed));
+        }
+        settings(11);
+        Opened higher = open(false);
+        report("with level 11 chosen it's analyzed", higher.rows == 1 && analyzed(higher) && higher.row.hasEstimate && !higher.row.alreadyCompressed, says(higher));
+
+        // Made at a higher level than the one chosen, it can't come out smaller either.
+        clear();
+        makeCopy("LZ Test [0100ABCD12340000][v0][LZ4].nsp", 12, 65536, "");
+        settings(9);
+        Opened twelve = open(false);
+        report("a level 12 copy with level 9 chosen is Done without being read", twelve.rows == 1 && twelve.row.alreadyCompressed && twelve.row.inDone && !analyzed(twelve),
+               says(twelve));
+
+        sys::removeTree(games);
+        sys::removeTree(consoleHere);
+        startOver(root);
+    };
+
+    // What 1.5.1 saved as already compressed was for any game all compressed, whoever made it. Each is analyzed again once, then remembered.
+    auto answersFrom151 = [&] {
+        std::string consoleHere = root + "/console_again", logPath = root + "/data/log.txt";
+        sys::removeTree(consoleHere);
+        wipeData(root);
+        SimConsole console(consoleHere, keyset);
+        console.install({nsps.size() > 2 ? nsps[2] : nsps[0]}, Storage::Sd);
+        appearance(console);
+        // Opened, and with Compress pressed, the game X does.
+        auto open = [&](bool compress) {
+            HostPlatform platform(root, keys, &console);
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            person.waitUntilIdle();
+            goToTab(person, app, 0);
+            person.waitUntilIdle();
+            if (compress) {
+                person.press(ButtonX);
+                person.waitFor([&] { return !app.snapshot().dialog.empty(); }, 60);
+                for (int i = 0; i < 4 && !app.snapshot().dialog.empty(); i++)
+                    person.press(ButtonA);
+                person.waitUntilIdle();
+                for (int i = 0; i < 4 && app.snapshot().screen == "Results"; i++)
+                    person.press(ButtonA);
+                person.waitUntilIdle();
+            }
+            bool compressed = false;
+            for (auto& row : app.snapshot().all)
+                compressed = compressed || (row.tab == 0 && row.alreadyCompressed);
+            return std::make_pair(compressed, readText(logPath).find("Analyzing ") != std::string::npos);
+        };
+        open(true);
+        // Each answer cut to the thirteen figures 1.5.1 wrote.
+        for (const char* where : {"/data/", "/config/"}) {
+            std::string text = readText(root + where + "analysis.txt"), cut;
+            for (size_t at = 0; at < text.size();) {
+                size_t end = text.find('\n', at);
+                std::string line = text.substr(at, end == std::string::npos ? std::string::npos : end - at);
+                at = end == std::string::npos ? text.size() : end + 1;
+                size_t tab = line.find('\t');
+                if (tab != std::string::npos) {
+                    std::string answer = line.substr(tab + 1);
+                    size_t cutAt = 0;
+                    for (int field = 0; field < 13 && cutAt != std::string::npos; field++)
+                        cutAt = answer.find(' ', cutAt + (field > 0 ? 1 : 0));
+                    if (cutAt != std::string::npos && answer[0] >= '0' && answer[0] <= '9')
+                        line = line.substr(0, tab + 1) + answer.substr(0, cutAt);
+                }
+                cut += line + "\n";
+            }
+            writeText(root + where + "analysis.txt", cut);
+        }
+        auto first = open(false);
+        report("an analysis saved by 1.5.1 that said already compressed is made again once", first.second && first.first, format("analyzed %d, compressed %d", first.second, first.first));
+        auto second = open(false);
+        report("and the next time, nothing is read", !second.second && second.first, format("analyzed %d, compressed %d", second.second, second.first));
+        sys::removeTree(consoleHere);
+        startOver(root);
+    };
+
     // A game asked to be worked out again while another is read in full gets its first look in the middle of it, which waits and goes on
     // from where it was. Giving way, as it used to, the game being read started over.
     auto measuringWaitsForFirstLooks = [&] {
@@ -3637,6 +3848,8 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
     }
 
     if (getenv("HBP_TEST_ONLY_AGAIN")) {
+        compressedFilesAnalyzed();
+        answersFrom151();
         analyzedAgainFromDone();
         orderKeptWhenAnalyzedAgain();
         printf("%d passed, %d failed\n", g_passes, g_failures);
@@ -4492,6 +4705,8 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
     plainReasons();
     walkLevels();
     answersKeptAsTheyAre();
+    compressedFilesAnalyzed();
+    answersFrom151();
     analyzedAgainFromDone();
     orderKeptWhenAnalyzedAgain();
     measuringWaitsForFirstLooks();

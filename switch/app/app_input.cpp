@@ -813,7 +813,7 @@ App::Snapshot App::snapshot() {
             full.notSure = row.notSure;
             full.unmeasured = unmeasuredLocked(row);
             full.measured = row.hasEstimate && row.estimate.measured;
-            full.olderCopy = row.hasEstimate && row.estimate.olderCopy;
+            full.olderCopy = row.ownCopyAgain();
             full.freedBytes = row.hasEstimate ? row.estimate.freedBytes : 0;
             full.mainFile = row.mainFile;
             full.updateFile = row.updateFile;
