@@ -300,9 +300,6 @@ internal static class Program
         Report("and then (3)", LocalNames.FreePath(first) == Path.Combine(work, "Game [0100ABCD12340000][v0][LZ4] (3).nsp"), LocalNames.FreePath(first));
         Directory.CreateDirectory(Path.Combine(work, "Folder.nsp"));
         Report("a folder of that name counts as taken", LocalNames.FreePath(Path.Combine(work, "Folder.nsp")) == Path.Combine(work, "Folder (2).nsp"));
-        Report("what a numbered copy was saved as", LocalNames.WithoutCopyNumber("DLC [LZ4] (2).nsp") == "DLC [LZ4].nsp");
-        Report("and one from before 1.5", LocalNames.WithoutCopyNumber("DLC [LZ4] (converted).nsp") == "DLC [LZ4].nsp");
-        Report("a name with brackets of its own stays as it is", LocalNames.WithoutCopyNumber("Game DLC (Japan) [LZ4].nsp") == "Game DLC (Japan) [LZ4].nsp");
 
         // A game folder built where the game it came from is, named the way this names what it makes.
         var folder = GameFolder.Open(gameFolder);
@@ -728,6 +725,27 @@ internal static class Program
             Report("which opened again with that file is done, and nothing new is made",
                 apartAgain.ToDoCount == 0 && apart2 is { IsCompressed: true } && !apartOffered && outFiles == apartMade.Length,
                 $"{apartAgain.ToDoCount} to do, {Said(apart2)}, {(apartOffered ? "" : "not ")}compressed again, {outFiles} files");
+
+            // A copy is this app's by what's in it: renamed to anything, it's still found in the NSP folder.
+            string[] renamed = [];
+            if (apartMade.Length == 1)
+            {
+                string mine = Path.Combine(mergedOut, "my game.nsp");
+                File.Move(apartMade[0], mine);
+                renamed = [mine];
+            }
+            var apart3 = ApartRow([mergedIn], out var apartRenamed, out bool renamedOffered);
+            Report("a copy renamed to anything in the NSP folder is still this app's copy of its game",
+                renamed.Length == 1 && apartRenamed.ToDoCount == 0 && apart3 is { IsCompressed: true } && !renamedOffered, $"{apartRenamed.ToDoCount} to do, {Said(apart3)}");
+            // A file named with [LZ4] that this app didn't make is no copy.
+            string decoyDir = Path.Combine(folder, "decoy");
+            Directory.CreateDirectory(decoyDir);
+            string decoy = Path.Combine(decoyDir, "merged [LZ4].nsp");
+            File.Copy(Path.Combine(inputs, "merged.nsp"), decoy, true);
+            File.WriteAllLines(own, ["welcomed=1", $"--keyset={keys}", "--noautoupdate=1", "--minsaving=5%", "--separatedlc=1", $"--nspdir={decoyDir}"]);
+            var apart4 = ApartRow([mergedIn], out var apartDecoy, out _);
+            Report("a file named with [LZ4] that this app didn't make isn't taken for a copy",
+                apartDecoy.ToDoCount == 1 && apart4 is { IsCompressed: false } && !apart4.Files.Any(f => Path.GetDirectoryName(f) == decoyDir), $"{apartDecoy.ToDoCount} to do, {Said(apart4)}");
 
             // DLC without their game that have nothing to compress go into one file as they are, and opened again with it, they're done.
             string small2 = Path.Combine(inputs, "dlc_small2.nsp");

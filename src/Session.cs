@@ -1569,22 +1569,16 @@ internal sealed class Session : IUiSink, IDisposable
         return result.Select(i => i with { FoundInFolder = i.Paths.All(p => File.Exists(p) && !_picked.Contains(Path.GetFullPath(p))) }).ToList();
     }
 
-    /// <summary>Copies this made of the games in a set, where it puts NSPs: the NSP folder, or beside each game's own files. They're found by the
-    /// names it gives them, without opening anything else: a game's has its title ID and [LZ4] in it, whatever version it was made at, and DLC's
-    /// is its own file's name with [LZ4] after it.</summary>
-    private List<string> CopiesOf(TitleSet set, List<string> files)
+    /// <summary>Copies this made of the games in a set, where it puts NSPs: the NSP folder, or beside each game's own files. A file is one
+    /// by what's in it, whatever it's called: it holds a title this made, of a game on the list or a DLC of one, or holds only DLC of one. Files that can't be opened
+    /// aren't copies.</summary>
+    private List<string> CopiesOf(TitleSet set, List<string> files, Keyset keyset)
     {
         string nspDir = Settings.Get("--nspdir");
         // Each file's folder from its full path, as a bare file name has none of its own.
         List<string> folders = nspDir.Length > 0 ? [nspDir]
             : files.Select(f => Path.GetDirectoryName(Path.GetFullPath(f))).OfType<string>().Distinct(LocalNames.PathComparer).ToList();
-        var ids = set.Jobs.Where(j => j.IsBaseGame && j.TitleName is not null).Select(j => $"[{j.Main.Meta.TitleId:X16}]").Distinct().ToList();
-        var names = new HashSet<string>(set.Jobs.Where(j => !j.IsBaseGame || j.TitleName is null).SelectMany(j =>
-        {
-            string stem = j.Stem(j.Main.Meta.Version, set.SharesFile(j));
-            string suffix = stem.EndsWith(']') ? "[LZ4]" : " [LZ4]";
-            return new[] { stem + suffix + ".nsp" };
-        }), StringComparer.OrdinalIgnoreCase);
+        var games = set.Jobs.Select(j => j.ApplicationId).ToHashSet();
         var have = new HashSet<string>(files.Select(Path.GetFullPath), LocalNames.PathComparer);
         var copies = new List<string>();
         foreach (string folder in folders)
@@ -1593,11 +1587,10 @@ internal sealed class Session : IUiSink, IDisposable
             {
                 foreach (string file in Directory.EnumerateFiles(folder))
                 {
-                    string name = Path.GetFileName(file);
-                    // Saved beside something of the same name, it has a number after it ("… [LZ4] (2).nsp").
-                    bool ours = names.Contains(LocalNames.WithoutCopyNumber(name)) || (name.Contains("[LZ4]", StringComparison.OrdinalIgnoreCase) && ids.Any(id => name.Contains(id, StringComparison.OrdinalIgnoreCase)));
-                    if (GameArchive.IsGameFile(file) && ours && have.Add(Path.GetFullPath(file)))
-                        copies.Add(file);
+                    if (!GameArchive.IsGameFile(file) || have.Contains(Path.GetFullPath(file)) || !MadeHereOfAGame(file))
+                        continue;
+                    have.Add(Path.GetFullPath(file));
+                    copies.Add(file);
                 }
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
@@ -1606,6 +1599,24 @@ internal sealed class Session : IUiSink, IDisposable
             }
         }
         return copies;
+
+        bool MadeHereOfAGame(string file)
+        {
+            try
+            {
+                using var opened = TitleSet.OpenOnly([file], keyset);
+                var titles = opened.Summarize();
+                // Its mark counts as well as its compressed data: a game this had nothing to compress in has a mark and no compressed data.
+                // A file holding only DLC of a listed game is the DLC's file of its own, whoever made it, as DLC carry no mark.
+                return titles.Any(t => (t.MadeHere || t.OriginalBytes > 0) && games.Contains(t.Type == Cnmt.MetaApplication ? t.TitleId : t.LinkedId))
+                    || (titles.Count > 0 && titles.All(t => t.Type == Cnmt.MetaAddOnContent && games.Contains(t.LinkedId)));
+            }
+            catch (Exception e) when (e is ToolException or IOException or UnauthorizedAccessException or CryptographicException or InvalidDataException)
+            {
+                // Damaged, or needing keys it hasn't got: it isn't something this made.
+                return false;
+            }
+        }
     }
 
     /// <summary>Opens every file and game folder, and puts what's in them on the list in place of what was there.</summary>
@@ -1638,7 +1649,7 @@ internal sealed class Session : IUiSink, IDisposable
         }, token, dlcInGameFile: together);
         // A copy this made where NSPs go belongs with the game it was made from, as one found in the same folder does: otherwise a game compressed
         // into the NSP folder is to do again the next time this opens. Only copies of games on the list come in.
-        if (CopiesOf(set, files) is { Count: > 0 } madeHere)
+        if (CopiesOf(set, files, keyset) is { Count: > 0 } madeHere)
         {
             set.Dispose();
             set = TitleSet.Load([.. files, .. madeHere], keyset, (done, count) =>

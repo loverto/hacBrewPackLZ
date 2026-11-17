@@ -69,17 +69,6 @@ internal static class LocalNames
 
     private const int MostCopies = 999;
 
-    /// <summary>
-    /// The name a file was saved under, as <see cref="FreePath"/> may have made it: without a " (…)" just before its extension, as in
-    /// "Game [LZ4] (2).nsp". Versions before 1.5 put " (converted)" there.
-    /// </summary>
-    public static string WithoutCopyNumber(string fileName)
-    {
-        string extension = Path.GetExtension(fileName), stem = Path.GetFileNameWithoutExtension(fileName);
-        int open = stem.LastIndexOf(" (", StringComparison.Ordinal);
-        return open > 0 && stem.EndsWith(')') ? stem[..open] + extension : fileName;
-    }
-
     public static string Combine(string root, string relative)
     {
         string fullRoot = Path.GetFullPath(root);

@@ -495,9 +495,8 @@ internal sealed class SearchPage : Page
                 {
                     continue;
                 }
-                bool compressed = Path.GetFileName(path).Contains("[LZ4]", StringComparison.OrdinalIgnoreCase);
                 lock (_gate)
-                    _found.Add(new FoundFile(path, size) { Chosen = !compressed });
+                    _found.Add(new FoundFile(path, size) { Chosen = true });
                 PostRefresh();
             }
         }
