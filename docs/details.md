@@ -138,7 +138,10 @@ Run `hacbrewpacklz --help` for all options. The ones added to hacBrewPack's set:
 | `--threads N` | Compression threads. Default all logical processors |
 | `--verify` | Check the finished NSP against the source folders |
 | `--separatedlc` | Save each DLC as its own file, not in the game's file |
-| `--noidinname`, `--noversioninname`, `--nodlccountinname`, `--nolz4inname` | Leave the title ID, the version, how many DLC or `[LZ4]` out of the names of new files |
+| `--noidinname` | Leave the title ID out of new files' names |
+| `--noversioninname` | Leave the version out of new files' names |
+| `--nodlccountinname` | Leave how many DLC out of new files' names |
+| `--nolz4inname` | Leave `[LZ4]` out of new files' names |
 | `--nocompress` | Plain RomFS, which makes it a repack. Output NCAs are byte-identical to hacBrewPack's |
 | `-o`, `--output` | Exact output path, instead of `--nspdir\<titleid>.nsp` |
 | `--tempdir` | Where a solid NSZ or XCZ goes if it has to be gone back to. Nothing else needs it. Default the output folder |

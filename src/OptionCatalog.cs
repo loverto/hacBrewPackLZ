@@ -176,10 +176,10 @@ internal static class OptionCatalog
     /// <summary>Which parts a game's new file name has. The screens show what a name is like under each, as it's ticked (Settings.HelpOf).</summary>
     public static readonly OptionGroup Names = new("File names",
     [
-        new("--noidinname", "Title ID", OptionKind.Toggle, Rebuilds, NamePartHelp) { Inverted = true },
-        new("--noversioninname", "Version", OptionKind.Toggle, Rebuilds, NamePartHelp) { Inverted = true },
-        new("--nodlccountinname", "How many DLC", OptionKind.Toggle, Rebuilds, NamePartHelp) { Inverted = true },
-        new("--nolz4inname", "[LZ4]", OptionKind.Toggle, Rebuilds, NamePartHelp) { Inverted = true },
+        new("--noidinname", "Title ID", OptionKind.Toggle, Rebuilds, NamePartHelp) { Inverted = true, CommandHelp = "Leave the title ID out of new files' names" },
+        new("--noversioninname", "Version", OptionKind.Toggle, Rebuilds, NamePartHelp) { Inverted = true, CommandHelp = "Leave the version out of new files' names" },
+        new("--nodlccountinname", "How many DLC", OptionKind.Toggle, Rebuilds, NamePartHelp) { Inverted = true, CommandHelp = "Leave how many DLC out of new files' names" },
+        new("--nolz4inname", "[LZ4]", OptionKind.Toggle, Rebuilds, NamePartHelp) { Inverted = true, CommandHelp = "Leave [LZ4] out of new files' names" },
     ]);
 
     public static readonly OptionGroup Keys = new("Keys and signing",
