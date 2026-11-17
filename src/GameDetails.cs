@@ -103,8 +103,11 @@ internal static class GameDetails
             doing.Lines.Add(new("Done", "It's compressed already", "Sent to the Switch, it installs as it is"));
         // Who compressed it before, which only Details and the log say: its row says what to do.
         if (estimate is { WasCompressed: true } && !row.IsDone(BatchMode.Convert))
+        {
+            string again = row.AgainNote.Length > 0 ? row.AgainNote : estimate.ByMakers ? TitleRow.UpdatesNeedOriginal : "";
             doing.Lines.Add(new("Compressed before", $"By {Analyzer.Maker(estimate.ByMakers, estimate.MadeBy)}",
-                estimate.ByMakers ? "Its updates would then need the original game" : ""));
+                again.Length > 0 ? char.ToUpperInvariant(again[0]) + again[1..] : ""));
+        }
         if (!row.IsCompressed && !row.IsDone(BatchMode.Convert))
             doing.Lines.Add(new("Then", "Needs sigpatches to start", "As every compressed game does"));
         return doing;

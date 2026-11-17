@@ -769,12 +769,17 @@ internal sealed class TitleSet : IDisposable
     }
 
     /// <summary>The newest compressed copy, if it's at least as new as what there is to make one from, and of those one that holds the game's DLC,
-    /// then the one the newest version of this tool made, as a copy made again sits beside the one it was made from. One that gives way to its
-    /// original (<see cref="GivesWay"/>) goes only when it's newer. Otherwise what to make one from.</summary>
+    /// then, as a copy made again sits beside the one it was made from, the one the newest version of this tool made, at the highest level, and
+    /// last the newest file. One that gives way to its original (<see cref="GivesWay"/>) goes only when it's newer. Otherwise what to make one
+    /// from.</summary>
     private (TitleItem Main, TitleItem? Update, List<string> Notes) PreferCompressed(IEnumerable<TitleItem> group, TitleItem? main, TitleItem? update, List<string> notes)
     {
-        var compressed = group.Where(IsMadeHere).OrderByDescending(i => i.Meta.Version).ThenBy(LacksDlc)
-            .ThenByDescending(MadeBy, Comparer<string>.Create(CopyMark.CompareVersions)).ToList();
+        var made = group.Where(IsMadeHere).ToList();
+        var marks = made.ToDictionary(i => i, MarkOf);
+        var compressed = made.OrderByDescending(i => i.Meta.Version).ThenBy(LacksDlc)
+            .ThenByDescending(i => marks[i]?.MadeBy ?? "0", Comparer<string>.Create(CopyMark.CompareVersions))
+            .ThenByDescending(i => marks[i]?.Level ?? 0)
+            .ThenByDescending(i => File.GetLastWriteTimeUtc(i.Archive.FilePath)).ToList();
         uint madeFrom = Math.Max(main?.Meta.Version ?? 0, update?.Meta.Version ?? 0);
         if (compressed.Count > 0 && (main is null || compressed[0].Meta.Version > madeFrom || (compressed[0].Meta.Version == madeFrom && !GivesWay(compressed[0]))))
         {
@@ -796,17 +801,17 @@ internal sealed class TitleSet : IDisposable
         return (main!, update, notes);
     }
 
-    /// <summary>The version of this tool that made a copy, as its mark says: "0" for one from before marks, or whose mark can't be read.</summary>
-    private string MadeBy(TitleItem copy)
+    /// <summary>What a copy's mark says, or nothing for one from before marks, or whose mark can't be read.</summary>
+    private CopyMark? MarkOf(TitleItem copy)
     {
         try
         {
             var control = copy.Meta.Records.FirstOrDefault(r => r.Type == Cnmt.ContentTypeControl);
-            return control is not null && CopyMark.InControl(OpenContent(copy, control)) is { } mark ? mark.MadeBy : "0";
+            return control is null ? null : CopyMark.InControl(OpenContent(copy, control));
         }
         catch (Exception e) when (e is ToolException or IOException or CryptographicException)
         {
-            return "0";
+            return null;
         }
     }
 

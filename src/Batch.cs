@@ -140,7 +140,8 @@ internal static class Batch
                     // What it saves on the console, which for an NSZ isn't what the file comes to. A game goes by itself, DLC without their game
                     // together.
                     List<TitleJob> judged = job.IsBaseGame ? [job] : oneFile;
-                    if (SavingRule.Applies(options) && !gamesMade.Contains(job.ApplicationId) && !remade && !needsFile
+                    // One compressed before, with nothing new to make of it, is judged whatever the minimum, as made again it can save nothing at all.
+                    if ((SavingRule.Applies(options) || Analyzer.CompressedAsItIs(job)) && !gamesMade.Contains(job.ApplicationId) && !remade && !needsFile
                         && Judge(judged, measure: false) is var estimate && !SavingRule.WorthCompressing(estimate, options))
                     {
                         // A first look can say a game is worth it, but not that it isn't. One it can't vouch for is left out, as everywhere

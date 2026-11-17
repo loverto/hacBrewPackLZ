@@ -364,6 +364,10 @@ internal static class Analyzer
     /// <summary>Its developer or another tool compressed it, which its headers say: made again here, its updates would then need the original game.</summary>
     public static bool ByMakers(TitleJob job) => WasCompressed(job) && !IsMadeByThisTool(job);
 
+    /// <summary>Its game data is compressed already, and making it again would make nothing new of it: it has no update to make part of it, and
+    /// no DLC to put in its file. So it's read before it's made again, whatever the minimum saving, as it can save nothing at all.</summary>
+    public static bool CompressedAsItIs(TitleJob job) => job.Update is null && !job.DlcNotInFile && WasCompressed(job);
+
     /// <summary>What a game's contents come to unpacked, worked out from what they say, without the content meta, as a content meta counts them.</summary>
     public static long UnpackedBytes(TitleJob job, Options options)
     {

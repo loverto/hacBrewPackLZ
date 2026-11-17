@@ -876,10 +876,13 @@ internal sealed class Session : IUiSink, IDisposable
             {
                 // A title nobody has analyzed yet gets its answer now, so the time isn't spent on one that gains too little. What's already
                 // compressed never needs doing again, whoever ticked it. One a first look can't vouch for is read in full first, writing nothing,
-                // and done only if that finds it worth it. One ticked by hand is done whatever it saves. One its developer or another tool
-                // compressed is only done ticked by hand, as its updates would then need the original game.
+                // and done only if that finds it worth it. One ticked by hand is done whatever it saves. One compressed before, with nothing new
+                // to make of it, is judged whatever the minimum, as made again it can save nothing at all: a copy made again to hold its DLC is
+                // made anyway, as on the command line. One its developer or another tool compressed is only done ticked by hand, as its updates
+                // would then need the original game.
                 bool byHand = row.ChosenByHand || only is not null;
-                bool judging = options.Compress && !byHand && !row.DlcWithoutFile && (SavingRule.Applies(options) || row.Estimate is not null || jobs.Any(Analyzer.ByMakers));
+                bool compressedBefore = jobs.Any(Analyzer.CompressedAsItIs) && !jobs.Any(j => j.DlcNotInFile);
+                bool judging = options.Compress && !byHand && !row.DlcWithoutFile && (SavingRule.Applies(options) || row.Estimate is not null || compressedBefore);
                 if (judging || (options.Compress && row.IsCompressed))
                 {
                     var estimate = row.Estimate ?? EstimateRow(jobs, row, options);
