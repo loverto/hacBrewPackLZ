@@ -874,6 +874,11 @@ def section_batch():
     rc, out = run([TOOL, 'convert', '-k', KEYS, folder])
     made2 = sorted(n for _, _, ns in os.walk(folder) for n in ns if '[LZ4]' in n)
     report('running it again ignores its own output', rc == 0 and made == made2 and 'already compressed' in out, out[-300:] if rc else '')
+    # Its DLC follows the copy, so analyze reads none of it either, as convert leaves it.
+    copy_with_dlc = [os.path.join(p, n) for p, _, ns in os.walk(folder) for n in ns if '[LZ4]' in n]
+    rc, out = run([TOOL, 'analyze', '-k', KEYS, *copy_with_dlc])
+    report('analyze reads nothing of a copy at the chosen level with its DLC, as convert leaves it',
+           rc == 0 and len(copy_with_dlc) == 1 and 'Sampling' not in out and 'Not sure' not in out and 'Left out' in out, out[-400:])
 
     # A copy whose mark says an older version made it is analyzed and judged as any game is: made again, or left out as not worth it.
     older = os.path.join(d, 'older')
@@ -962,6 +967,14 @@ def section_batch():
     report('dlcs: a merged file comes out as one file with all its DLC', ok, f'{one} {detail}')
     rc, out, three = made('merged_apart', '--separatedlc', inputs=(merged,))
     report('dlcs: and with --separatedlc as three', rc == 0 and len(three) == 3, f'{three} {out[-300:]}')
+
+    # With --separatedlc, this tool's copies of a game and its DLC given with a newer update: the game is made again with it, and the DLC's copy
+    # stays as it is, with no second file of it.
+    rc, out, first = made('separate', '--separatedlc', inputs=(base, update, dlc))
+    rc, out, again = made('separate', '--separatedlc', inputs=(*first, os.path.join(d, 'update_v2.nsp'))) if rc == 0 and len(first) == 2 else (1, out, [])
+    dlc_files = [p for p in again if os.path.basename(p).startswith('dlc')]
+    report("dlcs: with --separatedlc, a newer update makes the game again and leaves this tool's DLC copy as it is",
+           rc == 0 and len(again) == 3 and len(dlc_files) == 1, f'{[os.path.basename(p) for p in again]} {out[-300:]}')
 
     # DLC without their game go together into one file, named as the one with the lowest title ID would be on its own. The smaller is given
     # first, so the order comes from the title IDs. With --separatedlc, each gets a file.

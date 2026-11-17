@@ -63,7 +63,7 @@ MATRIX_GROUPS = [
 ]
 SKIPPABLE = ['demo', 'real', 'check', 'session', 'matrix', 'look', 'home', 'gui', 'nro']
 # What tests read of make_patch_test.py's variants: programs for replace_test --once, and dlcs for the checkers' DLC checks.
-TEST_FILES = {'programs': ['programs.nsp'], 'dlcs': ['base.nsp', 'update.nsp', 'dlc.nsp', 'dlc_small.nsp', 'dlc_small2.nsp', 'merged.nsp']}
+TEST_FILES = {'programs': ['programs.nsp'], 'dlcs': ['base.nsp', 'update.nsp', 'dlc.nsp', 'dlc_small.nsp', 'dlc_small2.nsp', 'dlc_big.nsp', 'merged.nsp']}
 
 
 def fwd(path):

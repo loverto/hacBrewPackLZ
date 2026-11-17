@@ -22,7 +22,8 @@ the second holds data/only_in_two.bin.
 
 dlcs writes what plain does, plus dlc_small.nsp, a second DLC (0100ABCD12341002) with under 64 KB of game data, too little to compress,
 merged.nsp, which holds the game, its update and both DLC in one file, the small DLC first, and dlc_small2.nsp, a third DLC
-(0100ABCD12341003) as small as the second.
+(0100ABCD12341003) as small as the second, and dlc_big.nsp, a fourth (0100ABCD12341004) with 1.5 MB of data that doesn't compress, so
+compressed it still has game data enough to be compressed again.
 """
 import hashlib, os, random, shutil, struct, subprocess, sys
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
@@ -551,6 +552,10 @@ if VARIANT == 'dlcs':
     shutil.copytree(os.path.join(TITLE, 'control'), small2_dir)
     open(os.path.join(small2_dir, 'dlc_small2.bin'), 'wb').write(b'Another small DLC. ' * 100)
     make_dlc('dlc_small2', title_id + 0x1003, small2_dir)
+    big_dir = os.path.join(work, 'dlc_big_romfs')
+    shutil.copytree(os.path.join(TITLE, 'control'), big_dir)
+    open(os.path.join(big_dir, 'dlc_big.bin'), 'wb').write(hashlib.shake_128(b'a big DLC').digest(1_500_000))
+    make_dlc('dlc_big', title_id + 0x1004, big_dir)
 
 shutil.rmtree(work, ignore_errors=True)
 print('ready', OUT)

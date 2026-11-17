@@ -904,7 +904,7 @@ internal static class Program
             new Builder(Options.Parse(["--exefsdir", Path.Combine(extracted, "exefs"), "--romfsdir", Path.Combine(extracted, "romfs"), "--logodir", Path.Combine(extracted, "logo"),
                 "--controldir", Path.Combine(extracted, "control"), "--keygeneration", "3", "--level", "1", "--blocksize", "4K", "--nosignncasig2", "--nspdir", developer]), s_keyset!).Run();
             string made = Path.Combine(folder, "out");
-            // Compress pressed before it's analyzed: it's analyzed then, and left out.
+            // Before it's analyzed, its headers say so: it isn't ticked, saying why, and Compress pressed then makes nothing of it.
             var pressed = Listed(developer, false, out var unanalyzed, out _, "--minsaving=Off");
             pressed.Compress();
             WaitUntilIdle(pressed);
@@ -916,8 +916,9 @@ internal static class Program
             Console.WriteLine($"compressed by its developer: {Said(devRow)}");
             Report("a game its developer compressed is listed with its updates' note and isn't ticked by itself",
                 devRow is { Selected: false, IsCompressed: false, Estimate: { ByMakers: true, WasCompressed: true } } && devRow.DetailWithEstimate.Contains("its updates would then need the original game")
-                && unanalyzed is { Selected: true } && leftAlone is { Selected: false, State: RowState.Ready } && nothingMade,
-                $"{Said(devRow)}; compressed before it was analyzed: {Said(leftAlone)}, {(nothingMade ? "nothing" : "a file")} made");
+                && unanalyzed is { Selected: false, Estimate: null } && unanalyzed.DetailWithEstimate.Contains("its updates would then need the original game")
+                && leftAlone is { Selected: false, State: RowState.Ready } && nothingMade,
+                $"{Said(devRow)}; before it was analyzed: {Said(unanalyzed)}; Compress pressed then: {Said(leftAlone)}, {(nothingMade ? "nothing" : "a file")} made");
             // Details say who compressed each, and what making it again comes to, which is where the phone says it.
             DetailsLine? Before(TitleRow? r) => r is null ? null
                 : GameDetails.Sections(r, null, null, true).SelectMany(s => s.Lines).FirstOrDefault(l => l.Label == "Compressed before");
@@ -933,6 +934,62 @@ internal static class Program
             Close(listed);
             int byHand = Directory.Exists(made) ? Directory.GetFiles(made).Length : 0;
             Report("and ticked by hand, it's made again", byHand == 1, $"{byHand} files made");
+
+            // A copy made at the chosen level that holds a DLC with game data enough to be compressed again, as make_patch_test.py's dlc_big.nsp
+            // has: the DLC follows the copy, so nothing of it is read. The Switch is told it's already compressed, and ticked by hand, it's
+            // left out rather than counted as made.
+            string withDlc = Path.Combine(folder, "current with DLC");
+            string bigDlc = Path.Combine(inputs, "dlc_big.nsp");
+            Report("the DLC inputs have make_patch_test.py's dlc_big.nsp", File.Exists(bigDlc), bigDlc);
+            Ui.Sink = new QuietSink();
+            using (var set = TitleSet.Load([.. game, bigDlc], s_keyset!))
+                new TitleConverter(Options.Parse(["--nspdir", withDlc]), s_keyset!).Run(set.Jobs.First(j => j.IsBaseGame), set, set.Jobs.Where(j => !j.IsBaseGame).ToList());
+            string withDlcFile = Directory.GetFiles(withDlc).Single();
+            ulong application;
+            using (var set = TitleSet.Load([withDlcFile], s_keyset!))
+                application = set.Jobs.First(j => j.IsBaseGame).ApplicationId;
+            var answers = new SendAnswers(inside => inside == "copy" ? withDlcFile : null, () => s_keyset!);
+            string request = $"9\t65536\t1\t{application:X16}\ncopy";
+            var answer = answers.Estimate(request);
+            for (var clock = System.Diagnostics.Stopwatch.StartNew(); !answer.Ready && clock.Elapsed < TimeSpan.FromMinutes(5); answer = answers.Estimate(request))
+                Thread.Sleep(100);
+            string[] fields = answer.Done ? System.Text.Encoding.UTF8.GetString(answer.Data).Split(' ') : [];
+            Report("a copy at the chosen level with a DLC in it is answered as already compressed, without reading it",
+                fields.Length >= 11 && fields[5] == "1" && fields[3] == "0" && fields[10] == "1", string.Join(' ', fields));
+            nsp = Path.Combine(folder, "with DLC out");
+            var ticking = Listed(withDlc, false, out var withDlcRow, out var withDlcDone);
+            ticking.Toggle(withDlcRow!);
+            ticking.Compress();
+            WaitUntilIdle(ticking);
+            ticking.BackToList();
+            var afterTicking = Everything(ticking).FirstOrDefault();
+            Close(ticking);
+            int withDlcMade = Directory.Exists(nsp) ? Directory.GetFiles(nsp).Length : 0;
+            Report("and ticked by hand, it's left out as already compressed, not counted as made",
+                withDlcRow is { IsCompressed: true } && withDlcDone.DoneCount == 1 && afterTicking is { State: RowState.Ready } && withDlcMade == 0,
+                $"{Said(withDlcRow)}; after: {Said(afterTicking)}, {afterTicking?.State}, {withDlcMade} files made");
+
+            // A game with nothing compressed and nothing to compress, as one with all its data in its program, stays as it is without being
+            // read: with no minimum and ticked by hand, compressing writes no copy of it.
+            string tinyData = Path.Combine(folder, "tiny data");
+            Directory.CreateDirectory(tinyData);
+            var bytes = new byte[600_000];
+            new Random(5).NextBytes(bytes);
+            File.WriteAllBytes(Path.Combine(tinyData, "data.bin"), bytes);
+            string plain = Path.Combine(folder, "plain");
+            new Builder(Options.Parse(["--exefsdir", Path.Combine(extracted, "exefs"), "--romfsdir", tinyData, "--logodir", Path.Combine(extracted, "logo"),
+                "--controldir", Path.Combine(extracted, "control"), "--nocompress", "--nosignncasig2", "--nspdir", plain]), s_keyset!).Run();
+            nsp = Path.Combine(folder, "plain out");
+            var plainSession = Listed(plain, false, out var plainRow, out var plainDone, "--minsaving=Off", "--hidesmall=0");
+            plainSession.SelectAll(true);
+            plainSession.Compress();
+            WaitUntilIdle(plainSession);
+            Close(plainSession);
+            int plainMade = Directory.Exists(nsp) ? Directory.GetFiles(nsp).Length : 0;
+            Report("a game with nothing to compress is done without being read, and with no minimum no copy is written",
+                plainRow is { IsCompressed: true, Estimate: null } && plainDone.DoneCount == 1 && plainMade == 0,
+                $"{Said(plainRow)}, {plainDone.DoneCount} under Done, {plainMade} files made");
+            nsp = Path.Combine(folder, "out");
 
             // Several copies older versions made: each is analyzed and has a figure. Those that made again come to the same are under Done; a
             // game made one with its update can come out smaller made again from the copy, as Repeats Test does, and is to do, saying so.
@@ -1228,7 +1285,7 @@ internal static class Program
                     for (int at = 0; at < jobs.Count; at++)
                     {
                         var job = jobs[at];
-                        if (options.Compress && Session.StaysAsItIs(job, options, row.DlcWithoutFile, row.DlcWithoutFile && set.HasNoFileOfItsOwn(job), gameMade, gameKept, set))
+                        if (options.Compress && Analyzer.StaysAsItIs(job, options, row.DlcWithoutFile, row.DlcWithoutFile && set.HasNoFileOfItsOwn(job), gameMade, gameKept, set))
                         {
                             real += job.InputBytes;
                             gameKept |= job.IsBaseGame;
