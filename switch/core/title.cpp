@@ -2632,8 +2632,14 @@ SizeEstimate alreadyCompressedEstimate(const TitleJob& job, const ConvertOptions
 
 bool CopyMark::isCurrent() const { return compareVersions(madeBy, StoresRepeatsOnce) >= 0; }
 
+bool CopyMark::savesNothingAt(const ConvertOptions& options) const {
+    return isCurrent() && titleId != 0 && level >= options.level && blockSize == options.blockSize;
+}
+
 Bytes CopyMark::toBytes() const {
     std::string text = format("hacBrewPackLZ copy 1\nmade by %s\noriginal %lld\n", madeBy.c_str(), (long long)originalBytes);
+    if (titleId != 0)
+        text += format("for %016llX level %d block %d\n", (unsigned long long)titleId, level, blockSize);
     return Bytes(text.begin(), text.end());
 }
 
@@ -2654,7 +2660,22 @@ bool CopyMark::parse(const Bytes& data, CopyMark& out) {
         return false;
     out.madeBy = lines[1].substr(8);
     out.originalBytes = std::stoll(digits);
+    // The fourth line is 1.5.2's; one that's missing or doesn't parse leaves the game unknown.
+    out.titleId = 0;
+    out.level = out.blockSize = 0;
+    unsigned long long title = 0;
+    int level = 0, block = 0, used = 0;
+    if (lines.size() > 3 && lines[3].size() >= 20 && lines[3].rfind("for ", 0) == 0 && lines[3].substr(4, 16).find_first_not_of("0123456789ABCDEFabcdef") == std::string::npos
+        && sscanf(lines[3].c_str() + 4, "%16llx level %d block %d%n", &title, &level, &block, &used) == 3 && lines[3][4 + used] == '\0' && level >= 0 && block >= 0) {
+        out.titleId = title;
+        out.level = level;
+        out.blockSize = block;
+    }
     return true;
+}
+
+bool CopyMark::parseFor(const Bytes& data, u64 titleId, CopyMark& out) {
+    return parse(data, out) && (out.titleId == 0 || out.titleId == titleId);
 }
 
 bool CopyMark::in(const TitleJob& job, CopyMark& out) {
@@ -2673,7 +2694,7 @@ bool CopyMark::in(const TitleJob& job, CopyMark& out) {
                     continue;
                 Bytes data((size_t)file.size);
                 image->read(file.offset, data.data(), data.size());
-                return parse(data, out);
+                return parseFor(data, job.main->meta.titleId, out);
             }
         }
     }
@@ -2683,6 +2704,9 @@ bool CopyMark::in(const TitleJob& job, CopyMark& out) {
 CopyMark CopyMark::forJob(const TitleJob& job, const ConvertOptions& options) {
     CopyMark mark;
     mark.madeBy = EngineVersion;
+    mark.titleId = job.main->meta.titleId;
+    mark.level = options.level;
+    mark.blockSize = options.blockSize;
     // For the tests, a copy as an older version would have made it, which then comes up to be made again.
     if (const char* test = getenv("HBP_TEST_MADE_BY"); test && *test)
         mark.madeBy = test;

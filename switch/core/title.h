@@ -400,11 +400,20 @@ struct CopyMark {
     static constexpr const char* StoresRepeatsOnce = "1.5.0";
     std::string madeBy;
     i64 originalBytes = 0;
+    /// The game it was made for, with the level and block size it was made at. No game (0) when the mark doesn't say.
+    u64 titleId = 0;
+    int level = 0;
+    int blockSize = 0;
 
     bool isCurrent() const;
+    /// Whether making this copy again at these settings would save nothing: this version's way of storing, this game, this level or
+    /// higher, this block size.
+    bool savesNothingAt(const ConvertOptions& options) const;
     Bytes toBytes() const;
     /// False for anything that isn't a mark this made.
     static bool parse(const Bytes& data, CopyMark& out);
+    /// parse, but false too for a mark of another game.
+    static bool parseFor(const Bytes& data, u64 titleId, CopyMark& out);
     /// The mark in a game's control data. False if it has none.
     static bool in(const TitleJob& job, CopyMark& out);
     /// What a copy made from this job says: this version, and what the game came to before this tool made anything of it.

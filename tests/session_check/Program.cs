@@ -214,8 +214,28 @@ internal static class Program
             Report($"\"{failure[..Math.Min(50, failure.Length)]}...\" says \"{said}\"", got == said, $"says \"{got}\"");
         }
         CheckSendingWhileShown();
+        CheckCopyMarks();
         Console.WriteLine($"{s_passes} passed, {s_failures} failed");
         return s_failures > 0 ? 1 : 0;
+    }
+
+    private static void CheckCopyMarks()
+    {
+        var opts = new Options();
+        byte[] Ascii(string t) => System.Text.Encoding.ASCII.GetBytes(t);
+        string text = System.Text.Encoding.ASCII.GetString(new CopyMark("1.5.2", 1000, 0x0100ABCD12340000, 9, 65536).ToBytes());
+        Report("a mark keeps its first three lines as 1.5.1 wrote them",
+            text.StartsWith("hacBrewPackLZ copy 1\nmade by 1.5.2\noriginal 1000\n", StringComparison.Ordinal) && text.EndsWith("for 0100ABCD12340000 level 9 block 65536\n", StringComparison.Ordinal), text);
+        var read = CopyMark.Parse(Ascii(text));
+        Report("a mark reads back with its game, level and block size", read is { TitleId: 0x0100ABCD12340000, Level: 9, BlockSize: 65536, OriginalBytes: 1000 }, $"{read}");
+        var old = CopyMark.Parse(Ascii("hacBrewPackLZ copy 1\nmade by 1.5.1\noriginal 1000\n"));
+        Report("a 1.5.1 mark reads, its game unknown", old is { TitleId: 0, OriginalBytes: 1000 }, $"{old}");
+        var broken = CopyMark.Parse(Ascii("hacBrewPackLZ copy 1\nmade by 1.5.2\noriginal 1000\nfor nonsense level x block\n"));
+        Report("a fourth line that doesn't parse leaves its game unknown", broken is { TitleId: 0, OriginalBytes: 1000 }, $"{broken}");
+        Report("saves nothing at its own level or lower",
+            new CopyMark("1.5.2", 1, 1, 9, 65536).SavesNothingAt(opts) && new CopyMark("1.5.2", 1, 1, 11, 65536).SavesNothingAt(opts)
+            && !new CopyMark("1.5.2", 1, 1, 8, 65536).SavesNothingAt(opts) && !new CopyMark("1.5.2", 1, 1, 9, 131072).SavesNothingAt(opts)
+            && !new CopyMark("1.5.2", 1, 0, 9, 65536).SavesNothingAt(opts) && !new CopyMark("1.4.3", 1, 1, 9, 65536).SavesNothingAt(opts));
     }
 
     /// <summary>Holds each line said until it's let go, as the list does while the window has it and is reading how sending is going.</summary>

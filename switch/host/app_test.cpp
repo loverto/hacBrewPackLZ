@@ -3685,6 +3685,50 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         return g_failures > 0 ? 1 : 0;
     }
 
+    // What a copy's mark says, in what it writes and how it's read back.
+    auto copyMarks = [&] {
+        auto bytesOf = [](const std::string& t) { return Bytes(t.begin(), t.end()); };
+        CopyMark mark;
+        mark.madeBy = "1.5.2";
+        mark.originalBytes = 1000;
+        mark.titleId = 0x0100ABCD12340000ULL;
+        mark.level = 9;
+        mark.blockSize = 65536;
+        Bytes written = mark.toBytes();
+        std::string text(written.begin(), written.end());
+        std::string first = "hacBrewPackLZ copy 1\nmade by 1.5.2\noriginal 1000\n", last = "for 0100ABCD12340000 level 9 block 65536\n";
+        report("a mark keeps its first three lines as 1.5.1 wrote them", text.rfind(first, 0) == 0 && text.size() > last.size() && text.compare(text.size() - last.size(), last.size(), last) == 0, text);
+        CopyMark read;
+        report("a mark reads back with its game, level and block size", CopyMark::parse(written, read) && read.titleId == 0x0100ABCD12340000ULL && read.level == 9 && read.blockSize == 65536 && read.originalBytes == 1000);
+        CopyMark old;
+        report("a 1.5.1 mark reads, its game unknown", CopyMark::parse(bytesOf("hacBrewPackLZ copy 1\nmade by 1.5.1\noriginal 1000\n"), old) && old.titleId == 0 && old.originalBytes == 1000);
+        CopyMark broken;
+        report("a fourth line that doesn't parse leaves its game unknown", CopyMark::parse(bytesOf("hacBrewPackLZ copy 1\nmade by 1.5.2\noriginal 1000\nfor nonsense level x block\n"), broken) && broken.titleId == 0 && broken.originalBytes == 1000);
+        ConvertOptions options;
+        options.level = 9;
+        options.blockSize = 65536;
+        auto made = [](const char* by, u64 id, int level, int block) {
+            CopyMark m;
+            m.madeBy = by;
+            m.titleId = id;
+            m.level = level;
+            m.blockSize = block;
+            return m;
+        };
+        report("saves nothing at its own level or lower",
+               made("1.5.2", 1, 9, 65536).savesNothingAt(options) && made("1.5.2", 1, 11, 65536).savesNothingAt(options) && !made("1.5.2", 1, 8, 65536).savesNothingAt(options) &&
+                   !made("1.5.2", 1, 9, 131072).savesNothingAt(options) && !made("1.5.2", 0, 9, 65536).savesNothingAt(options) && !made("1.4.3", 1, 9, 65536).savesNothingAt(options));
+        CopyMark other;
+        report("a mark naming another game is ignored", !CopyMark::parseFor(written, 0x0100ABCD12349999ULL, other) && CopyMark::parseFor(written, 0x0100ABCD12340000ULL, other));
+    };
+
+    // Only what a copy's mark says, for when that's all that needs trying.
+    if (getenv("HBP_TEST_ONLY_MARK")) {
+        copyMarks();
+        printf("%d passed, %d failed\n", g_passes, g_failures);
+        return g_failures > 0 ? 1 : 0;
+    }
+
     // Only that, for when that's all that needs trying.
     if (getenv("HBP_TEST_ONLY_REFUSED")) {
         refusedAtStart();
