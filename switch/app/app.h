@@ -348,6 +348,9 @@ private:
         /// A game file its developer or another tool compressed, which its headers say, so it isn't ticked by itself even before it's
         /// analyzed: made again, its updates would then need the original game. An installed game's estimate says so once it's analyzed.
         bool byMakers = false;
+        /// Some of a game file is compressed, by anyone, which its headers say. Installing copies that across as it is, so what it comes to
+        /// then isn't what saving an NSP of it comes to.
+        bool compressedPart = false;
         /// With Game and DLC in one file, while game files are saved as NSPs: a copy this tool made whose DLC here isn't all in its file, or DLC
         /// without their game that no one file holds. Saving makes their file again with all of them. The usual rules say whether that's worth
         /// it, and until then it doesn't count as compressed.

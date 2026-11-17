@@ -410,9 +410,9 @@ void App::saveCacheSoonLocked() {
 
 void App::rememberEstimateLocked(const Row& row) {
     const SizeEstimate& e = row.estimate;
-    // What a game file to be installed comes to as it is, as installing copies what's compressed across, isn't what it comes to saved as an
-    // NSP, which the same answer stands for: one its developer or another tool compressed is worked out again each time instead.
-    if (row.tab == TabFiles && goesOnConsole(row) && e.alreadyCompressed && e.byMakers)
+    // What a game file to be installed comes to, as installing copies what's compressed across as it is, isn't what it comes to saved as an
+    // NSP, which the same answer stands for: one with any part compressed is worked out again each time instead.
+    if (row.tab == TabFiles && goesOnConsole(row) && (row.compressedPart || (e.alreadyCompressed && e.byMakers)))
         return;
     // What came after the first six goes last, where a version from before it leaves it alone: whether it was measured, what compressing it
     // freed, whether its makers compressed it, and whether it was compressed before, by anyone.

@@ -1411,9 +1411,9 @@ void App::askToCompress(bool toConsole) {
     // An official update patches the bytes its developer stored, which compressing again here doesn't keep, and which can't be made again.
     const char* again = _settings.compress ? "compressed again" : "repacked";
     if (developer == 1)
-        say(developerName + format(" was compressed by its developer. Once it's %s here, updating it needs its original game file.", again));
+        say(developerName + format(": once it's %s here, its updates need the original game file.", again));
     else if (developer > 1)
-        say(format("%d of them were compressed by their developer. Once one is %s here, updating it needs its original game file.", developer, again));
+        say(format("%d of them: once one is %s here, its updates need the original game file.", developer, again));
     // Only what's ticked is done. Thorough, the games a first look can't vouch for that are still to be read in full may be ticked afterwards,
     // which is worth knowing before pressing it, unless they were unticked by hand. Not when what's ticked is to be installed as it is.
     int toMeasure = 0;

@@ -1110,6 +1110,8 @@ std::vector<App::Row> App::rowsFromIndexLocked(const std::vector<std::string>& p
                       (installsGameFiles() || (hasBase ? main.title->mark.savesNothingAt(options) : together && !chosenDlcs.empty() && apart == 0));
         rows.push_back(rowForGame(main, update.title ? &update : nullptr, chosenDlcs, std::move(notes), asItIs, hasBase && remake ? apart : 0));
         rows.back().dlcNotInFile = remake;
+        auto compressedCopy = [](const IndexedCopy& copy) { return copy.title && (copy.title->compressed || copy.title->madeHere); };
+        rows.back().compressedPart = compressedCopy(main) || compressedCopy(update) || std::any_of(chosenDlcs.begin(), chosenDlcs.end(), compressedCopy);
         // What its developer or another tool compressed, its headers say, isn't ticked by itself, before it's analyzed too. Installed, it's
         // copied across as it is.
         if (!asItIs && !installsGameFiles()) {

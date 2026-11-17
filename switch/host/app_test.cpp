@@ -685,8 +685,8 @@ int runDemo(const std::string& keys, const std::string& folder, const std::strin
         bool tickedByHand = rowOf(developer).ticked;
         person.press(ButtonX);
         App::Snapshot asked = app.snapshot();
-        std::string said = developer + (compress ? " was compressed by its developer. Once it's compressed again here, updating it needs its original game file."
-                                                 : " was compressed by its developer. Once it's repacked here, updating it needs its original game file.");
+        std::string said = developer + (compress ? ": once it's compressed again here, its updates need the original game file."
+                                                 : ": once it's repacked here, its updates need the original game file.");
         person.shot(compress ? "developer_asked" : "developer_asked_repack");
         report(std::string(compress ? "compressing" : "repacking") + " it, ticked by hand, the question says its updates then need its original",
                at >= 0 && tickedByHand && asked.dialogText.find(said) != std::string::npos, asked.dialog + ": " + asked.dialogText);
@@ -3092,11 +3092,13 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             TitleConverter(options, keyset).run(set.jobs.at(0), nsp);
             _putenv_s("HBP_TEST_MADE_BY", "");
         };
-        auto settings = [&](int level) {
-            wipeData(root);
-            writeText(root + "/data/settings.txt", format("welcomed=1\nproblemsasked=1\nmeasureall=0\ndeleteasked=1\ninstallgamefiles=0\nminimumsaving=0\ncheckwritten=0\nhidecompressed=0\n"
-                                                          "moresettings=1\nwritelog=1\nfrompcnetwork=0\nfrompccable=0\nlevel=%d\nfilesfolder=%s\nnspfolder=%s\n", level, games.c_str(),
-                                                          games.c_str()));
+        auto settings = [&](int level, bool install = false, bool wipe = true) {
+            if (wipe)
+                wipeData(root);
+            sys::removeFile(root + "/config/settings.txt");
+            writeText(root + "/data/settings.txt", format("welcomed=1\nproblemsasked=1\nmeasureall=0\ndeleteasked=1\ninstallgamefiles=%d\nminimumsaving=0\ncheckwritten=0\n"
+                                                          "hidecompressed=0\nmoresettings=1\nwritelog=1\nfrompcnetwork=0\nfrompccable=0\nlevel=%d\nfilesfolder=%s\nnspfolder=%s\n",
+                                                          install ? 1 : 0, level, games.c_str(), games.c_str()));
         };
         // The app opened on the list of game files, with what's there worked out, and its log, which each start begins afresh.
         struct Opened {
@@ -3214,6 +3216,26 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         Opened twelve = open(false);
         report("a level 12 copy with level 9 chosen is Done without being read", twelve.rows == 1 && twelve.row.alreadyCompressed && twelve.row.inDone && !analyzed(twelve),
                says(twelve));
+
+        // Beside a DLC that isn't compressed, an older copy is analyzed while game files are installed, which copies it across as it is. That
+        // answer isn't what saving an NSP of it comes to, so it isn't kept: saving NSPs instead, it's analyzed again.
+        if (nsps.size() > 4) {
+            clear();
+            makeCopy("A copy.nsp", 1, 4096, "1.4.3");
+            {
+                Bytes bytes = readWhole(nsps[4]);
+                sys::File out(games + "/dlc.nsp", sys::File::Mode::Create);
+                out.write(0, bytes.data(), bytes.size());
+            }
+            settings(9, true);
+            Opened installing = open(false);
+            settings(9, false, false);
+            Opened saving = open(false);
+            report("analyzed while game files are installed, an older copy beside a DLC is analyzed again when saving NSPs", installing.rows == 1 && analyzed(installing) &&
+                   installing.row.hasEstimate && saving.rows == 1 && analyzed(saving) && saving.row.hasEstimate, says(installing) + "; then " + says(saving));
+        } else {
+            printf("  skipped: an older copy beside a DLC needs the DLC among the inputs\n");
+        }
 
         sys::removeTree(games);
         sys::removeTree(consoleHere);
