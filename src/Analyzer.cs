@@ -285,16 +285,17 @@ internal static class Analyzer
             new(input, output, (long)Math.Ceiling(Math.Sqrt(Variance)), RomFs, Stored);
     }
 
-    public static SizeEstimate Estimate(TitleJob job, Options options) => Work(job, options, measure: false);
+    /// <param name="asItIs">Compressing leaves it as it is, which <see cref="KnownAsItIs"/> says, so it's known without reading.</param>
+    public static SizeEstimate Estimate(TitleJob job, Options options, bool asItIs = false) => Work(job, options, measure: false, asItIs);
 
     /// <summary>
     /// What compressing comes to, from reading all of the game once and writing nothing, with its hashes checked as it's read, so a damaged
     /// game fails here rather than part way through being written. Everything compressing stores once is in it, and how well the rest
     /// compresses is measured on a fixed share of it, the same every time. It's for a game a first look can't vouch for.
     /// </summary>
-    public static SizeEstimate Measure(TitleJob job, Options options) => Work(job, options, measure: true);
+    public static SizeEstimate Measure(TitleJob job, Options options, bool asItIs = false) => Work(job, options, measure: true, asItIs);
 
-    private static SizeEstimate Work(TitleJob job, Options options, bool measure)
+    private static SizeEstimate Work(TitleJob job, Options options, bool measure, bool asItIs)
     {
         // A copy this tool made says what the game came to before, which is what compressing it freed. One from before that's worked out as
         // it unpacks. Its mark says which version made it, which the log and Details say.
@@ -302,7 +303,7 @@ internal static class Analyzer
         var before = ours ? CopyMark.In(job) : null;
         long freed = ours ? Math.Max(0, (before?.OriginalBytes ?? UnpackedBytes(job, options)) - job.InputBytes) : 0;
         string? madeBy = ours ? before?.MadeBy ?? "" : null;
-        if (IsAlreadyCompressed(job, options))
+        if (asItIs || IsAlreadyCompressed(job, options))
         {
             return new SizeEstimate(job.InputBytes, job.InputBytes, 0, 0, 0)
                 { AlreadyCompressed = true, Measured = measure, FreedBytes = freed, WasCompressed = true, MadeBy = madeBy };
@@ -397,6 +398,27 @@ internal static class Analyzer
     public static bool AllCompressedAsItIs(TitleJob job, Options options) =>
         options.Compress && job.Update is null && !job.DlcNotInFile && AllCompressed(job.Contents, options);
 
+    /// <summary>Nothing of it is compressed and there's nothing to compress, as with a game that keeps all its data in its program, so it's as small
+    /// as it gets, and that's known without reading it.</summary>
+    public static bool NothingToCompress(TitleJob job, Options options) => AllCompressedAsItIs(job, options) && !WasCompressed(job);
+
+    /// <summary>Whether compressing a game leaves this part of it as it is. A game does when its mark says making it again gains nothing, when
+    /// it has nothing to compress, or when its copy is only made again to give a DLC a file of its own. A DLC has no mark: it does once its
+    /// game's file is made, with --separatedlc, when this tool compressed it, and before that when it has nothing to compress, or all of it is
+    /// compressed and it's in or beside a game that stays, or held with the other DLC. The lists, their estimates and the checkers go by it.</summary>
+    public static bool StaysAsItIs(TitleJob job, Options options, bool dlcWithoutFile, bool needsFile, bool gameMade, bool gameKept, TitleSet set) =>
+        job.IsBaseGame ? IsAlreadyCompressed(job, options) || dlcWithoutFile || NothingToCompress(job, options)
+            : !needsFile && (gameMade ? job.IsOwnOutput
+                : ((gameKept || set.DlcHeld(job.ApplicationId)) && AllCompressedAsItIs(job, options)) || NothingToCompress(job, options));
+
+    /// <summary>Whether this part of a game is left as it is, beside the other titles of its game, before anything's made: so its estimate is
+    /// known without reading, as compressing it would leave it.</summary>
+    public static bool KnownAsItIs(TitleJob job, IEnumerable<TitleJob> titles, TitleSet set, Options options)
+    {
+        bool gameKept = titles.Any(g => g.IsBaseGame && g.ApplicationId == job.ApplicationId && StaysAsItIs(g, options, false, false, false, false, set));
+        return options.Compress && StaysAsItIs(job, options, false, false, false, gameKept, set);
+    }
+
     /// <summary>The same for a title's contents as they are, with no update: every part compressing would compress is compressed already.</summary>
     public static bool AllCompressed(IReadOnlyList<ContentPair> contents, Options options)
     {
@@ -475,8 +497,9 @@ internal static class Analyzer
             Ui.Heading(job.Describe());
             try
             {
-                // What it saves on the console, which for an NSZ isn't what the file comes to.
-                var estimate = Estimate(job, options).AsInstalled();
+                // What it saves on the console, which for an NSZ isn't what the file comes to. A DLC in or beside its game's kept copy is known
+                // as that copy is, as convert leaves it.
+                var estimate = Estimate(job, options, KnownAsItIs(job, set.Jobs, set, options)).AsInstalled();
                 // Asked to, what a first look can't vouch for is read in full, writing nothing.
                 if (options.Measure && SavingRule.NotSure(estimate, options))
                 {

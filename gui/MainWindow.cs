@@ -275,7 +275,7 @@ internal sealed class MainWindow : AppWindow
 
     /// <summary>Analyze is there while a ticked game has no answer yet, or a thorough analysis has games left to read in full.</summary>
     private bool Analyzable(SessionSnapshot state) =>
-        state.Rows.Any(r => r.Selected && r.NeedsEstimate && !r.IsCompressed) || (!state.IsBusy && state.Rows.Length > 0 && _session.CanMeasure);
+        state.Rows.Any(r => r.ToAnalyze && !r.IsCompressed) || (!state.IsBusy && state.Rows.Length > 0 && _session.CanMeasure);
 
     /// <summary>How far along the job is, for the bar along the bottom and the taskbar. While sending, that's the file the Switch is reading.</summary>
     private static double? ProgressFraction(SessionSnapshot state)

@@ -563,7 +563,7 @@ internal sealed partial class Tui
         if (s.Rows.Length > 0)
             hints.Add(("Space", "Tick"));
         // Only while a ticked game can use it.
-        if (s.Rows.Any(r => r.Selected && r.NeedsEstimate && !r.IsCompressed))
+        if (s.Rows.Any(r => r.ToAnalyze && !r.IsCompressed))
             hints.Add(("A", "Analyze"));
         // Measuring goes on behind the list, which Esc stops.
         if (s.Activity == SessionActivity.Measuring)

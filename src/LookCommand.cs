@@ -138,7 +138,8 @@ internal static class LookCommand
         using var set = TitleSet.Load(files, keyset, dlcInGameFile: !options.SeparateDlc);
         var jobs = set.Jobs.ToList();
         var estimate = jobs.Count == 0 ? null
-            : SizeEstimate.Together(jobs.Select(job => measure ? Analyzer.Measure(job, options.MeasuringGameOf(job.InputBytes)) : Analyzer.Estimate(job, options)).ToList()).AsInstalled();
+            : SizeEstimate.Together(jobs.Select(job => Analyzer.KnownAsItIs(job, jobs, set, options) is var asItIs && measure
+                ? Analyzer.Measure(job, options.MeasuringGameOf(job.InputBytes), asItIs) : Analyzer.Estimate(job, options, asItIs)).ToList()).AsInstalled();
         var main = jobs.FirstOrDefault(j => j.IsBaseGame) ?? jobs.FirstOrDefault();
         string name = main?.DisplayName ?? Path.GetFileNameWithoutExtension(files[0]);
         bool notSure = estimate is not null && SavingRule.NotSure(estimate, options);

@@ -109,9 +109,11 @@ internal static class Batch
                 // Nor are the DLC in the file of a copy left as it is, or a file holding DLC without their game together, which have no mark, and
                 // a DLC with nothing to compress would come out just as it went in, likely next to the same DLC in that file. Beside the copy, a
                 // DLC with no file of its own, such as one only inside a merged original, gets one, whatever it saves.
+                // With --separatedlc, this tool's DLC copy beside its game's new file is a file of its own already, as on the lists.
                 bool needsFile = ownCopies.Contains(job.ApplicationId) && set.HasNoFileOfItsOwn(job);
-                if (converter is not null && !job.IsBaseGame && ((ownCopies.Contains(job.ApplicationId) && !needsFile) || set.DlcHeld(job.ApplicationId))
-                    && Analyzer.AllCompressedAsItIs(job, options))
+                bool besideNewFile = options.Compress && gamesMade.Contains(job.ApplicationId) && job.IsOwnOutput;
+                if (converter is not null && !job.IsBaseGame && (besideNewFile || (((ownCopies.Contains(job.ApplicationId) && !needsFile) || set.DlcHeld(job.ApplicationId))
+                    && Analyzer.AllCompressedAsItIs(job, options))))
                 {
                     leftOut++;
                     Ui.Warn(Analyzer.WasCompressed(job) ? "Left out: it's already compressed" : "Left out: nothing to gain: it's already as small as it gets");

@@ -472,7 +472,7 @@ public sealed class MainActivity : Activity
             _compress.Background = Look.ButtonBackground(Style.Primary, 10, alone ? 10 : 0);
         }
         // Only while a ticked game can use it, or there's more to read in full, rather than greyed out.
-        Show(_analyze, !busy && !jobShown && (s.Rows.Any(r => r.Selected && r.NeedsEstimate && !r.IsCompressed) || (listed && _session.CanMeasure)));
+        Show(_analyze, !busy && !jobShown && (s.Rows.Any(r => r.ToAnalyze && !r.IsCompressed) || (listed && _session.CanMeasure)));
         Show(_back, over && !busy && _sendNext);
         Show(_backAlone, over && !busy && !_sendNext);
         Look.Enable(_compress, canCompress || _sendNext);

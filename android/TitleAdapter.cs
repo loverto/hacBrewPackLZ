@@ -117,10 +117,14 @@ internal sealed class TitleAdapter(MainActivity screen) : BaseAdapter
         var line = new SpannableStringBuilder(ProgressReporter.Format(knownBefore ? row.InputBytes + row.Freed : row.InputBytes));
         bool failed = row.State == RowState.Failed && row.Failure is not null;
         string? leftOut = job is { Running: false } && row.State == RowState.Ready ? row.LeftOut : null;
+        // What making a compressed game again comes to, in the words the other versions use, in place of the size after: what it saves stays
+        // on the right.
+        string note = job is null && row.State == RowState.Ready && !OnDone && row.AgainNote.Length > 0 ? Capitalized(row.AgainNote) : "";
         string rest = failed ? Help.PlainReason(row.Failure!, "Tap the game to see what.")
             : knownBefore ? ProgressReporter.Format(row.InputBytes)
             // With no headings to say what a figure is, one that isn't known is said on the line.
             : OnDone && row.State != RowState.Done && row.IsCompressed ? "Freed: not known"
+            : note.Length > 0 ? note
             : after.Length > 0 ? after
             : job is { Running: true } && row.State == RowState.Ready ? "Waiting"
             : leftOut is not null ? $"Left out: {leftOut}"
@@ -131,8 +135,8 @@ internal sealed class TitleAdapter(MainActivity screen) : BaseAdapter
             // The phone has room for a few words: which version it is goes on the game's page.
             : Capitalized(row.ShortDetail.Length > 0 ? row.ShortDetail : row.Detail);
         int start = line.Length() + 4;
-        line.Append((isSize || knownBefore ? "  \u2192  " : "  \u00B7  ") + rest);
-        Color restColor = failed ? p.Bad : after.Length > 0 ? afterColor : OnDone ? p.SubText
+        line.Append(((isSize && note.Length == 0) || knownBefore ? "  \u2192  " : "  \u00B7  ") + rest);
+        Color restColor = failed ? p.Bad : note.Length > 0 ? p.SubText : after.Length > 0 ? afterColor : OnDone ? p.SubText
             : leftOut is not null || row.BelowMinimum is not null ? p.Warn : job is not null && row.State == RowState.Ready ? p.Faint : p.SubText;
         line.SetSpan(new Android.Text.Style.ForegroundColorSpan(shown ? restColor : p.Faint), start, line.Length(), SpanTypes.ExclusiveExclusive);
         holder.Detail.SetText(line, TextView.BufferType.Spannable);
