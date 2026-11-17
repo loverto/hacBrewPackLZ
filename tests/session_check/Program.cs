@@ -86,6 +86,7 @@ internal static class Program
         File.WriteAllLines(settings, lines);
         s_keyset = Keyset.Load(keys);
         CheckDlcInGameFile(keys, settings);
+        CheckCompressedAgain(keys, settings);
 
         var session = new Session();
         Ui.Sink = session;
@@ -770,6 +771,184 @@ internal static class Program
         }
     }
 
+    /// <summary>
+    /// Every compressed game is analyzed for what making it again would save, apart from this tool's copy whose mark says it was made the way it
+    /// would be made now. A copy an older version made, at a lower level and smaller blocks, is analyzed and goes by the minimum saving like
+    /// any game. One made at the level chosen is done without being read, and analyzed once a higher level is chosen. One its developer or
+    /// another tool compressed is listed with what it saves and the note about its updates, and is only made again ticked by hand. Several
+    /// older copies that save nothing come out under Done, each with a figure. Runs in sessions and settings of its own.
+    /// </summary>
+    private static void CheckCompressedAgain(string keys, string settings)
+    {
+        string? inputs = Environment.GetEnvironmentVariable("HBP_TEST_DLC_INPUTS");
+        if (string.IsNullOrEmpty(inputs))
+        {
+            Console.WriteLine("skipped: compressed games made again, as HBP_TEST_DLC_INPUTS isn't set");
+            return;
+        }
+        string folder = Path.Combine(s_work, "again");
+        string own = Path.Combine(folder, "settings.txt");
+        Directory.CreateDirectory(folder);
+        Environment.SetEnvironmentVariable("HACBREWPACKLZ_SETTINGS", own);
+        try
+        {
+            // A copy as a version would have made it, its mark saying so.
+            string Copy(string name, string[] given, string? madeBy, params string[] more)
+            {
+                string output = Path.Combine(folder, name);
+                Ui.Sink = new QuietSink();
+                Environment.SetEnvironmentVariable("HBP_TEST_MADE_BY", madeBy);
+                try
+                {
+                    using var set = TitleSet.Load(given, s_keyset!);
+                    new TitleConverter(Options.Parse(["--nspdir", output, .. more]), s_keyset!).Run(set.Jobs[0], set);
+                }
+                finally
+                {
+                    Environment.SetEnvironmentVariable("HBP_TEST_MADE_BY", null);
+                }
+                return output;
+            }
+            // The list of what's in a folder, analyzed first if asked, with its first row, what's under Done, and the session kept for more.
+            string nsp = Path.Combine(folder, "out");
+            Session Listed(string given, bool analyze, out TitleRow? row, out SessionSnapshot done, params string[] more)
+            {
+                File.WriteAllLines(own, ["welcomed=1", $"--keyset={keys}", "--noautoupdate=1", $"--nspdir={nsp}", .. more]);
+                var session = new Session();
+                Ui.Sink = session;
+                session.AddInputs([given]);
+                WaitUntilIdle(session);
+                if (analyze)
+                {
+                    session.Analyze();
+                    WaitUntilIdle(session);
+                }
+                row = Everything(session).FirstOrDefault();
+                session.SetView(GamesShown.Done);
+                done = session.Snapshot();
+                session.SetView(GamesShown.Everything);
+                return session;
+            }
+            void Close(Session session)
+            {
+                session.Dispose();
+                Ui.Token = CancellationToken.None;
+            }
+            string Said(TitleRow? r) => r is null ? "no row" : $"\"{r.DetailWithEstimate}\", {(r.IsCompressed ? "" : "not ")}compressed, {(r.Selected ? "" : "not ")}ticked, "
+                + (r.Estimate is not { } e ? "not analyzed" : $"{(e.WasCompressed ? "" : "not ")}compressed before, {e.InputBytes} to {e.OutputBytes}{(e.Measured ? " measured" : "")}");
+            string[] game = [Path.Combine(inputs, "base.nsp"), Path.Combine(inputs, "update.nsp")];
+
+            // Made by 1.4.3 at level 1 with 4 KB blocks, it's analyzed, and made again at level 9 with 64 KB blocks it can come out smaller.
+            string older = Copy("older", game, "1.4.3", "--level", "1", "--blocksize", "4K");
+            nsp = Path.Combine(folder, "older out");
+            var olderSession = Listed(older, true, out var olderRow, out var olderDone);
+            bool olderToDo = olderDone.Rows.All(r => r.Key != olderRow?.Key);
+            Console.WriteLine($"made by an older version, the copy is {(olderToDo ? "to do" : "under Done")}: {Said(olderRow)}");
+            Report("a copy made by an older version is analyzed, and listed under To do when it's worth it",
+                olderRow is { IsCompressed: false, Estimate: { WasCompressed: true, AlreadyCompressed: false } }
+                && (olderToDo ? olderRow.DetailWithEstimate.Contains("can be smaller made again") && olderRow.Selected
+                    : olderRow.BelowMinimum is { } why && (why.StartsWith("nothing to gain") || why.StartsWith("not worth it"))),
+                Said(olderRow));
+            // Made again, the new copy is found beside the older one the next time, and is what the list goes by: it's done.
+            olderSession.Compress();
+            WaitUntilIdle(olderSession);
+            Close(olderSession);
+            Close(Listed(older, false, out var remadeRow, out var remadeDone));
+            Report("made again, the new copy is what the list goes by next time, and it's done",
+                remadeRow is { IsCompressed: true } && remadeDone.DoneCount == 1 && remadeRow.Files.Any(f => Path.GetDirectoryName(Path.GetFullPath(f)) == Path.GetFullPath(nsp)),
+                $"{Said(remadeRow)}: {string.Join(", ", remadeRow?.Files.Select(f => Path.GetRelativePath(folder, f)) ?? [])}");
+            nsp = Path.Combine(folder, "out");
+
+            // Made by this version at the level chosen, it's done, and nothing reads it to say so.
+            string current = Copy("current", game, null);
+            SizeEstimate? first;
+            using (var set = TitleSet.Load(Directory.GetFiles(current), s_keyset!))
+                first = Analyzer.Estimate(set.Jobs[0], new Options());
+            var at9 = Listed(current, true, out var currentRow, out var currentDone);
+            // Chosen higher on the list, the level has the same copy analyzed.
+            Set(at9, "--level", "12");
+            WaitUntilIdle(at9);
+            var raised = Everything(at9).FirstOrDefault();
+            Close(at9);
+            Report("a copy made at the chosen level is Done without being read",
+                currentRow is { IsCompressed: true, Estimate: null } && currentDone.DoneCount == 1 && first is { AlreadyCompressed: true, RomFsBytes: 0 },
+                $"{Said(currentRow)}, {currentDone.DoneCount} under Done, its estimate {(first?.AlreadyCompressed == true ? "known without reading" : "read")}");
+            Close(Listed(current, true, out var higherRow, out _, "--level=12"));
+            Report("with a higher level chosen, the same copy is analyzed",
+                raised is { IsCompressed: false } && higherRow is { IsCompressed: false, Estimate: { WasCompressed: true, AlreadyCompressed: false } },
+                $"chosen on the list: {Said(raised)}; chosen before: {Said(higherRow)}");
+            // Made at level 12, with level 9 chosen, it's done without being read too, never one that can be smaller made again.
+            string twelve = Copy("level 12", game, null, "--level", "12");
+            Close(Listed(twelve, true, out var twelveRow, out var twelveDone));
+            Report("a copy made at a higher level than the one chosen is Done without being read",
+                twelveRow is { IsCompressed: true, Estimate: null } && twelveDone.DoneCount == 1 && !twelveRow.DetailWithEstimate.Contains("smaller made again"),
+                Said(twelveRow));
+
+            // A game its developer compressed, as far as its headers say: compressed with a key generation this tool never uses, at level 1
+            // with 4 KB blocks so making it again saves something.
+            string developer = Path.Combine(folder, "developer");
+            Ui.Sink = new QuietSink();
+            string extracted;
+            using (var set = TitleSet.Load([game[0]], s_keyset!))
+                extracted = new TitleExtractor(Options.Parse(["--outdir", Path.Combine(folder, "extracted")])).Run(set.Jobs[0], set).path;
+            new Builder(Options.Parse(["--exefsdir", Path.Combine(extracted, "exefs"), "--romfsdir", Path.Combine(extracted, "romfs"), "--logodir", Path.Combine(extracted, "logo"),
+                "--controldir", Path.Combine(extracted, "control"), "--keygeneration", "3", "--level", "1", "--blocksize", "4K", "--nosignncasig2", "--nspdir", developer]), s_keyset!).Run();
+            string made = Path.Combine(folder, "out");
+            // Compress pressed before it's analyzed: it's analyzed then, and left out.
+            var pressed = Listed(developer, false, out var unanalyzed, out _, "--minsaving=Off");
+            pressed.Compress();
+            WaitUntilIdle(pressed);
+            pressed.BackToList();
+            var leftAlone = Everything(pressed).FirstOrDefault();
+            Close(pressed);
+            bool nothingMade = !Directory.Exists(made) || Directory.GetFiles(made).Length == 0;
+            var listed = Listed(developer, true, out var devRow, out _, "--minsaving=Off");
+            Console.WriteLine($"compressed by its developer: {Said(devRow)}");
+            Report("a game its developer compressed is listed with its updates' note and isn't ticked by itself",
+                devRow is { Selected: false, IsCompressed: false, Estimate: { ByMakers: true, WasCompressed: true } } && devRow.DetailWithEstimate.Contains("its updates would then need the original game")
+                && unanalyzed is { Selected: true } && leftAlone is { Selected: false, State: RowState.Ready } && nothingMade,
+                $"{Said(devRow)}; compressed before it was analyzed: {Said(leftAlone)}, {(nothingMade ? "nothing" : "a file")} made");
+            listed.Toggle(devRow!);
+            listed.Compress();
+            WaitUntilIdle(listed);
+            Close(listed);
+            int byHand = Directory.Exists(made) ? Directory.GetFiles(made).Length : 0;
+            Report("and ticked by hand, it's made again", byHand == 1, $"{byHand} files made");
+
+            // Several copies older versions made: each is analyzed and has a figure. Those that made again come to the same are under Done; a
+            // game made one with its update can come out smaller made again from the copy, as Repeats Test does, and is to do, saying so.
+            string library = Path.Combine(folder, "library");
+            var games = new List<string[]> { game };
+            foreach (string name in new[] { "Shared Pieces Test", "Repeats Test" })
+            {
+                var pair = s_inputs.Where(f => Path.GetFileName(f).StartsWith(name, StringComparison.Ordinal)).ToArray();
+                if (pair.Length == 2)
+                    games.Add(pair);
+            }
+            foreach (var each in games)
+            {
+                string copy = Copy("older " + Path.GetFileNameWithoutExtension(each[0]), each, "1.4.3");
+                Directory.CreateDirectory(library);
+                foreach (string file in Directory.GetFiles(copy))
+                    File.Copy(file, Path.Combine(library, Path.GetFileName(file)));
+            }
+            var shelf = Listed(library, true, out _, out var libraryDone);
+            var all = Everything(shelf);
+            Close(shelf);
+            bool Fits(TitleRow r) => r is { IsCompressed: false, Estimate: { WasCompressed: true, Measured: true } }
+                && (libraryDone.Rows.Any(d => d.Key == r.Key) ? r.BelowMinimum is not null : r.DetailWithEstimate.Contains("can be smaller made again"));
+            Report("several older copies come out Done, each with a figure, unless made again they're smaller",
+                games.Count >= 3 && all.Length == games.Count && all.All(Fits) && libraryDone.DoneCount >= 2,
+                $"{games.Count} copies, {libraryDone.DoneCount} under Done: " + string.Join("; ", all.Select(r => $"{r.Name} {Said(r)}")));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("HACBREWPACKLZ_SETTINGS", settings);
+            Environment.SetEnvironmentVariable("HBP_TEST_MADE_BY", null);
+            Ui.Sink = new QuietSink();
+        }
+    }
+
     /// <summary>A new session with the same files and settings, analyzed as far as the running one was.</summary>
     private static SessionSnapshot Fresh(Session running, SessionSnapshot shown)
     {
@@ -1015,14 +1194,15 @@ internal static class Program
                     var converter = new TitleConverter(options, s_keyset!);
                     // The same as the list makes it: once the game's file is made, its DLC goes into it, or each into a file of its own, and DLC
                     // without their game go into one file.
-                    bool gameMade = false;
+                    bool gameMade = false, gameKept = false;
                     var jobs = set.Jobs.OrderBy(j => j.IsBaseGame ? 0 : 1).ToList();
                     for (int at = 0; at < jobs.Count; at++)
                     {
                         var job = jobs[at];
-                        if (options.Compress && (job.IsOwnOutput || (!gameMade && Analyzer.IsAlreadyCompressed(job, options))))
+                        if (options.Compress && Session.StaysAsItIs(job, options, row.DlcWithoutFile, row.DlcWithoutFile && set.HasNoFileOfItsOwn(job), gameMade, gameKept, set))
                         {
                             real += job.InputBytes;
+                            gameKept |= job.IsBaseGame;
                             continue;
                         }
                         var dlc = !options.SeparateDlc && (job.IsBaseGame || !jobs[0].IsBaseGame) ? jobs.Skip(at + 1).Where(j => !j.IsBaseGame).ToList() : [];

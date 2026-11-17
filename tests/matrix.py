@@ -875,6 +875,26 @@ def section_batch():
     made2 = sorted(n for _, _, ns in os.walk(folder) for n in ns if '[LZ4]' in n)
     report('running it again ignores its own output', rc == 0 and made == made2 and 'already compressed' in out, out[-300:] if rc else '')
 
+    # A copy whose mark says an older version made it is analyzed and judged as any game is: made again, or left out as not worth it.
+    older = os.path.join(d, 'older')
+    rc, out = run([TOOL, 'convert', '-k', KEYS, base, update, '--nspdir', older, '--nosignncasig2'], env=dict(os.environ, HBP_TEST_MADE_BY='1.4.3'))
+    copies = [os.path.join(older, n) for n in os.listdir(older)] if rc == 0 and os.path.isdir(older) else []
+    again = os.path.join(d, 'older_again')
+    rc, out = run([TOOL, 'convert', '-k', KEYS, *copies, '--nspdir', again, '--minsaving', '5', '--nosignncasig2']) if copies else (1, out)
+    remade = os.listdir(again) if os.path.isdir(again) else []
+    report('running again on a copy marked as made by an older version analyzes it',
+           rc == 0 and len(copies) == 1 and 'already compressed' not in out and ('Left out: ' in out or len(remade) == 1), out[-400:])
+
+    # A game its developer or another tool compressed, which its headers say, is left out: made again, its updates would need the original.
+    developer = os.path.join(d, 'developer')
+    rc, out = run([TOOL, '-k', KEYS, '--exefsdir', os.path.join(T1, 'exefs'), '--romfsdir', os.path.join(T1, 'romfs'), '--logodir', os.path.join(T1, 'logo'),
+                   '--controldir', os.path.join(T1, 'control'), '--keygeneration', '3', '--nosignncasig2', '--nspdir', developer])
+    built = [os.path.join(developer, n) for n in os.listdir(developer)] if rc == 0 and os.path.isdir(developer) else []
+    rc, out = run([TOOL, 'convert', '-k', KEYS, *built, '--nspdir', os.path.join(d, 'developer_again'), '--nosignncasig2']) if built else (1, out)
+    report('a game its developer compressed is left out, as its updates would then need the original game',
+           rc == 0 and len(built) == 1 and 'Left out: its updates would then need the original game' in out and not os.path.isdir(os.path.join(d, 'developer_again')),
+           out[-400:])
+
     rc, out = run([TOOL, base, update, '-k', KEYS, '--nspdir', os.path.join(d, 'drop')])
     made = os.listdir(os.path.join(d, 'drop')) if rc == 0 else []
     # These are the last variant's files, where the base is a compressed copy: known by what's in it, whatever its name, it's said to be
