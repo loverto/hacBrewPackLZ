@@ -873,10 +873,20 @@ internal static class Program
             Report("a copy made at the chosen level is Done without being read",
                 currentRow is { IsCompressed: true, Estimate: null } && currentDone.DoneCount == 1 && first is { AlreadyCompressed: true, RomFsBytes: 0 },
                 $"{Said(currentRow)}, {currentDone.DoneCount} under Done, its estimate {(first?.AlreadyCompressed == true ? "known without reading" : "read")}");
-            Close(Listed(current, true, out var higherRow, out _, "--level=12"));
+            nsp = Path.Combine(folder, "level 12 out");
+            var higher = Listed(current, true, out var higherRow, out _, "--level=12");
             Report("with a higher level chosen, the same copy is analyzed",
                 raised is { IsCompressed: false } && higherRow is { IsCompressed: false, Estimate: { WasCompressed: true, AlreadyCompressed: false } },
                 $"chosen on the list: {Said(raised)}; chosen before: {Said(higherRow)}");
+            // Made again at level 12 by hand, by the same version, the new copy is what the list goes by next time, and it's done.
+            higher.Compress(higherRow!.Key);
+            WaitUntilIdle(higher);
+            Close(higher);
+            Close(Listed(current, false, out var againRow, out var againDone, "--level=12"));
+            Report("made again at a higher level, that copy is what the list goes by next time, and it's done",
+                againRow is { IsCompressed: true } && againDone.DoneCount == 1 && againRow.Files.Any(f => Path.GetDirectoryName(Path.GetFullPath(f)) == Path.GetFullPath(nsp)),
+                $"{Said(againRow)}: {string.Join(", ", againRow?.Files.Select(f => Path.GetRelativePath(folder, f)) ?? [])}");
+            nsp = Path.Combine(folder, "out");
             // Made at level 12, with level 9 chosen, it's done without being read too, never one that can be smaller made again.
             string twelve = Copy("level 12", game, null, "--level", "12");
             Close(Listed(twelve, true, out var twelveRow, out var twelveDone));
@@ -908,6 +918,15 @@ internal static class Program
                 devRow is { Selected: false, IsCompressed: false, Estimate: { ByMakers: true, WasCompressed: true } } && devRow.DetailWithEstimate.Contains("its updates would then need the original game")
                 && unanalyzed is { Selected: true } && leftAlone is { Selected: false, State: RowState.Ready } && nothingMade,
                 $"{Said(devRow)}; compressed before it was analyzed: {Said(leftAlone)}, {(nothingMade ? "nothing" : "a file")} made");
+            // Details say who compressed each, and what making it again comes to, which is where the phone says it.
+            DetailsLine? Before(TitleRow? r) => r is null ? null
+                : GameDetails.Sections(r, null, null, true).SelectMany(s => s.Lines).FirstOrDefault(l => l.Label == "Compressed before");
+            var olderSaid = Before(olderRow);
+            var devSaid = Before(devRow);
+            Report("Details say who compressed a game before, and what making it again comes to",
+                olderSaid is { Value: "By hacBrewPackLZ 1.4.3" } && olderSaid.Note == (olderToDo ? "Can be smaller made again" : "")
+                && devSaid is { Value: "By its developer or another tool", Note: "Its updates would then need the original game" },
+                $"older: {olderSaid}; developer's: {devSaid}");
             listed.Toggle(devRow!);
             listed.Compress();
             WaitUntilIdle(listed);
@@ -940,6 +959,16 @@ internal static class Program
             Report("several older copies come out Done, each with a figure, unless made again they're smaller",
                 games.Count >= 3 && all.Length == games.Count && all.All(Fits) && libraryDone.DoneCount >= 2,
                 $"{games.Count} copies, {libraryDone.DoneCount} under Done: " + string.Join("; ", all.Select(r => $"{r.Name} {Said(r)}")));
+            // With no minimum, compressing them without analyzing first reads each before writing, and makes again only what saves something.
+            nsp = Path.Combine(folder, "library out");
+            var unread = Listed(library, false, out _, out _, "--minsaving=Off");
+            unread.Compress();
+            WaitUntilIdle(unread);
+            Close(unread);
+            int remade = Directory.Exists(nsp) ? Directory.GetFiles(nsp).Length : 0;
+            Report("with no minimum, compressing older copies straight away makes again only those that save something",
+                remade == all.Length - libraryDone.DoneCount, $"{remade} files made, {all.Length - libraryDone.DoneCount} save something");
+            nsp = Path.Combine(folder, "out");
         }
         finally
         {

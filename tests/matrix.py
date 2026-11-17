@@ -879,11 +879,13 @@ def section_batch():
     older = os.path.join(d, 'older')
     rc, out = run([TOOL, 'convert', '-k', KEYS, base, update, '--nspdir', older, '--nosignncasig2'], env=dict(os.environ, HBP_TEST_MADE_BY='1.4.3'))
     copies = [os.path.join(older, n) for n in os.listdir(older)] if rc == 0 and os.path.isdir(older) else []
-    again = os.path.join(d, 'older_again')
-    rc, out = run([TOOL, 'convert', '-k', KEYS, *copies, '--nspdir', again, '--minsaving', '5', '--nosignncasig2']) if copies else (1, out)
-    remade = os.listdir(again) if os.path.isdir(again) else []
-    report('running again on a copy marked as made by an older version analyzes it',
-           rc == 0 and len(copies) == 1 and 'already compressed' not in out and ('Left out: ' in out or len(remade) == 1), out[-400:])
+    # With no minimum, as the command line starts, and with one. Made by today's code, it saves nothing, so it isn't written again.
+    for minimum in ('off', '5'):
+        again = os.path.join(d, 'older_again_' + minimum)
+        rc, out = run([TOOL, 'convert', '-k', KEYS, *copies, '--nspdir', again, '--minsaving', minimum, '--nosignncasig2']) if copies else (1, out)
+        remade = os.listdir(again) if os.path.isdir(again) else []
+        report(f'running again on a copy marked as made by an older version analyzes it, minimum {minimum}',
+               rc == 0 and len(copies) == 1 and 'already compressed' not in out and 'Left out: ' in out and not remade, out[-400:])
 
     # A game its developer or another tool compressed, which its headers say, is left out: made again, its updates would need the original.
     developer = os.path.join(d, 'developer')
