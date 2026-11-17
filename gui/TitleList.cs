@@ -505,7 +505,7 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
                 g.Icon(Glyph.Close, round, 9, p.OnAccent);
                 break;
             default:
-                g.StrokeRound(round, round.H / 2f, _job is { Running: false } && (row.BelowMinimum is not null || row.IsCompressed) ? p.Warn : p.StrongBorder);
+                g.StrokeRound(round, round.H / 2f, _job is { Running: false } && row.LeftOut is not null ? p.Warn : p.StrongBorder);
                 break;
         }
     }
@@ -528,12 +528,12 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
             }
             if (job.Running)
                 return ("Waiting", p.Faint);
-            string? reason = row.BelowMinimum ?? (row.IsCompressed ? "already compressed" : null);
+            string? reason = row.LeftOut;
             return reason is null ? ("Not done", p.Faint) : ($"Left out: {reason}", p.Warn);
         }
-        // On Done, each game's own line, as that it saves nothing worth it goes without saying there, unless its developer compressed it.
+        // On Done, each game's own line, as that it saves nothing worth it goes without saying there.
         if (OnDone)
-            return row.IsCompressed && row.Estimate?.ByMakers == true ? ("Compressed by its developer", p.Good) : (Capitalized(row.Detail), p.SubText);
+            return (Capitalized(row.Detail), p.SubText);
         return (Capitalized(row.DetailWithEstimate), row.BelowMinimum is not null ? p.Warn : p.SubText);
     }
 

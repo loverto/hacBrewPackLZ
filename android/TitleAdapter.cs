@@ -87,7 +87,7 @@ internal sealed class TitleAdapter(MainActivity screen) : BaseAdapter
                 RowState.Done => ("\u2713", p.Good),
                 RowState.Working => ("\u25CF", p.Accent),
                 RowState.Failed => ("\u2715", p.Bad),
-                _ when !job.Running && (row.BelowMinimum is not null || row.IsCompressed) => ("\u2013", p.Warn),
+                _ when !job.Running && row.LeftOut is not null => ("\u2013", p.Warn),
                 _ => ("\u00B7", p.Faint),
             };
             holder.Mark.Text = mark;
@@ -116,26 +116,23 @@ internal sealed class TitleAdapter(MainActivity screen) : BaseAdapter
         bool knownBefore = OnDone && row.State != RowState.Done && row.Freed > 0;
         var line = new SpannableStringBuilder(ProgressReporter.Format(knownBefore ? row.InputBytes + row.Freed : row.InputBytes));
         bool failed = row.State == RowState.Failed && row.Failure is not null;
-        string? leftOut = job is { Running: false } && row.State == RowState.Ready ? row.BelowMinimum ?? (row.IsCompressed ? "already compressed" : null) : null;
-        // On Done, each game's own line, as that it saves nothing worth it goes without saying there, unless its developer compressed it.
-        bool developer = row.IsCompressed && row.Estimate?.ByMakers == true;
+        string? leftOut = job is { Running: false } && row.State == RowState.Ready ? row.LeftOut : null;
         string rest = failed ? Help.PlainReason(row.Failure!, "Tap the game to see what.")
             : knownBefore ? ProgressReporter.Format(row.InputBytes)
             // With no headings to say what a figure is, one that isn't known is said on the line.
-            : OnDone && row.State != RowState.Done && row.IsCompressed ? developer ? "Compressed by its developer" : "Freed: not known"
+            : OnDone && row.State != RowState.Done && row.IsCompressed ? "Freed: not known"
             : after.Length > 0 ? after
             : job is { Running: true } && row.State == RowState.Ready ? "Waiting"
             : leftOut is not null ? $"Left out: {leftOut}"
             : job is not null && row.State == RowState.Ready ? "Not done"
             : row.BelowMinimum is { } why ? why.StartsWith("not worth it") ? "Not worth it, saves too little"
-                : why.StartsWith("compressed by its developer") ? "Compressed by its developer"
                 : why.StartsWith("already compressed") ? "Already compressed" : "Nothing to gain"
             : row.NotSure ? "Not sure yet, may save more"
             // The phone has room for a few words: which version it is goes on the game's page.
             : Capitalized(row.ShortDetail.Length > 0 ? row.ShortDetail : row.Detail);
         int start = line.Length() + 4;
         line.Append((isSize || knownBefore ? "  \u2192  " : "  \u00B7  ") + rest);
-        Color restColor = failed ? p.Bad : after.Length > 0 ? afterColor : OnDone ? developer ? p.Good : p.SubText
+        Color restColor = failed ? p.Bad : after.Length > 0 ? afterColor : OnDone ? p.SubText
             : leftOut is not null || row.BelowMinimum is not null ? p.Warn : job is not null && row.State == RowState.Ready ? p.Faint : p.SubText;
         line.SetSpan(new Android.Text.Style.ForegroundColorSpan(shown ? restColor : p.Faint), start, line.Length(), SpanTypes.ExclusiveExclusive);
         holder.Detail.SetText(line, TextView.BufferType.Spannable);

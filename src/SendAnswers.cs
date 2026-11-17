@@ -81,11 +81,12 @@ internal sealed class SendAnswers(Func<string, string?> resolve, Func<Keyset> ke
             if (jobs.Any(job => job.Contents.Any(c => c.Base?.Packed == true || c.Patch?.Packed == true)))
                 installed = jobs.Sum(CopyMark.InstalledBytes);
         }
-        // Then whether it was measured, what compressing a copy this tool made freed, whether its makers compressed it, and for a game packed
-        // as an NSZ is, what it takes installed as it is, which the Switch compares it with when it installs it. A Switch from before reads past them.
+        // Then whether it was measured, what compressing a copy this tool made freed, whether its makers compressed it, for a game packed as an
+        // NSZ is, what it takes installed as it is, which the Switch compares it with when it installs it, and whether its game data was
+        // compressed before, by anyone. A Switch from before reads past them.
         string text = string.Create(CultureInfo.InvariantCulture,
             $"{estimate.InputBytes} {estimate.OutputBytes} {estimate.MarginBytes} {estimate.RomFsBytes} {estimate.RomFsStoredBytes} {(estimate.AlreadyCompressed ? 1 : 0)} "
-            + $"{(estimate.Measured ? 1 : 0)} {estimate.FreedBytes} {(estimate.ByMakers ? 1 : 0)} {installed}");
+            + $"{(estimate.Measured ? 1 : 0)} {estimate.FreedBytes} {(estimate.ByMakers ? 1 : 0)} {installed} {(estimate.WasCompressed ? 1 : 0)}");
         return new Answer(true, true, Encoding.UTF8.GetBytes(text));
     });
 

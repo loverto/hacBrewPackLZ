@@ -768,11 +768,13 @@ internal sealed class TitleSet : IDisposable
         }
     }
 
-    /// <summary>The newest compressed copy, if it's at least as new as what there is to make one from, and of those one that holds the game's DLC.
-    /// One that gives way to its original (<see cref="GivesWay"/>) goes only when it's newer. Otherwise what to make one from.</summary>
+    /// <summary>The newest compressed copy, if it's at least as new as what there is to make one from, and of those one that holds the game's DLC,
+    /// then the one the newest version of this tool made, as a copy made again sits beside the one it was made from. One that gives way to its
+    /// original (<see cref="GivesWay"/>) goes only when it's newer. Otherwise what to make one from.</summary>
     private (TitleItem Main, TitleItem? Update, List<string> Notes) PreferCompressed(IEnumerable<TitleItem> group, TitleItem? main, TitleItem? update, List<string> notes)
     {
-        var compressed = group.Where(IsMadeHere).OrderByDescending(i => i.Meta.Version).ThenBy(LacksDlc).ToList();
+        var compressed = group.Where(IsMadeHere).OrderByDescending(i => i.Meta.Version).ThenBy(LacksDlc)
+            .ThenByDescending(MadeBy, Comparer<string>.Create(CopyMark.CompareVersions)).ToList();
         uint madeFrom = Math.Max(main?.Meta.Version ?? 0, update?.Meta.Version ?? 0);
         if (compressed.Count > 0 && (main is null || compressed[0].Meta.Version > madeFrom || (compressed[0].Meta.Version == madeFrom && !GivesWay(compressed[0]))))
         {
@@ -792,6 +794,20 @@ internal sealed class TitleSet : IDisposable
                 : $"A compressed copy without all its DLC is in '{Path.GetFileName(older.Archive.FilePath)}'. Compressing again makes one that holds them");
         }
         return (main!, update, notes);
+    }
+
+    /// <summary>The version of this tool that made a copy, as its mark says: "0" for one from before marks, or whose mark can't be read.</summary>
+    private string MadeBy(TitleItem copy)
+    {
+        try
+        {
+            var control = copy.Meta.Records.FirstOrDefault(r => r.Type == Cnmt.ContentTypeControl);
+            return control is not null && CopyMark.InControl(OpenContent(copy, control)) is { } mark ? mark.MadeBy : "0";
+        }
+        catch (Exception e) when (e is ToolException or IOException or CryptographicException)
+        {
+            return "0";
+        }
     }
 
     /// <summary>Whether a file holds every DLC of this game in the files, each at least as new.</summary>

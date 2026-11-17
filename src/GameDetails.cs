@@ -80,7 +80,7 @@ internal static class GameDetails
         {
             needs.Lines.Add(new("Not known", problem is null ? "It's being opened to tell" : "It couldn't be opened to tell"));
         }
-        if (row.IsCompressed && row.Estimate?.ByMakers != true)
+        if (row.IsCompressed)
             needs.Lines.Add(new("To start", "Sigpatches", "As every compressed game does"));
 
         return wrong.Lines.Count > 0 ? [wrong, inIt, place, needs, Doing(row, compressing)] : [inIt, place, needs, Doing(row, compressing)];
@@ -100,7 +100,11 @@ internal static class GameDetails
         if (row.IsDone(BatchMode.Convert))
             doing.Lines.Add(new("Done", "Compressed here", row.OutputPath is { } output ? Path.GetFileName(output) : "", Good: true));
         else if (row.IsCompressed)
-            doing.Lines.Add(new("Done", estimate?.ByMakers == true ? "Its developer compressed it" : "It's compressed already", "Sent to the Switch, it installs as it is"));
+            doing.Lines.Add(new("Done", "It's compressed already", "Sent to the Switch, it installs as it is"));
+        // Who compressed it before, which only Details and the log say: its row says what to do.
+        if (estimate is { WasCompressed: true } && !row.IsDone(BatchMode.Convert))
+            doing.Lines.Add(new("Compressed before", $"By {Analyzer.Maker(estimate.ByMakers, estimate.MadeBy)}",
+                estimate.ByMakers ? "Its updates would then need the original game" : ""));
         if (!row.IsCompressed && !row.IsDone(BatchMode.Convert))
             doing.Lines.Add(new("Then", "Needs sigpatches to start", "As every compressed game does"));
         return doing;
@@ -124,7 +128,7 @@ internal static class GameDetails
             if (estimate is { FreedBytes: > 0 } compressed)
                 return new("Compressing it made it smaller by", ProgressReporter.Format(compressed.FreedBytes), $"It's {ProgressReporter.Format(now)} now",
                     (double)now / (now + compressed.FreedBytes));
-            return new(estimate?.ByMakers == true ? "Compressed by its developer, it's" : "Compressed, it's", ProgressReporter.Format(now), "", null);
+            return new("Compressed, it's", ProgressReporter.Format(now), "", null);
         }
         if (estimate is null)
             return new(compressing ? "What compressing it saves" : "What repacking it saves", "Not worked out yet", "", null);

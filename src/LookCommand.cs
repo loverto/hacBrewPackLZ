@@ -147,7 +147,7 @@ internal static class LookCommand
         var row = new TitleRow(name, name, main?.Detail ?? "", estimate?.InputBytes ?? fileBytes, files.ToArray())
         {
             Estimate = estimate, NotSure = notSure, BelowMinimum = below, HasUpdate = main?.Update is not null,
-            PackedBytes = estimate is { PackedBytes: > 0 } ? fileBytes : 0, AlreadyCompressed = main?.IsOwnOutput == true,
+            PackedBytes = estimate is { PackedBytes: > 0 } ? fileBytes : 0, AlreadyCompressed = main is not null && Analyzer.IsAlreadyCompressed(main, options),
         };
 
         var figure = GameDetails.Figure(row, options.Compress);

@@ -943,15 +943,15 @@ internal sealed partial class Tui
         if (_session.Snapshot().View == GamesShown.Done && (row.IsCompressed || row.BelowMinimum is not null))
         {
             long freed = row.Freed;
-            string by = row.Estimate?.ByMakers == true ? "compressed by its developer" : "";
             // What it was, in words where a copy doesn't know; what one settled here without being compressed freed is nothing.
             string was = freed > 0 ? ProgressReporter.Format(row.InputBytes + freed) : row.IsCompressed ? "Not known" : now;
             string freedSaid = freed > 0 ? ProgressReporter.Format(freed) : row.IsCompressed ? "Not known" : "Nothing";
-            return new Cells(mark, Sgr.Accent, row.Name, nameStyle, by, Sgr.Good, row.Detail, was, now, on ? "" : Sgr.Dim,
+            return new Cells(mark, Sgr.Accent, row.Name, nameStyle, "", Sgr.Good, row.Detail, was, now, on ? "" : Sgr.Dim,
                 freedSaid, freed > 0 ? Sgr.GoodStrong : Sgr.Dim, null, "");
         }
-        // Why it's unticked, when the minimum saving left it out, comes before what it is.
-        string reason = row.BelowMinimum ?? "";
+        // Why it's unticked, when the minimum saving left it out, comes before what it is, and so does what making a compressed game again
+        // comes to.
+        string reason = row.BelowMinimum ?? row.AgainNote;
         // Sure to save nothing: the size it stays at, and that in words, rather than 0% or a hair over its size. Beside what compressing it
         // freed, "Nothing" alone would read as if it had saved nothing. The reason says why.
         Cells Nothing() => new(mark, Sgr.Accent, row.Name, nameStyle, reason, Sgr.Warn, row.Detail, now, now, on ? "" : Sgr.Dim,
@@ -968,7 +968,7 @@ internal sealed partial class Tui
         bool grows = estimate.SavedBytes < 0;
         string shareStyle = !on ? Sgr.Faint : grows ? Sgr.WarnStrong : Sgr.GoodStrong;
         double saving = Saving(estimate.InputBytes, estimate.MostBytes);
-        return new Cells(mark, Sgr.Accent, row.Name, nameStyle, reason, Sgr.Warn, row.Detail, now, after, on ? "" : Sgr.Dim,
+        return new Cells(mark, Sgr.Accent, row.Name, nameStyle, reason, reason == TitleRow.SmallerAgain ? Sgr.Dim : Sgr.Warn, row.Detail, now, after, on ? "" : Sgr.Dim,
             Percent(estimate.InputBytes, estimate.MostBytes), shareStyle, saving, on ? Sgr.Saving(saving) : Sgr.Faint);
     }
 
@@ -1234,7 +1234,7 @@ internal sealed partial class Tui
         }
         if (job.Running)
             return new Cells("·", Sgr.Faint, row.Name, Sgr.Dim, "waiting", Sgr.Faint, "", now, "", "", "", "", null, "");
-        string? reason = row.BelowMinimum ?? (row.IsCompressed ? "already compressed" : null);
+        string? reason = row.LeftOut;
         return new Cells("·", Sgr.Faint, row.Name, nameStyle, reason is null ? "not done" : "left out", reason is null ? Sgr.Dim : Sgr.Warn, "", now, "", "", "", "", null, "");
     }
 
@@ -1257,7 +1257,7 @@ internal sealed partial class Tui
                 Say($"{row.Name}: {Help.PlainReason(failure, null)}", Sgr.Bad);
                 Say(failure, Sgr.Dim);
             }
-            else if (row.State == RowState.Ready && (row.BelowMinimum ?? (row.IsCompressed ? "it's already compressed" : null)) is { } reason)
+            else if (row.State == RowState.Ready && row.LeftOut is { } reason)
                 Say($"{row.Name} was left out: {reason}", Sgr.Warn);
         }
         // What stopped the job as a whole, rather than one of its games.

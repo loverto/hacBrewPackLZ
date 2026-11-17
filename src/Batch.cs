@@ -28,7 +28,7 @@ internal static class Batch
         using var set = TitleSet.Load(options.Inputs, keyset, gameFolders: folderPaths, dlcInGameFile: !options.SeparateDlc);
         set.Filter(options);
         var folders = GameFolders(folderPaths, options, set);
-        PrintPlan(set, folders);
+        PrintPlan(set, folders, options);
         if (set.Jobs.Count == 0 && folders.Count == 0)
         {
             Ui.Info("Nothing to do.");
@@ -96,7 +96,9 @@ internal static class Batch
                     }
                     continue;
                 }
-                if (converter is not null && job.IsOwnOutput && options.Compress)
+                // This tool's copy, whose mark says making it again gains nothing, isn't made again. Anything else compressed is judged as any
+                // game is, as made again it can come out smaller.
+                if (converter is not null && Analyzer.IsAlreadyCompressed(job, options))
                 {
                     leftOut++;
                     Ui.Info("Left out: it's already compressed");
@@ -104,15 +106,24 @@ internal static class Batch
                         ownCopies.Add(job.ApplicationId);
                     continue;
                 }
-                // This tool's copy of its game, or a file holding DLC without their game together, isn't made again, and a DLC with nothing to
-                // compress would come out just as it went in, likely next to the same DLC in that file. Beside the copy, a DLC with no file of its
-                // own, such as one only inside a merged original, gets one, whatever it saves.
+                // Nor are the DLC in the file of a copy left as it is, or a file holding DLC without their game together, which have no mark, and
+                // a DLC with nothing to compress would come out just as it went in, likely next to the same DLC in that file. Beside the copy, a
+                // DLC with no file of its own, such as one only inside a merged original, gets one, whatever it saves.
                 bool needsFile = ownCopies.Contains(job.ApplicationId) && set.HasNoFileOfItsOwn(job);
                 if (converter is not null && !job.IsBaseGame && ((ownCopies.Contains(job.ApplicationId) && !needsFile) || set.DlcHeld(job.ApplicationId))
-                    && Analyzer.IsAlreadyCompressed(job, options))
+                    && Analyzer.AllCompressedAsItIs(job, options))
                 {
                     leftOut++;
-                    Ui.Warn($"Left out: {SavingRule.Reason(Analyzer.Estimate(job, options), options)}");
+                    Ui.Warn(Analyzer.WasCompressed(job) ? "Left out: it's already compressed" : "Left out: nothing to gain: it's already as small as it gets");
+                    continue;
+                }
+                // One its developer or another tool compressed is left out, as made again its updates would then need the original game. The
+                // screens list it with what it saves, ticked only by hand.
+                if (converter is not null && options.Compress && Analyzer.ByMakers(job) && !gamesMade.Contains(job.ApplicationId))
+                {
+                    leftOut++;
+                    Ui.Info("Compressed before, by its developer or another tool");
+                    Ui.Warn($"Left out: {TitleRow.UpdatesNeedOriginal}");
                     continue;
                 }
                 if (converter is not null)
@@ -150,6 +161,9 @@ internal static class Batch
                         {
                             leftOut++;
                             Ui.Warn($"Left out: {reason}");
+                            // A copy left as it is keeps its DLC in its file as they are.
+                            if (job.IsBaseGame && job.IsOwnOutput)
+                                ownCopies.Add(job.ApplicationId);
                             // DLC without their game are left out together, and a game's DLC get turns of their own.
                             foreach (var other in judged.Skip(1))
                                 settled[other] = ($"Left out: {reason}", true);
@@ -302,12 +316,12 @@ internal static class Batch
         return $"{took}{attempted - failures} of {attempted} succeeded{(leftOut > 0 ? $", {leftOut} left out as not worth it" : "")}.";
     }
 
-    private static void PrintPlan(TitleSet set, List<GameFolder> folders)
+    private static void PrintPlan(TitleSet set, List<GameFolder> folders, Options options)
     {
         Ui.Info($"Found {set.Jobs.Count} title(s){(folders.Count > 0 ? $" and {folders.Count} game folder(s)" : "")}:");
         foreach (var job in set.Jobs)
         {
-            Ui.Info($"  {job.Describe()}{(job.IsOwnOutput ? ", already compressed" : "")}");
+            Ui.Info($"  {job.Describe()}{(Analyzer.IsAlreadyCompressed(job, options) ? ", already compressed" : "")}");
             foreach (string note in job.Notes)
                 Ui.Detail($"    {note}");
         }
