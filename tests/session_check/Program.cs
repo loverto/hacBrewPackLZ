@@ -747,14 +747,15 @@ internal static class Program
             Report("a file named with [LZ4] that this app didn't make isn't taken for a copy",
                 apartDecoy.ToDoCount == 1 && apart4 is { IsCompressed: false } && !apart4.Files.Any(f => Path.GetDirectoryName(f) == decoyDir), $"{apartDecoy.ToDoCount} to do, {Said(apart4)}");
 
-            // A file where NSPs go that another program holds open can't be told from a copy that's there: it's said as a file that couldn't
-            // be opened, rather than left out as though the game had no copy.
+            // A file where NSPs go that another program holds open for itself alone can't be told from a copy that's there: compressing says so
+            // and writes nothing. One held open for reading only is read like any other and paired by what's in it.
             string heldDir = Path.Combine(folder, "held");
             Directory.CreateDirectory(heldDir);
             string held = Path.Combine(heldDir, "someone has this open.nsp");
             File.Copy(Path.Combine(inputs, "merged.nsp"), held, true);
-            File.WriteAllLines(own, ["welcomed=1", $"--keyset={keys}", "--noautoupdate=1", "--minsaving=5%", "--separatedlc=1", $"--nspdir={heldDir}"]);
+            File.WriteAllLines(own, ["welcomed=1", $"--keyset={keys}", "--noautoupdate=1", "--minsaving=Off", "--separatedlc=1", $"--nspdir={heldDir}"]);
             SessionSnapshot heldShown;
+            int heldMade;
             using (var hold = new FileStream(held, FileMode.Open, FileAccess.Read, FileShare.None))
             {
                 var holding = new Session();
@@ -762,12 +763,27 @@ internal static class Program
                 holding.AddInputs([mergedIn]);
                 WaitUntilIdle(holding);
                 holding.SetView(GamesShown.Everything);
+                holding.Compress();
+                WaitUntilIdle(holding);
                 heldShown = holding.Snapshot();
                 holding.Dispose();
                 Ui.Token = CancellationToken.None;
+                heldMade = Directory.GetFiles(heldDir).Length;
             }
-            Report("a file where NSPs go that another program holds open is said to be one that couldn't be opened",
-                heldShown.Issues.Any(i => i.Paths.Contains(held)), string.Join("; ", heldShown.Issues.Select(i => i.Message)));
+            Report("a file where NSPs go that another program holds open for itself stops compressing before anything is written, and the message names it",
+                heldMade == 1 && heldShown.Summary is { } said && said.Contains("someone has this open.nsp") && said.Contains("open in another program"),
+                $"{heldMade} files, \"{heldShown.Summary}\"");
+            string shared = Path.Combine(folder, "shared");
+            Directory.CreateDirectory(shared);
+            File.Copy(apartMade.Length == 1 ? Path.Combine(mergedOut, "my game.nsp") : held, Path.Combine(shared, "read only.nsp"), true);
+            File.WriteAllLines(own, ["welcomed=1", $"--keyset={keys}", "--noautoupdate=1", "--minsaving=5%", "--separatedlc=1", $"--nspdir={shared}"]);
+            TitleRow? sharedRow;
+            SessionSnapshot sharedShown;
+            using (var reading = new FileStream(Path.Combine(shared, "read only.nsp"), FileMode.Open, FileAccess.Read, FileShare.Read))
+                sharedRow = ApartRow([mergedIn], out sharedShown, out _);
+            Report("and one held open for reading only is read and paired by what's in it",
+                sharedShown.ToDoCount == 0 && sharedRow is { IsCompressed: true } && !sharedShown.Issues.Any(i => i.Paths.Any(p => p.EndsWith("read only.nsp"))),
+                $"{sharedShown.ToDoCount} to do, {Said(sharedRow)}, {sharedShown.Issues.Length} issues");
 
             // DLC without their game that have nothing to compress go into one file as they are, and opened again with it, they're done.
             string small2 = Path.Combine(inputs, "dlc_small2.nsp");

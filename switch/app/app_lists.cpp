@@ -955,7 +955,7 @@ void App::showIndexRowsLocked(const std::vector<std::string>& paths, bool ready)
     std::vector<Row> rows = rowsFromIndexLocked(paths);
     for (auto& row : rows) {
         if (_nspFolderUnsettled && row.blocked.empty())
-            row.blocked = "Try again in a moment";
+            row.blocked = "A file wasn't read. Refresh the list in the + menu";
     }
     _rows.erase(std::remove_if(_rows.begin(), _rows.end(), [&](const Row& r) { return r.tab == TabFiles; }), _rows.end());
     for (auto& row : rows) {

@@ -276,6 +276,10 @@ internal sealed class Session : IUiSink, IDisposable
     private TitleSet? _set;
     private Keyset? _keyset;
     private string? _keyProblem;
+
+    /// <summary>Files where NSPs go that couldn't be opened when the list was read, which another program holds. Any of them might be a copy of a
+    /// game on the list, so nothing is compressed until they're free.</summary>
+    private List<string> _heldCopies = [];
     private SessionActivity _activity;
     private ProgressSnapshot? _progress;
     private string? _currentTitle;
@@ -877,6 +881,12 @@ internal sealed class Session : IUiSink, IDisposable
             return false;
         return Begin(SessionActivity.Compressing, () => ShowJobLocked(SessionActivity.Compressing, rows), () =>
         {
+            // A file where NSPs go that another program has open may be a copy of a game here, which this would then make again beside it.
+            string? held;
+            lock (_gate)
+                held = _heldCopies.FirstOrDefault();
+            if (held is not null)
+                throw new ToolException($"'{Path.GetFileName(held)}' is open in another program. Close it, then try again.");
             var options = Settings.ToOptions(OptionUse.Convert);
             var converter = new TitleConverter(options, RequireKeyset());
             ForEachRow(rows, (jobs, row) =>
@@ -1572,7 +1582,7 @@ internal sealed class Session : IUiSink, IDisposable
     /// <summary>Copies this made of the games in a set, where it puts NSPs: the NSP folder, or beside each game's own files. A file is one
     /// by what's in it, whatever it's called: it holds a title this made, of a game on the list or a DLC of one, or holds only DLC of one. Files that can't be opened
     /// aren't copies.</summary>
-    private List<string> CopiesOf(TitleSet set, List<string> files, Keyset keyset)
+    private List<string> CopiesOf(TitleSet set, List<string> files, Keyset keyset, List<string> held)
     {
         string nspDir = Settings.Get("--nspdir");
         // Each file's folder from its full path, as a bare file name has none of its own.
@@ -1607,10 +1617,11 @@ internal sealed class Session : IUiSink, IDisposable
                 // One another program holds open can't be told from a copy that's there, so it's brought in, to be said as a file that couldn't be opened.
                 try
                 {
-                    using var _ = File.Open(file, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+                    using var _ = File.Open(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
                 }
                 catch (Exception e) when (e is IOException or UnauthorizedAccessException)
                 {
+                    held.Add(file);
                     return true;
                 }
                 using var opened = TitleSet.OpenOnly([file], keyset);
@@ -1658,7 +1669,11 @@ internal sealed class Session : IUiSink, IDisposable
         }, token, dlcInGameFile: together);
         // A copy this made where NSPs go belongs with the game it was made from, as one found in the same folder does: otherwise a game compressed
         // into the NSP folder is to do again the next time this opens. Only copies of games on the list come in.
-        if (CopiesOf(set, files, keyset) is { Count: > 0 } madeHere)
+        var held = new List<string>();
+        var nspCopies = CopiesOf(set, files, keyset, held);
+        lock (_gate)
+            _heldCopies = held;
+        if (nspCopies is { Count: > 0 } madeHere)
         {
             set.Dispose();
             set = TitleSet.Load([.. files, .. madeHere], keyset, (done, count) =>

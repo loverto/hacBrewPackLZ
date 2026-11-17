@@ -100,7 +100,7 @@ internal sealed class FileSource(string path, long length) : DataSource
 
     private SafeFileHandle Open()
     {
-        var handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete,
+        var handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete,
             FileOptions.SequentialScan);
         long actual = RandomAccess.GetLength(handle);
         if (actual != length)
