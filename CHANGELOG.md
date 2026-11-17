@@ -8,6 +8,7 @@ Newest first. Each release's page on [GitLab](https://gitlab.com/ismaellozanoper
 - No DLC is left out: one that can't be made smaller is saved as it is.
 - Games compressed by 1.5.0 stay done, and ticking one puts its DLC into its file.
 - Switch: games holding more than one program compress again.
+- Sending games to the Switch no longer freezes the Windows app, the home screen or Android partway through.
 
 ## 1.5.0, 2026-11-15
 
