@@ -712,8 +712,8 @@ bool App::fromPc(const std::string& path, IndexedFile& entry) {
             title.bytes = atoll(fields[5].c_str());
             title.holdsOnlyPart = fields[6] == "1";
             size_t iconSize = (size_t)atoll(fields[7].c_str());
-            // An earlier PC version leaves out the display version, and one before this, whether this tool made it, which then goes by
-            // the file's name as it used to.
+            // An earlier PC version leaves out the display version, and one before this, whether this tool made it, which then counts as
+            // not made here: the file is looked at like any compressed game.
             if (fields.size() >= 10) {
                 title.displayVersion = fields[8];
                 title.name = fields[9];
@@ -724,7 +724,7 @@ bool App::fromPc(const std::string& path, IndexedFile& entry) {
                 title.madeHere = fields[10] == "1";
                 title.mark.originalBytes = atoll(fields[11].c_str());
             } else {
-                title.madeHere = isOwnOutput(path);
+                title.madeHere = false;
             }
             // Whether some of its game data is compressed, by anyone, which a PC from before 1.5.2 doesn't say.
             title.compressed = fields.size() >= 13 && fields[12] == "1";
@@ -858,13 +858,13 @@ void App::scanFiles() {
 }
 
 /// With one folder chosen, what this made of its games where NSPs are saved, elsewhere, goes on the list too, as a copy saved beside its original
-/// would: otherwise a game compressed there would be to do again the next time this opens. Only copies of its games come, found by the names
-/// this gives them, without opening anything else: a game's has its title ID and [LZ4] in it, and DLC's is its own file's name with [LZ4] after.
+/// would: otherwise a game compressed there would be to do again the next time this opens. Only copies of its games come, found by what's in
+/// them, whatever they're called: a game file that holds a title this made, of a game on the list or a DLC of one.
 void App::copiesInNspFolder(const std::vector<std::string>& roots, std::vector<std::string>& paths) {
     std::string folder = nspFolder();
     if (_settings.filesFolder.empty() || isWithinAny(folder, roots) || !sys::isDirectory(folder))
         return;
-    std::set<std::string> ids, names;
+    std::set<u64> games;
     {
         sys::Lock lock(_mutex);
         for (auto& path : paths) {
@@ -872,43 +872,41 @@ void App::copiesInNspFolder(const std::vector<std::string>& roots, std::vector<s
             if (found == _fileIndex.end())
                 continue;
             for (auto& title : found->second.titles) {
-                ids.insert(format("[%016llX]", (unsigned long long)title.id));
+                games.insert(title.id);
                 if (title.linked)
-                    ids.insert(format("[%016llX]", (unsigned long long)title.linked));
+                    games.insert(title.linked);
             }
-            std::string stem = fileNameOf(path);
-            stem = stem.substr(0, stem.rfind('.'));
-            if (!stem.empty())
-                names.insert(stem + (stem.back() == ']' ? "[LZ4].nsp" : " [LZ4].nsp"));
         }
     }
     std::string base = folder.back() == '/' ? folder : folder + "/";
     for (auto& entry : sys::list(folder)) {
-        if (entry.isDirectory || !FileArchive::isGameFile(entry.name) || !containsNoCase(entry.name, "[LZ4]"))
-            continue;
-        // Saved beside something of the same name, it has a number after it ("… [LZ4] (2).nsp"), or with a version before 1.5, "(repacked)".
-        std::string saved = entry.name;
-        size_t dot = saved.rfind('.'), open = dot != std::string::npos && dot > 0 && saved[dot - 1] == ')' ? saved.rfind(" (", dot) : std::string::npos;
-        if (open != std::string::npos)
-            saved = saved.substr(0, open) + saved.substr(dot);
-        bool ours = std::any_of(names.begin(), names.end(), [&](const std::string& name) { return equalsNoCase(name, entry.name) || equalsNoCase(name, saved); }) ||
-                    std::any_of(ids.begin(), ids.end(), [&](const std::string& id) { return containsNoCase(entry.name, id); });
         std::string path = base + entry.name;
-        if (!ours || std::find(paths.begin(), paths.end(), path) != paths.end())
+        if (entry.isDirectory || !FileArchive::isGameFile(entry.name) || std::find(paths.begin(), paths.end(), path) != paths.end())
             continue;
-        paths.push_back(path);
         bool known;
         {
             sys::Lock lock(_mutex);
             auto found = _fileIndex.find(path);
             known = found != _fileIndex.end() && found->second.size == entry.size && !found->second.extracted && !passingProblem(found->second.problem);
         }
-        if (known)
-            continue;
-        IndexedFile read = readIndexEntry(path, entry.size, false);
+        if (!known) {
+            IndexedFile read = readIndexEntry(path, entry.size, false);
+            sys::Lock lock(_mutex);
+            _fileIndex[path] = std::move(read);
+            _fileIndexChanged = true;
+        }
         sys::Lock lock(_mutex);
-        _fileIndex[path] = std::move(read);
-        _fileIndexChanged = true;
+        const IndexedFile& file = _fileIndex[path];
+        bool ours = std::any_of(file.titles.begin(), file.titles.end(), [&](const IndexedTitle& title) {
+            // Its mark counts as well as its compressed data: a game this had nothing to compress in has a mark and no compressed data.
+            return (title.madeHere || title.mark.originalBytes > 0) && (games.count(title.id) || (title.linked && games.count(title.linked)));
+        });
+        // A file holding only DLC of a listed game is the DLC's file of its own, whoever made it, as DLC carry no mark.
+        ours = ours || (!file.titles.empty() && std::all_of(file.titles.begin(), file.titles.end(), [&](const IndexedTitle& title) {
+                   return title.type == Cnmt::MetaAddOnContent && games.count(title.linked);
+               }));
+        if (ours)
+            paths.push_back(path);
     }
 }
 
@@ -975,10 +973,10 @@ std::vector<App::Row> App::rowsFromIndexLocked(const std::vector<std::string>& p
     }
     for (auto& path : paths) {
         auto found = _fileIndex.find(path);
-        if (found == _fileIndex.end() || found->second.extracted || !containsNoCase(path, "[LZ4]"))
+        if (found == _fileIndex.end() || found->second.extracted)
             continue;
         for (auto& title : found->second.titles) {
-            if (inFolders.count(title.id))
+            if (title.madeHere && inFolders.count(title.id))
                 madeFromFolders.insert(title.id);
         }
     }

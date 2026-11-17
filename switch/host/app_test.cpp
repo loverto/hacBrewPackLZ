@@ -2398,6 +2398,41 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
                    outcome + format("; %d games, %d DLC; ", bases, dlcs) + problem);
         }
 
+        // A copy saved where NSPs go, outside the folder the games are in, is this app's by what's in it, whatever its file is called. A file
+        // named with [LZ4] that this app didn't make isn't taken for a copy.
+        {
+            std::string away = root + "/sd/dlc saved away";
+            auto oneGame = [&](const std::string& name, bool made, const std::string& shot) {
+                fresh();
+                sys::removeTree(away);
+                sys::makeDirectories(away);
+                copyTo(from + "/base.nsp", games + "/base.nsp");
+                copyTo(from + "/update.nsp", games + "/update.nsp");
+                if (made)
+                    copyOf(away + "/" + name, {});
+                else
+                    copyTo(from + "/base.nsp", away + "/" + name);
+                settingsWith("installgamefiles=0\nnspfolder=" + away + "\n");
+                SimConsole console(consoleHere, keyset);
+                HostPlatform platform(root, keys, &console);
+                App app(platform);
+                app.start();
+                Person person(app, shots);
+                person.waitUntilIdle();
+                goToTab(person, app, 1);
+                person.waitUntilIdle();
+                person.settle();
+                person.shot(shot);
+                return gameIn(app.snapshot());
+            };
+            Listed mine = oneGame("my game.nsp", true, "dlcfile_renamed");
+            report("a copy renamed to anything where NSPs are saved is still this app's copy of its game",
+                   mine.one && mine.done && !mine.toDo && endsWithNoCase(mine.mainFile, "my game.nsp"), mine.said);
+            Listed other = oneGame(format("Plain [%016llX][v0][LZ4].nsp", (unsigned long long)game), false, "dlcfile_decoy");
+            report("and a file named with [LZ4] that this app didn't make isn't taken for a copy",
+                   other.one && other.toDo && !other.done && !containsNoCase(other.mainFile, "[LZ4]"), other.said);
+        }
+
         // The setting is with the others that rarely need changing, and is saved.
         settingsWith("");
         {

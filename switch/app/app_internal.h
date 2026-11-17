@@ -240,9 +240,6 @@ inline bool lessNoCase(const std::string& a, const std::string& b) {
     return std::lexicographical_compare(a.begin(), a.end(), b.begin(), b.end(), [](char x, char y) { return tolower((u8)x) < tolower((u8)y); });
 }
 
-/// What this tool made from a game says so in its name.
-inline bool isOwnOutput(const std::string& path) { return containsNoCase(fileNameOf(path), "[LZ4]"); }
-
 /// When this was built, which the log starts with (app_built.cpp, compiled afresh for every build).
 const char* builtAt();
 
