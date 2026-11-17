@@ -503,6 +503,7 @@ internal sealed class SendWatch
 
     public void Read(string path, long count, long length)
     {
+        string? say = null;
         lock (_gate)
         {
             var now = DateTime.UtcNow;
@@ -519,12 +520,12 @@ internal sealed class SendWatch
             if (newFile || (now - _lastSaid).TotalSeconds >= 5)
             {
                 _lastSaid = now;
-                if (newFile)
-                    Ui.Info($"Sending {Path.GetFileName(path)}");
-                else
-                    Ui.Info($"  {ProgressReporter.Format(_files[path].read)} of {ProgressReporter.Format(length)}");
+                say = newFile ? $"Sending {Path.GetFileName(path)}" : $"  {ProgressReporter.Format(_files[path].read)} of {ProgressReporter.Format(length)}";
             }
         }
+        // Said once the watch is let go: the list keeps the line under its own lock, which the window holds while it reads the watch.
+        if (say is not null)
+            Ui.Info(say);
         Changed?.Invoke();
     }
 

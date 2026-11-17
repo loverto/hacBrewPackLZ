@@ -213,8 +213,52 @@ internal static class Program
             string got = Help.PlainReason(failure, "The info button says what.");
             Report($"\"{failure[..Math.Min(50, failure.Length)]}...\" says \"{said}\"", got == said, $"says \"{got}\"");
         }
+        CheckSendingWhileShown();
         Console.WriteLine($"{s_passes} passed, {s_failures} failed");
         return s_failures > 0 ? 1 : 0;
+    }
+
+    /// <summary>Holds each line said until it's let go, as the list does while the window has it and is reading how sending is going.</summary>
+    private sealed class HoldingSink(ManualResetEventSlim saying, ManualResetEventSlim letGo) : IUiSink
+    {
+        public TimeSpan ProgressInterval => TimeSpan.FromSeconds(1);
+        public void Message(UiLevel level, string text)
+        {
+            saying.Set();
+            letGo.Wait(10000);
+        }
+        public void Progress(ProgressSnapshot snapshot) { }
+        public void ProgressDone(string label, TimeSpan elapsed) { }
+    }
+
+    /// <summary>
+    /// A line about sending is said with nothing of the watch held. The list takes its own lock to keep a line, and the window holds that lock
+    /// while it reads the watch, so a line said from inside the watch's lock left the two waiting on each other for good. Sending a game with
+    /// its update, the Windows app froze that way and the Switch heard nothing more from it.
+    /// </summary>
+    private static void CheckSendingWhileShown()
+    {
+        var watch = new SendWatch();
+        using var saying = new ManualResetEventSlim();
+        using var letGo = new ManualResetEventSlim();
+        var before = Ui.Sink;
+        Ui.Sink = new HoldingSink(saying, letGo);
+        try
+        {
+            var reading = Task.Run(() => watch.Read("game.nsp", 1 << 20, 1 << 30));
+            bool said = saying.Wait(5000);
+            var shown = Task.Run(() => watch.Snapshot());
+            bool answered = shown.Wait(3000);
+            letGo.Set();
+            bool finished = reading.Wait(5000) && shown.Wait(5000);
+            Report("sending: the window reads how it's going while a line about it is being said", said && answered && finished,
+                $"said {said}, answered {answered}, finished {finished}");
+        }
+        finally
+        {
+            letGo.Set();
+            Ui.Sink = before;
+        }
     }
 
     /// <summary>
