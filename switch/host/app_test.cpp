@@ -2116,6 +2116,46 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             sys::removeTree(consoleHere);
             sys::makeDirectories(games);
         };
+        // Each NCA whose first section doesn't start at 0x4000, by its type and where it starts, or "" when all of them do. Eden reads all of a
+        // block NSZ's first 0x4000 bytes of an NCA as its header.
+        auto firstSectionsElsewhere = [&](const std::vector<SourcePtr>& ncas) {
+            std::string elsewhere;
+            for (auto& nca : ncas) {
+                u8 h[NcaWriter::HeaderRegionSize];
+                nca->read(0, h, sizeof(h));
+                aesXts(keyset.headerKey(), h, sizeof(h), false);
+                i64 first = -1;
+                for (int i = 0; i < NcaFile::SectionCount; i++) {
+                    i64 start = (i64)rd32(h + 0x240 + i * 0x10) * 0x200;
+                    if (start > 0 && (first < 0 || start < first))
+                        first = start;
+                }
+                if (first != 0x4000)
+                    elsewhere += format("%stype %d at 0x%llX", elsewhere.empty() ? "" : ", ", h[0x205], (long long)first);
+            }
+            return ncas.empty() ? std::string("no NCAs") : elsewhere;
+        };
+        auto ncasInFile = [&](const std::string& path) {
+            std::vector<SourcePtr> ncas;
+            FileArchive archive(path);
+            for (auto& entry : archive.entries()) {
+                if (endsWithNoCase(entry.name, ".nca"))
+                    ncas.push_back(archive.open(entry));
+            }
+            return ncas;
+        };
+        auto ncasOnConsole = [&](SimConsole& console) {
+            std::vector<SourcePtr> ncas;
+            for (u64 id : console.listApplications()) {
+                for (auto& meta : console.describe(id).metas) {
+                    for (auto& content : meta.contents) {
+                        auto file = std::make_shared<sys::File>(console.contentPath(meta.storage, content.id), sys::File::Mode::Read);
+                        ncas.push_back(std::make_shared<FileSource>(file, content.size));
+                    }
+                }
+            }
+            return ncas;
+        };
 
         // From the SD card, with it on: one file holding the game and its DLC.
         fresh();
@@ -2704,6 +2744,8 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             files = savedFiles();
             report("saving an installed game with two DLC makes one file holding all three",
                    wentThrough(outcome) && files.size() == 1 && titlesIn(saved + "/" + files[0]) == std::vector<u64>{game, dlc, smallDlc}, outcome + "; " + savedSaid());
+            std::string elsewhere = files.size() == 1 ? firstSectionsElsewhere(ncasInFile(saved + "/" + files[0])) : "no file";
+            report("every NCA in that file starts its first section at 0x4000, as Nintendo's do", elsewhere.empty(), elsewhere);
             if (files.size() == 1)
                 sys::renameFile(saved + "/" + files[0], kept + "/" + files[0]);
             sys::removeTree(saved);
@@ -2758,6 +2800,8 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             std::string problem = console.checkConsistent(keyset);
             report("that file installed puts the game and both DLC on the console, whole", wentThrough(outcome) && bases == 1 && dlcs == 2 && problem.empty(),
                    outcome + format("; %d games, %d DLC; ", bases, dlcs) + problem);
+            std::string elsewhere = firstSectionsElsewhere(ncasOnConsole(console));
+            report("and every NCA installed starts its first section at 0x4000", elsewhere.empty(), elsewhere);
         }
 
         // A copy saved where NSPs go, outside the folder the games are in, is this app's by what's in it, whatever its file is called. A file

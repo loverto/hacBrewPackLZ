@@ -2487,7 +2487,7 @@ i64 sectionSize(const ContentPair& content, const SectionSource& source, const C
 
 i64 metaNcaSize(const std::string& cnmtName, i64 cnmtSize) {
     SourcePtr pfs0 = buildPfs0({{cnmtName, std::make_shared<ZeroSource>(cnmtSize)}});
-    return NcaWriter::HeaderRegionSize + NcaWriter::alignToSector(Sections::pfs0SectionSize(pfs0->length(), Sections::MetaHashBlockSize));
+    return NcaWriter::FirstSectionStart + NcaWriter::alignToSector(Sections::pfs0SectionSize(pfs0->length(), Sections::MetaHashBlockSize));
 }
 
 }  // namespace
@@ -2518,7 +2518,7 @@ SizeEstimate workOut(const TitleJob& job, const ConvertOptions& given, bool meas
     if (options.compress)
         mark = CopyMark::forJob(job, options);
     for (auto& content : job.contents) {
-        i64 nca = NcaWriter::HeaderRegionSize;
+        i64 nca = NcaWriter::FirstSectionStart;
         for (int i : content.sectionsInFileOrder()) {
             SectionSource source = {};
             content.sectionAt(i, source);
@@ -2620,7 +2620,7 @@ i64 unpackedBytes(const TitleJob& job, const ConvertOptions& options) {
     Tally tally;
     i64 total = 0;
     for (auto& content : job.contents) {
-        i64 nca = NcaWriter::HeaderRegionSize;
+        i64 nca = NcaWriter::FirstSectionStart;
         for (int i : content.sectionsInFileOrder()) {
             SectionSource source = {};
             content.sectionAt(i, source);
@@ -2852,7 +2852,7 @@ SizeEstimate estimateBuild(const ExtractedGame& game, const ConvertOptions& give
         options.threads = sys::workerCount();
 
     Tally tally;
-    i64 program = NcaWriter::HeaderRegionSize;
+    i64 program = NcaWriter::FirstSectionStart;
     Bytes npdm = readWholeFile(game.folder + "/exefs/main.npdm");
     program += NcaWriter::alignToSector(Sections::pfs0SectionSize(buildPfs0FromFolder(game.folder + "/exefs", {{"main.npdm", npdm}})->length(), Sections::ExefsHashBlockSize));
     if (game.hasLogo)
@@ -2864,7 +2864,7 @@ SizeEstimate estimateBuild(const ExtractedGame& game, const ConvertOptions& give
                                                             : compressedRomFsSize(image, options, tally, false));
     }
 
-    auto romFsNcaSize = [](i64 imageSize) { return NcaWriter::HeaderRegionSize + NcaWriter::alignToSector(Sections::romFsSectionSize(imageSize)); };
+    auto romFsNcaSize = [](i64 imageSize) { return NcaWriter::FirstSectionStart + NcaWriter::alignToSector(Sections::romFsSectionSize(imageSize)); };
     i64 output = program + romFsNcaSize(buildRomFsImage(game.folder + "/control", controlFolderFiles(game))->length());
     if (game.hasHtmlDoc)
         output += romFsNcaSize(buildRomFsImage(game.folder + "/htmldoc")->length());

@@ -329,7 +329,7 @@ internal static class Analyzer
             var mark = options.Compress ? CopyMark.For(job, options) : null;
             foreach (var content in job.Contents)
             {
-                long nca = NcaWriter.HeaderRegionSize;
+                long nca = NcaWriter.FirstSectionStart;
                 foreach (int i in content.SectionsInFileOrder())
                 {
                     var source = content.SectionAt(i)!.Value;
@@ -380,7 +380,7 @@ internal static class Analyzer
         long total = 0;
         foreach (var content in job.Contents)
         {
-            long nca = NcaWriter.HeaderRegionSize;
+            long nca = NcaWriter.FirstSectionStart;
             foreach (int i in content.SectionsInFileOrder())
                 nca += NcaWriter.AlignToSector(SectionSize(content, content.SectionAt(i)!.Value, plain, new Tally(), measure: false));
             total += nca;
@@ -454,7 +454,7 @@ internal static class Analyzer
 
         var tally = new Tally();
         var replacedNpdm = new Dictionary<string, byte[]> { ["main.npdm"] = npdm };
-        long program = NcaWriter.HeaderRegionSize
+        long program = NcaWriter.FirstSectionStart
             + NcaWriter.AlignToSector(NcaSections.Pfs0SectionSize(Builder.BuildPfs0(options.ExefsDir, replacedNpdm).Length, NcaSections.ExefsHashBlockSize));
         if (!options.NoLogo)
             program += NcaWriter.AlignToSector(NcaSections.Pfs0SectionSize(Builder.BuildPfs0(options.LogoDir, null).Length, NcaSections.LogoHashBlockSize));
@@ -686,11 +686,11 @@ internal static class Analyzer
     private static long MetaNcaSize(string cnmtName, long cnmtSize)
     {
         var pfs0 = Pfs0Builder.Build([(cnmtName, new ZeroSource(cnmtSize))]);
-        return NcaWriter.HeaderRegionSize + NcaWriter.AlignToSector(NcaSections.Pfs0SectionSize(pfs0.Length, NcaSections.MetaHashBlockSize));
+        return NcaWriter.FirstSectionStart + NcaWriter.AlignToSector(NcaSections.Pfs0SectionSize(pfs0.Length, NcaSections.MetaHashBlockSize));
     }
 
     private static long RomFsNcaSize(long image) =>
-        NcaWriter.HeaderRegionSize + NcaWriter.AlignToSector(NcaSections.RomFsSectionSize(image));
+        NcaWriter.FirstSectionStart + NcaWriter.AlignToSector(NcaSections.RomFsSectionSize(image));
 
     private static long PlainRomFsSize(long image, Tally tally)
     {

@@ -572,6 +572,30 @@ internal static class Program
             shown.Rows.Length == 0 && shown.Issues.Length == 1, $"{shown.Rows.Length} rows, {shown.Issues.Length} issues, on {shown.View}");
     }
 
+    /// <summary>Each NCA in these files whose first section doesn't start at 0x4000, by its type and where it starts, or "" when all of them do.
+    /// Eden reads all of a block NSZ's first 0x4000 bytes of an NCA as its header.</summary>
+    private static string FirstSectionsElsewhere(string[] files)
+    {
+        var elsewhere = new List<string>();
+        int ncas = 0;
+        foreach (string file in files)
+        {
+            using var archive = new GameArchive(file);
+            foreach (var entry in archive.Entries.Where(e => e.Name.EndsWith(".nca", StringComparison.OrdinalIgnoreCase)))
+            {
+                var header = new byte[NcaWriter.HeaderRegionSize];
+                archive.Open(entry).Read(0, header, 0, header.Length);
+                NcaCrypto.XtsTransform(s_keyset!.HeaderKey, header, header.Length, encrypt: false);
+                long first = Enumerable.Range(0, 4).Select(i => System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(header.AsSpan(0x240 + i * 0x10)) * 0x200L)
+                    .Where(start => start > 0).DefaultIfEmpty(-1).Min();
+                ncas++;
+                if (first != 0x4000)
+                    elsewhere.Add($"{(NcaContentType)header[0x205]} at 0x{first:X}");
+            }
+        }
+        return ncas == 0 ? "no NCAs" : string.Join(", ", elsewhere);
+    }
+
     /// <summary>
     /// Game and DLC in one file: on, a game, its update and a DLC with nothing to compress come out as one file holding both titles. Off,
     /// they come out as two. A file made with it on and opened again from its folder is one row, compressed, under Done, with its DLC, and
@@ -643,6 +667,8 @@ internal static class Program
                 var game = set.Jobs.First(j => j.IsBaseGame);
                 new TitleConverter(Options.Parse(["--nspdir", copy]), s_keyset!).Run(game, set, set.Jobs.Where(j => !j.IsBaseGame).ToList());
             }
+            string elsewhere = FirstSectionsElsewhere(Directory.GetFiles(copy));
+            Report("every NCA in that file starts its first section at 0x4000, as Nintendo's do", elsewhere == "", elsewhere);
             File.WriteAllLines(own, ["welcomed=1", $"--keyset={keys}", "--noautoupdate=1"]);
             var again = new Session();
             Ui.Sink = again;
