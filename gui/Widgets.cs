@@ -550,10 +550,51 @@ internal sealed class ScrollMath
 
     public void End() => _dragStart = -1;
 
+    /// <summary>What the keys do to anything scrolled: a line up or down, a page, the top or the bottom. False for any other key.</summary>
+    public bool Key(int key, int line)
+    {
+        int? to = key switch
+        {
+            Win32.VK_UP => Offset - line,
+            Win32.VK_DOWN => Offset + line,
+            0x21 => Offset - Math.Max(View - line, line),
+            0x22 => Offset + Math.Max(View - line, line),
+            Win32.VK_HOME => 0,
+            Win32.VK_END => Max,
+            _ => null,
+        };
+        if (to is not { } offset)
+            return false;
+        Offset = Math.Clamp(offset, 0, Max);
+        return true;
+    }
+
     private Rect Thumb(Rect area)
     {
         int height = Math.Max((int)((long)area.H * View / Math.Max(Content, 1)), area.W * 4);
         int y = area.Y + (int)((long)(area.H - height) * Offset / Math.Max(Max, 1));
         return new Rect(area.Right - area.W, y, area.W, height);
+    }
+}
+
+/// <summary>The strip along the edge of something scrolled, where its bar is grabbed and dragged, and drawn bolder while the pointer is on it.</summary>
+internal sealed class ScrollStrip(ScrollMath scroll) : Widget
+{
+    private Rect Bar => new(Bounds.Right - S(4), Bounds.Y + S(4), S(4), Bounds.H - S(8));
+
+    public override void Paint(Gfx g) => scroll.Paint(g, Bar, IsHovered || scroll.Dragging);
+
+    public override void MouseDown(int x, int y) => scroll.Begin(Bar, x, y, S(14));
+
+    public override void MouseMove(int x, int y)
+    {
+        if (scroll.Dragging)
+            scroll.Drag(Bar, y);
+    }
+
+    public override void MouseUp(int x, int y)
+    {
+        scroll.End();
+        Window.Relayout();
     }
 }

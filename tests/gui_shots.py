@@ -35,6 +35,7 @@ user32.PostMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
 user32.SendMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
 user32.SendMessageW.restype = ctypes.c_ssize_t
 user32.SetWindowPos.argtypes = [wt.HWND, wt.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wt.UINT]
+user32.ClientToScreen.argtypes = [wt.HWND, ctypes.POINTER(wt.POINT)]
 user32.GetClientRect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
 user32.IsWindow.argtypes = [wt.HWND]
 user32.IsWindowVisible.argtypes = [wt.HWND]
@@ -52,6 +53,7 @@ WM_CLOSE = 0x0010
 WM_KEYDOWN = 0x0100
 WM_COMMAND = 0x0111
 WM_MOUSEMOVE = 0x0200
+WM_MOUSEWHEEL = 0x020A
 WM_LBUTTONDOWN = 0x0201
 WM_LBUTTONUP = 0x0202
 WM_RBUTTONUP = 0x0205
@@ -61,8 +63,10 @@ SWP_NOZORDER = 4
 SWP_NOACTIVATE = 0x10
 VK_ESCAPE = 0x1B
 VK_END = 0x23
+VK_HOME = 0x24
 VK_UP = 0x26
 VK_DOWN = 0x28
+VK_NEXT = 0x22
 VK_RETURN = 0x0D
 IDOK = 1
 IDCANCEL = 2
@@ -92,6 +96,24 @@ def click(hwnd, x, y, settle=0.25):
     user32.PostMessageW(hwnd, WM_LBUTTONDOWN, 1, lparam(x, y))
     user32.PostMessageW(hwnd, WM_LBUTTONUP, 0, lparam(x, y))
     time.sleep(settle)
+
+
+def wheel(hwnd, x, y, notches):
+    """Turns the wheel down by that many notches with the pointer at a point of the window, given in its client coordinates."""
+    point = wt.POINT(x, y)
+    user32.ClientToScreen(hwnd, ctypes.byref(point))
+    user32.SendMessageW(hwnd, WM_MOUSEMOVE, 0, lparam(x, y))
+    user32.PostMessageW(hwnd, WM_MOUSEWHEEL, ((-120 * notches) & 0xFFFF) << 16, lparam(point.x, point.y))
+    time.sleep(0.25)
+
+
+def drag(hwnd, x, y, to):
+    """Presses at a point, moves straight down to another height and lets go, in order."""
+    user32.SendMessageW(hwnd, WM_MOUSEMOVE, 0, lparam(x, y))
+    user32.PostMessageW(hwnd, WM_LBUTTONDOWN, 1, lparam(x, y))
+    user32.PostMessageW(hwnd, WM_MOUSEMOVE, 1, lparam(x, to))
+    user32.PostMessageW(hwnd, WM_LBUTTONUP, 0, lparam(x, to))
+    time.sleep(0.3)
 
 
 def hover(hwnd, x, y):
@@ -666,8 +688,50 @@ def walk_titles(tool, keys, nsp, extra):
     report('Save saves it to Files from games, and says where', wait_until(lambda: 'Saved to' in (layout.text('inside_status') or ''), 15)
            and os.path.isdir(os.path.join(os.path.dirname(nsp), 'Files from games')), str(layout.text('inside_status')))
     shot(window, 'inside_saved')
+    # Both sides of Look inside scroll: the list by its bar, the right side by its bar, the wheel and the keys, and in the smallest window
+    # nothing is drawn past the card. Details scrolls by the keys too.
+    user32.SetWindowPos(window, None, 0, 0, 676, 499, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE)
+    time.sleep(0.5)
+
+    def scrolled():
+        """The list's offset and its most, the preview's offset and its most, and what's drawn past the card, as the window last laid out."""
+        # The window writes where things are when it lays out, so ask it to lay out again first.
+        if layout.text('inside_preview') is not None:
+            nx, ny, nw, nh = layout.where('inside_preview')
+            wheel(window, nx + nw // 2, ny + nh // 2, 0)
+        parts = (layout.text('inside_scroll') or '').split()
+        return list(map(int, parts)) if len(parts) == 5 else [0, 0, 0, 0, -1]
+
+    click(window, *layout.middle('as_bytes'))
+    report('as bytes, a long file has a right side to scroll', wait_until(lambda: scrolled()[3] > 0, 10), str(scrolled()))
+    px, py, pw, ph = layout.where('inside_preview') if layout.text('inside_preview') is not None else (0, 0, 0, 0)
+    wheel(window, px + pw // 2, py + ph // 2, 5)
+    report('the right side scrolls with the wheel', wait_until(lambda: scrolled()[2] > 0, 5), str(scrolled()))
+    before = scrolled()[2]
+    click(window, px + pw // 2, py + ph // 2)
+    user32.PostMessageW(window, WM_KEYDOWN, VK_NEXT, 0)
+    report('and with the keys once it is clicked', wait_until(lambda: scrolled()[2] > before, 5), f'{before} then {scrolled()}')
+    bx, by, bw, bh = layout.where('inside_preview_bar') if layout.text('inside_preview_bar') is not None else (0, 0, 0, 0)
+    before = scrolled()[2]
+    # From the top, with the bar's top end pressed and dragged down.
+    user32.PostMessageW(window, WM_KEYDOWN, VK_HOME, 0)
+    wait_until(lambda: scrolled()[2] == 0, 5)
+    drag(window, bx + bw - 3, by + 12, by + 12 + 80)
+    report("the right side's bar can be dragged", wait_until(lambda: scrolled()[2] > 0, 5), f'{before} then {scrolled()}')
+    # The list's own bar, in whatever folder it is in, as long as it has more than fit.
+    lx, ly, lw, lh = layout.where('inside_list_bar') if layout.text('inside_list_bar') is not None else (0, 0, 0, 0)
+    report('the list has a bar to drag', lw > 0, str(scrolled()))
+    if lw > 0:
+        drag(window, lx + lw - 3, ly + 12, ly + 12 + 60)
+        report("the list's bar can be dragged", wait_until(lambda: scrolled()[0] > 0, 5), str(scrolled()))
+    report('nothing of Look inside is outside the card at the smallest window', wait_until(lambda: scrolled()[4] == 0, 5), str(scrolled()))
+    shot(window, 'inside_small')
     click(window, *layout.middle('back'))
     report('back goes to its Details', wait_for_name(layout, 'look_inside'))
+    user32.PostMessageW(window, WM_KEYDOWN, VK_DOWN, 0)
+    report('Details scrolls with the keys', wait_until(lambda: int((layout.text('details_scroll') or '0').split()[0]) > 0, 5), str(layout.text('details_scroll')))
+    report('and nothing of Details is outside the card at the smallest window', (layout.text('details_scroll') or '').endswith(' 0'), str(layout.text('details_scroll')))
+    shot(window, 'details_small')
     click(window, *layout.middle('back'))
     report('and back again to the list', wait_for_name(layout, 'compress'))
 
