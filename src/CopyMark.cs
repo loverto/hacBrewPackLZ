@@ -14,7 +14,7 @@ internal sealed record CopyMark(string MadeBy, long OriginalBytes, ulong TitleId
     private const string FirstLine = "hacBrewPackLZ copy 1";
 
     /// <summary>The first version that stores what a game holds more than once only once, wherever it is. A copy from before it can come out
-    /// smaller made again.</summary>
+    /// smaller if compressed again.</summary>
     public const string StoresRepeatsOnce = "1.5.0";
 
     /// <summary>Whether this copy already stores repeats once, as this version would make it.</summary>

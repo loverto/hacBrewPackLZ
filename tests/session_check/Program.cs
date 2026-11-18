@@ -802,7 +802,7 @@ internal static class Program
                 $"{Told(plainRow)}; Details {CompressedBefore(plainRow)}; answer {string.Join(' ', plainAnswer)}");
 
             // The current copy given with a DLC that has game data to compress, not in its file: its file is only made again to hold the DLC, so the
-            // game is kept as it is, isn't read, and nothing says it can be smaller made again, as on the Switch. Only the DLC is analyzed.
+            // game is kept as it is, isn't read, and nothing says it's smaller if compressed again, as on the Switch. Only the DLC is analyzed.
             string keptDir = Path.Combine(folder, "kept for its DLC");
             Directory.CreateDirectory(keptDir);
             foreach (string each in Directory.GetFiles(bare).Where(f => Path.GetFileName(f) != Path.GetFileName(files[2])).Append(Path.Combine(inputs, "dlc.nsp")))
@@ -812,7 +812,7 @@ internal static class Program
                 dlcData = Analyzer.Estimate(set.Jobs[0], new Options()).RomFsBytes;
             var heldForDlc = AnalyzedRow(keptDir);
             var keptAnswer = Answered(Directory.GetFiles(keptDir));
-            Report("a current copy made again only to hold its DLC keeps its game as it is, unread, and isn't said to be smaller made again",
+            Report("a current copy made again only to hold its DLC keeps its game as it is, unread, and isn't said to be smaller if compressed again",
                 heldForDlc is { IsCompressed: false, Estimate: { WasCompressed: false } } && heldForDlc.Estimate.RomFsBytes == dlcData && !heldForDlc.DetailWithEstimate.Contains(TitleRow.SmallerAgain)
                 && keptAnswer.Length >= 11 && keptAnswer[10] == "0" && keptAnswer[3] == dlcData.ToString(),
                 $"{Told(heldForDlc)}, the DLC's game data {dlcData}; answer {string.Join(' ', keptAnswer)}");
@@ -919,7 +919,7 @@ internal static class Program
                 apartDecoy.ToDoCount == 1 && apart4 is { IsCompressed: false } && !apart4.Files.Any(f => Path.GetDirectoryName(f) == decoyDir), $"{apartDecoy.ToDoCount} to do, {Said(apart4)}");
 
             // Off, an older copy whose other DLC is only inside its merged original: compressing only gives that DLC a file of its own, so the game
-            // is kept as it is, and nothing says it can be smaller made again, as on the Switch.
+            // is kept as it is, and nothing says it's smaller if compressed again, as on the Switch.
             string olderGame = Path.Combine(folder, "older game");
             Ui.Sink = new QuietSink();
             Environment.SetEnvironmentVariable("HBP_TEST_MADE_BY", "1.4.3");
@@ -937,7 +937,7 @@ internal static class Program
             foreach (string each in Directory.GetFiles(olderGame).Concat(Directory.GetFiles(older)).Append(Path.Combine(inputs, "merged.nsp")))
                 File.Copy(each, Path.Combine(olderGameApart, Path.GetFileName(each)));
             var olderApartRow = AnalyzedRow(olderGameApart, "--separatedlc=1");
-            Report("off, an older copy that only gives its other DLC a file of its own keeps its game as it is, and isn't said to be smaller made again",
+            Report("off, an older copy that only gives its other DLC a file of its own keeps its game as it is, and isn't said to be smaller if compressed again",
                 olderApartRow is { DlcWithoutFile: true, Estimate.RomFsBytes: 0 } && !olderApartRow.DetailWithEstimate.Contains(TitleRow.SmallerAgain), Told(olderApartRow));
 
             // A file where NSPs go that another program holds open for itself alone can't be told from a copy that's there: compressing says so
@@ -1364,7 +1364,7 @@ internal static class Program
             Console.WriteLine($"made by an older version, the copy is {(olderToDo ? "to do" : "under Done")}: {Said(olderRow)}");
             Report("a copy made by an older version is analyzed, and listed under To do when it's worth it",
                 olderRow is { IsCompressed: false, Estimate: { WasCompressed: true, AlreadyCompressed: false } }
-                && (olderToDo ? olderRow.DetailWithEstimate.Contains("can be smaller made again") && olderRow.Selected
+                && (olderToDo ? olderRow.DetailWithEstimate.Contains("smaller if compressed again") && olderRow.Selected
                     : olderRow.BelowMinimum is { } why && (why.StartsWith("nothing to gain") || why.StartsWith("not worth it"))),
                 Said(olderRow));
             // Made again, the new copy is found beside the older one the next time, and is what the list goes by: it's done.
@@ -1405,11 +1405,11 @@ internal static class Program
                 againRow is { IsCompressed: true } && againDone.DoneCount == 1 && againRow.Files.Any(f => Path.GetDirectoryName(Path.GetFullPath(f)) == Path.GetFullPath(nsp)),
                 $"{Said(againRow)}: {string.Join(", ", againRow?.Files.Select(f => Path.GetRelativePath(folder, f)) ?? [])}");
             nsp = Path.Combine(folder, "out");
-            // Made at level 12, with level 9 chosen, it's done without being read too, never one that can be smaller made again.
+            // Made at level 12, with level 9 chosen, it's done without being read too, never one that is smaller if compressed again.
             string twelve = Copy("level 12", game, null, "--level", "12");
             Close(Listed(twelve, true, out var twelveRow, out var twelveDone));
             Report("a copy made at a higher level than the one chosen is Done without being read",
-                twelveRow is { IsCompressed: true, Estimate: null } && twelveDone.DoneCount == 1 && !twelveRow.DetailWithEstimate.Contains("smaller made again"),
+                twelveRow is { IsCompressed: true, Estimate: null } && twelveDone.DoneCount == 1 && !twelveRow.DetailWithEstimate.Contains("smaller if compressed again"),
                 Said(twelveRow));
 
             // A copy whose mark names another game, as an edited one's can: the mark says nothing about this game, which is analyzed as any
@@ -1469,7 +1469,7 @@ internal static class Program
             var olderSaid = Before(olderRow);
             var devSaid = Before(devRow);
             Report("Details say who compressed a game before, and what making it again comes to",
-                olderSaid is { Value: "By hacBrewPackLZ 1.4.3" } && olderSaid.Note == (olderToDo ? "Can be smaller made again" : "")
+                olderSaid is { Value: "By hacBrewPackLZ 1.4.3" } && olderSaid.Note == (olderToDo ? "Smaller if compressed again" : "")
                 && devSaid is { Value: "By its developer or another tool", Note: "Its updates would then need the original game" },
                 $"older: {olderSaid}; developer's: {devSaid}");
             listed.Toggle(devRow!);
@@ -1552,7 +1552,7 @@ internal static class Program
             nsp = Path.Combine(folder, "out");
 
             // Several copies older versions made: each is analyzed and has a figure. Those that made again come to the same are under Done; a
-            // game made one with its update can come out smaller made again from the copy, as Repeats Test does, and is to do, saying so.
+            // game made one with its update would come out smaller if compressed again from the copy, as Repeats Test does, and is to do, saying so.
             string library = Path.Combine(folder, "library");
             var games = new List<string[]> { game };
             foreach (string name in new[] { "Shared Pieces Test", "Repeats Test" })
@@ -1572,7 +1572,7 @@ internal static class Program
             var all = Everything(shelf);
             Close(shelf);
             bool Fits(TitleRow r) => r is { IsCompressed: false, Estimate: { WasCompressed: true, Measured: true } }
-                && (libraryDone.Rows.Any(d => d.Key == r.Key) ? r.BelowMinimum is not null : r.DetailWithEstimate.Contains("can be smaller made again"));
+                && (libraryDone.Rows.Any(d => d.Key == r.Key) ? r.BelowMinimum is not null : r.DetailWithEstimate.Contains("smaller if compressed again"));
             Report("several older copies come out Done, each with a figure, unless made again they're smaller",
                 games.Count >= 3 && all.Length == games.Count && all.All(Fits) && libraryDone.DoneCount >= 2,
                 $"{games.Count} copies, {libraryDone.DoneCount} under Done: " + string.Join("; ", all.Select(r => $"{r.Name} {Said(r)}")));

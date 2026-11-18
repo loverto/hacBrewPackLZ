@@ -2630,7 +2630,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
                outcome + "; " + savedSaid());
 
         // The same with a copy an older version made: compressing only gives that DLC a file of its own and leaves the copy as it is, so its line
-        // doesn't say it can be smaller made again.
+        // doesn't say it's smaller if compressed again.
         fresh();
         _putenv_s("HBP_TEST_MADE_BY", "1.4.3");
         copyOf(games + "/a copy.nsp", {});
@@ -2650,8 +2650,8 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             outcome = doTicked(console, 1, "dlcfile_merged_off_older");
         }
         Listed olderApart = gameIn(listedFirst);
-        report("off, an older copy that only gives its other DLC a file of its own doesn't say it can be smaller made again, and only that DLC's file is made",
-               olderApart.one && olderApart.second.find("smaller made again") == std::string::npos && wentThrough(outcome) &&
+        report("off, an older copy that only gives its other DLC a file of its own doesn't say it's smaller if compressed again, and only that DLC's file is made",
+               olderApart.one && olderApart.second.find("smaller if compressed again") == std::string::npos && wentThrough(outcome) &&
                    savedHeld() == std::vector<std::vector<u64>>{{smallDlc}},
                olderApart.said + outcome + "; " + savedSaid());
 
@@ -3647,9 +3647,9 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         settings(9);
         Opened older = open(true);
         report("a game file compressed by an older version is analyzed and to do", older.rows == 1 && analyzed(older) && older.row.hasEstimate && !older.row.alreadyCompressed &&
-               older.row.inToDo && older.row.ticked && startsWith(older.row.second, "Can be smaller made again"), says(older));
+               older.row.inToDo && older.row.ticked && startsWith(older.row.second, "Smaller if compressed again"), says(older));
         report("the log says who compressed it before", older.log.find("compressed before, by hacBrewPackLZ 1.4.3") != std::string::npos);
-        report("and so do its details", older.details.find("Compressed before: By hacBrewPackLZ 1.4.3 (Can be smaller made again)") != std::string::npos, older.details);
+        report("and so do its details", older.details.find("Compressed before: By hacBrewPackLZ 1.4.3 (Smaller if compressed again)") != std::string::npos, older.details);
         // Made again, the new copy sits beside it, and is what the list goes by from then on.
         {
             SimConsole console(consoleHere, keyset);

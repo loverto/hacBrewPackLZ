@@ -194,7 +194,7 @@ std::string plainReason(const std::string& failure);
 
 /// What a row says of a game compressed before that analyzing finds worth making again, and of one its developer or another tool compressed,
 /// in the same words as the PC's (TitleRow.SmallerAgain, TitleRow.UpdatesNeedOriginal). Who made it is for the log and Details.
-constexpr const char* SmallerAgain = "Can be smaller made again";
+constexpr const char* SmallerAgain = "Smaller if compressed again";
 constexpr const char* UpdatesNeedOriginal = "Its updates would then need the original game";
 
 /// Who compressed a game before, for the log and Details, as Analyzer.Maker on the PC says it.

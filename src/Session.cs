@@ -127,7 +127,7 @@ internal sealed record TitleRow(string Key, string Name, string Detail, long Inp
     /// itself. Who compressed it is for Details and the log. Empty for anything else.</summary>
     public string AgainNote { get; init; } = "";
 
-    public const string SmallerAgain = "can be smaller made again";
+    public const string SmallerAgain = "smaller if compressed again";
     public const string UpdatesNeedOriginal = "its updates would then need the original game";
 
     /// <summary>Why compressing leaves it out when it isn't ticked by hand, if it does: the minimum saving, its being compressed already, or
