@@ -180,6 +180,47 @@ internal sealed class TitleSet : IDisposable
         return made;
     }
 
+    /// <summary>The name of each title that's this tool's copy, from its own control data, worked out once: null for anything else.</summary>
+    private readonly Dictionary<TitleItem, string?> _copyNames = [];
+
+    /// <summary>What the file of this tool's copy of a game is called by these parts of a name (<see cref="FileNames.ForGame"/>), from what's in
+    /// the file itself: its name, title ID and version, and the DLC it holds. A copy is one made here, or one holding this tool's mark for the
+    /// game, as a copy of a game with nothing to compress does. Null for anything else: an original, DLC without their game, or a game with no
+    /// name, which keep the names they have.</summary>
+    public string? CopyName(TitleJob job, NameParts parts)
+    {
+        var copy = job.Main;
+        if (!job.IsBaseGame)
+            return null;
+        string? name;
+        bool known;
+        lock (_copyNames)
+            known = _copyNames.TryGetValue(copy, out name);
+        if (!known)
+        {
+            if (IsMadeHere(copy) || MarkOf(copy) is { } mark && (mark.TitleId == 0 || mark.TitleId == copy.Meta.TitleId))
+            {
+                try
+                {
+                    var control = copy.Meta.Records.FirstOrDefault(r => r.Type == Cnmt.ContentTypeControl);
+                    if (control is not null)
+                        name = ReadControl([new ContentPair(control.Type, control.IdOffset, OpenContent(copy, control), null)]).name;
+                }
+                catch (Exception e) when (e is ToolException or IOException or CryptographicException)
+                {
+                    // A copy whose name can't be read keeps the name its file has.
+                }
+            }
+            lock (_copyNames)
+                _copyNames[copy] = name;
+        }
+        if (name is null)
+            return null;
+        int dlc = _items.Count(i => i.Archive == copy.Archive && i.Meta.Type == Cnmt.MetaAddOnContent && i.Meta.LinkedId == copy.Meta.TitleId);
+        // Only a copy made compressing has a mark, so it was named with [LZ4] whatever compressing is set to now.
+        return FileNames.ForGame(name, copy.Meta.TitleId, copy.Meta.Version, dlc, true, parts);
+    }
+
     /// <summary>A game this small with nothing else to it isn't a game, but something like a forwarder.</summary>
     private const long SmallGameBytes = 1 << 20;
 

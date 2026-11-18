@@ -770,9 +770,25 @@ internal sealed class MainWindow : AppWindow
         }
         if (row.OutputPath is { } output)
             items.Add(("Show in folder", Glyph.FolderOpen, () => Explorer.Show(output)));
+        // Only for a copy made here whose name isn't the one File names gives it.
+        if (free && _session.RenamePlan(row.Key).Count > 0)
+            items.Add(("Rename the file", Glyph.Rename, () => AskToRename(row.Key)));
         if (free)
             items.Add(("Remove it from the list", Glyph.Close, () => _session.Remove(row)));
         _ = new PopupList(this, at, items.ToArray());
+    }
+
+    /// <summary>Rename the file, for the game with this key, or Rename ticked: the first file's old name and new, asked first, with No, which
+    /// keeps the names, chosen to begin with.</summary>
+    internal void AskToRename(string? only)
+    {
+        var plan = _session.RenamePlan(only);
+        if (plan.Count == 0)
+            return;
+        var (from, to) = plan[0];
+        string asked = $"{Session.RenameQuestion(plan.Count)}\n\n{Path.GetFileName(from)}\n\u2192 {Path.GetFileName(to)}";
+        if (Win32.MessageBoxW(Handle, asked, AppInfo.Name, Win32.MB_YESNO | Win32.MB_DEFBUTTON2) == Win32.IDYES)
+            _session.Rename(only);
     }
 
     /// <summary>Straight into a game, by way of its Details, which Back then goes to.</summary>
@@ -790,14 +806,16 @@ internal sealed class MainWindow : AppWindow
         if (ticked == 0 || _state.IsBusy && _state.Activity != SessionActivity.Measuring)
             return;
         string games = ticked == 1 ? "the ticked game" : $"the {ticked} ticked games";
-        var items = new (string, char, Action)[]
+        var items = new List<(string, char, Action)>
         {
             ($"Extract {games}", Glyph.Folder, () => _session.Extract()),
             ($"Check {games} for damage", Glyph.Check, () => _session.Check()),
             (ticked == 1 ? "Analyze it again" : "Analyze them again", Glyph.Search, () => _session.AnalyzeAgain()),
-            (ticked == 1 ? "Remove it from the list" : "Remove them from the list", Glyph.Close, () => _session.RemoveTicked()),
         };
-        _ = new PopupList(this, button with { X = button.Right - S(280), W = S(280) }, items);
+        if (_session.RenamePlan().Count > 0)
+            items.Add(("Rename ticked", Glyph.Rename, () => AskToRename(null)));
+        items.Add((ticked == 1 ? "Remove it from the list" : "Remove them from the list", Glyph.Close, () => _session.RemoveTicked()));
+        _ = new PopupList(this, button with { X = button.Right - S(280), W = S(280) }, items.ToArray());
     }
 
     private void AddFiles()

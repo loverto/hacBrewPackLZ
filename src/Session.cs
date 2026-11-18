@@ -1432,6 +1432,108 @@ internal sealed class Session : IUiSink, IDisposable
         StartReading();
     }
 
+    /// <summary>What asking to rename says, in every version: "Rename this file?" or "Rename 3 files?".</summary>
+    public static string RenameQuestion(int count) => count == 1 ? "Rename this file?" : $"Rename {count} files?";
+
+    /// <summary>The choice that leaves them as they are, which comes first.</summary>
+    public static string KeepNames(int count) => count == 1 ? "Keep the name" : "Keep the names";
+
+    /// <summary>What Rename the file, for the game with this key, or Rename ticked, for the ticked games of the view, comes to: each one whose file
+    /// is this tool's copy, by what's in it, and isn't called what File names calls it, with the name it gets in its own folder. A name another
+    /// file has gets " (2)" and on, as a saved file does, and one called so already, " (2)" and all, keeps its name. Nothing while a job runs.</summary>
+    public IReadOnlyList<(string From, string To)> RenamePlan(string? only = null)
+    {
+        lock (_gate)
+            return RenamesLocked(only).Select(r => (r.From, r.To)).ToList();
+    }
+
+    private List<(string Key, string From, string To)> RenamesLocked(string? only)
+    {
+        var renames = new List<(string Key, string From, string To)>();
+        if (_set is null || _activity is not (SessionActivity.Idle or SessionActivity.Measuring))
+            return renames;
+        var parts = TryReadOptions()?.Name ?? new NameParts();
+        var taken = new HashSet<string>(LocalNames.PathComparer);
+        foreach (var row in only is null ? ListRowsLocked().Where(r => r.Selected) : _rows.Where(r => r.Key == only))
+        {
+            // Windows takes a name like Con.nsp for a device, and ".nsp" is no name at all: those keep the name they have.
+            if (_jobs.GetValueOrDefault(row.Key) is not [var game, ..] || _set.CopyName(game, parts) is not { } name || LocalNames.ForFileSystem(name) != name || name == ".nsp")
+                continue;
+            string from = game.Main.Archive.FilePath;
+            string to;
+            try
+            {
+                to = LocalNames.FreePath(Path.Combine(Path.GetDirectoryName(Path.GetFullPath(from))!, name), from, taken);
+            }
+            catch (ToolException)
+            {
+                continue;
+            }
+            if (LocalNames.PathComparer.Equals(to, Path.GetFullPath(from)))
+                continue;
+            taken.Add(to);
+            renames.Add((row.Key, from, to));
+        }
+        return renames;
+    }
+
+    /// <summary>Carries out <see cref="RenamePlan"/> a file at a time, never over a file that's there. The list follows the new names, ticks and
+    /// all, and is read again. A file that can't be renamed keeps its name, and its row says why. False if there was nothing to rename, or
+    /// something else is going on.</summary>
+    public bool Rename(string? only = null)
+    {
+        GiveWay();
+        var said = new List<LogLine>();
+        lock (_gate)
+        {
+            var keys = RenamesLocked(only).Select(r => r.Key).ToList();
+            if (_activity != SessionActivity.Idle || keys.Count == 0)
+                return false;
+            EndJobViewLocked();
+            foreach (string key in keys)
+            {
+                // Worked out again for each, as one renamed before it may have taken the name it would have had.
+                if (RenamesLocked(key) is not [var (_, from, to)])
+                    continue;
+                int index = _rows.FindIndex(r => r.Key == key);
+                try
+                {
+                    File.Move(from, to);
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                {
+                    string failure = $"'{Path.GetFileName(from)}' couldn't be renamed to '{Path.GetFileName(to)}': {e.Message}";
+                    said.Add(new LogLine(UiLevel.Error, failure));
+                    if (index >= 0)
+                        _rows[index] = _rows[index] with { State = RowState.Failed, Failure = failure };
+                    continue;
+                }
+                said.Add(new LogLine(UiLevel.Info, $"Renamed '{Path.GetFileName(from)}' to '{Path.GetFileName(to)}'"));
+                string Moved(string path) => LocalNames.PathComparer.Equals(path, from) ? to : path;
+                for (int i = 0; i < _files.Count; i++)
+                    _files[i] = Moved(_files[i]);
+                if (_picked.Remove(Path.GetFullPath(from)))
+                    _picked.Add(to);
+                if (_lastOutput is { } last)
+                    _lastOutput = Moved(last);
+                if (index >= 0)
+                {
+                    var row = _rows[index];
+                    _rows[index] = row with
+                    {
+                        Files = row.Files.Select(Moved).ToArray(), OutputPath = row.OutputPath is { } output ? Moved(output) : null,
+                        State = row.State == RowState.Failed ? RowState.Ready : row.State, Failure = row.State == RowState.Failed ? null : row.Failure,
+                    };
+                }
+            }
+            _log.AddRange(said);
+            _reloadNeeded = true;
+        }
+        Notify();
+        StartReading();
+        return true;
+    }
+
     private Keyset RequireKeyset()
     {
         lock (_gate)

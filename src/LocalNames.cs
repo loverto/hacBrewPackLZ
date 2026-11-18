@@ -52,16 +52,19 @@ internal static class LocalNames
     /// <summary>
     /// Where a file this saves goes: the path given if nothing's there, or else the same name with " (2)", " (3)" and on before its
     /// extension. What's there already is somebody's, and may well be what's being read, such as an original game named the way this
-    /// names what it makes. Only a path given exactly (-o) is written over.
+    /// names what it makes. Only a path given exactly (-o) is written over. For a file being renamed, <paramref name="own"/>, its own name is
+    /// as good as free, so one called so already keeps its name, and <paramref name="taken"/> are names already given to others.
     /// </summary>
-    public static string FreePath(string path)
+    public static string FreePath(string path, string? own = null, ISet<string>? taken = null)
     {
         string folder = Path.GetDirectoryName(Path.GetFullPath(path))!;
         string stem = Path.GetFileNameWithoutExtension(path), extension = Path.GetExtension(path);
         for (int copy = 1; copy <= MostCopies; copy++)
         {
             string candidate = copy == 1 ? path : Path.Combine(folder, $"{stem} ({copy}){extension}");
-            if (!File.Exists(candidate) && !Directory.Exists(candidate))
+            if (own is not null && PathComparer.Equals(Path.GetFullPath(candidate), Path.GetFullPath(own)))
+                return candidate;
+            if (!File.Exists(candidate) && !Directory.Exists(candidate) && taken?.Contains(candidate) != true)
                 return candidate;
         }
         throw new ToolException($"'{folder}' has {MostCopies} files called '{stem}' already, with a number after it. Delete some, or choose another NSP folder");

@@ -49,6 +49,8 @@ internal sealed partial class Tui
         EditOption,
         ReportSaid,
         AskAboutProblems,
+        /// <summary>Rename the file or Rename ticked, asked first: Y renames, Esc keeps the names.</summary>
+        Rename,
     }
 
     private readonly Session _session = new();
@@ -66,6 +68,9 @@ internal sealed partial class Tui
     private int _promptRow;
     private int _menuSelected;
     private int _menuFirst;
+    /// <summary>What renaming the game the pointer's on and the ticked games comes to, worked out as the menu opens, and what's being asked about.</summary>
+    private IReadOnlyList<(string From, string To)> _renameOne = [], _renameTicked = [], _renaming = [];
+    private string? _renameOnly;
     private string? _message;
     private int _selected;
     /// <summary>The game the pointer was on when the view changed, and the line of the list it was on, to find it again in the new view.</summary>
@@ -555,6 +560,8 @@ internal sealed partial class Tui
                 return [("U", "Untick them"), ("R", "Repack them too"), ("Esc", "Cancel")];
             case Prompt.Menu:
                 return [("Enter", "Choose"), ("Esc", "Close")];
+            case Prompt.Rename:
+                return [("Esc", Session.KeepNames(_renaming.Count)), ("Y", "Rename")];
         }
 
         if (ListCount(s) == 0)
@@ -605,6 +612,9 @@ internal sealed partial class Tui
             }
             if (onGame && s.Rows[_selected].OutputPath is { } made)
                 game.Add(new("F", "Show in folder", () => Explorer.Show(made)));
+            // Only for a copy made here whose name isn't the one File names gives it.
+            if (onGame && _renameOne.Count > 0)
+                game.Add(new("", "Rename the file", () => AskToRename(key)));
             game.Add(new("Del", "Remove it from the list", () => HandleTitlesKey(new ConsoleKeyInfo('\0', ConsoleKey.Delete, false, false, false))));
             groups.Add(new MenuGroup("This game", game));
         }
@@ -619,6 +629,8 @@ internal sealed partial class Tui
                 some.Add(new("", "Analyze them again", () => _session.AnalyzeAgain()));
             }
             some.Add(new("T", ticked == s.Rows.Length ? "Untick all" : "Tick all", () => _session.SelectAll(ticked != s.Rows.Length)));
+            if (ticked > 0 && _renameTicked.Count > 0)
+                some.Add(new("", "Rename ticked", () => AskToRename(null)));
             if (ticked > 0)
                 some.Add(new("", "Remove them from the list", _session.RemoveTicked));
             groups.Add(new MenuGroup(ticked == 1 ? "The ticked game" : ticked > 1 ? $"The {ticked} ticked games" : "Ticked games", some));
@@ -637,6 +649,15 @@ internal sealed partial class Tui
             new("", "About", () => OpenHelp("About")),
         ]));
         return groups;
+    }
+
+    /// <summary>Asks before renaming the game with this key, or the ticked games, with the first file's old name and new.</summary>
+    private void AskToRename(string? only)
+    {
+        _renaming = _session.RenamePlan(only);
+        _renameOnly = only;
+        if (_renaming.Count > 0)
+            _prompt = Prompt.Rename;
     }
 
     /// <summary>Starts a job on the ticked games, which shows on the list, or says why it didn't start.</summary>
@@ -1001,6 +1022,12 @@ internal sealed partial class Tui
                 return [.. Wrapped(OptionCatalog.ProblemsQuestion, width, Sgr.Strong), .. Wrapped(OptionCatalog.ProblemsExplained, width, Sgr.Dim)];
             case Prompt.Menu:
                 return [""];
+            case Prompt.Rename:
+            {
+                var (from, to) = _renaming[0];
+                return [.. Wrapped(Session.RenameQuestion(_renaming.Count), width, Sgr.Strong), .. Wrapped(Path.GetFileName(from), width, Sgr.Dim),
+                    .. Wrapped($"to {Path.GetFileName(to)}", width, Sgr.Dim)];
+            }
             case Prompt.NoUpdate:
             {
                 int count = _session.TickedWithoutUpdate().Length;
@@ -1751,6 +1778,8 @@ internal sealed partial class Tui
         lines.Add(("", UiLevel.Info));
         Paragraph("Left and right go between To do, Done and Everything. Enter opens the Details of the game the pointer's on, with what can be done to it: L looks inside it, E extracts it, and V checks it for damage. D shows the log of the last job, and O the options. Everything else is under More, M: what to do with the ticked games, sending games to a Switch, and this help. The letter beside each one also works by itself.");
         lines.Add(("", UiLevel.Info));
+        Paragraph("For a copy this app made whose name isn't the one File names gives it, More has Rename the file, and Rename ticked does the same for the ticked games. Y renames, and Esc keeps the name.");
+        lines.Add(("", UiLevel.Info));
         foreach (var topic in Help.Topics)
         {
             lines.Add((topic.Title, UiLevel.Heading));
@@ -1909,6 +1938,12 @@ internal sealed partial class Tui
                     _session.Settings.AnswerAboutProblems(key.Key == ConsoleKey.Y);
                     _prompt = Prompt.None;
                 }
+                return;
+            case Prompt.Rename:
+                if (key.Key == ConsoleKey.Y)
+                    _session.Rename(_renameOnly);
+                if (key.Key is ConsoleKey.Y or ConsoleKey.N or ConsoleKey.Escape)
+                    _prompt = Prompt.None;
                 return;
             case Prompt.NoUpdate:
                 if (key.Key == ConsoleKey.U)
@@ -2151,6 +2186,8 @@ internal sealed partial class Tui
             case ConsoleKey.M:
                 _prompt = Prompt.Menu;
                 _menuSelected = _menuFirst = 0;
+                _renameOne = _selected < snapshot.Rows.Length ? _session.RenamePlan(snapshot.Rows[_selected].Key) : [];
+                _renameTicked = _session.RenamePlan();
                 break;
             case ConsoleKey.X:
                 _session.RemoveAll();

@@ -88,6 +88,7 @@ internal static class Program
         CheckDlcInGameFile(keys, settings);
         CheckCompressedAgain(keys, settings);
         CheckNameTicks(keys, settings);
+        CheckRename(keys, settings);
 
         var session = new Session();
         Ui.Sink = session;
@@ -401,8 +402,32 @@ internal static class Program
     private static string Step(Session session, Random random, ref int jobs)
     {
         var rows = session.Snapshot().Rows;
-        switch (random.Next(13))
+        switch (random.Next(14))
         {
+            case 13:
+            {
+                // A part of a file name ticked off or on, then a copy this run made renamed to match: never a file it was given.
+                string[] parts = ["--noidinname", "--noversioninname", "--nodlccountinname", "--nolz4inname"];
+                string flag = parts[random.Next(parts.Length)];
+                Set(session, flag, session.Settings.Get(flag) == "1" ? "" : "1");
+                // Read again, as the next time it opens, so a game compressed this run is its copy rather than its original.
+                session.ReloadKeys();
+                WaitUntilIdle(session);
+                string made = Path.GetFullPath(Path.Combine(s_work, "out")) + Path.DirectorySeparatorChar;
+                var ours = session.Snapshot().Rows.Where(r => session.RenamePlan(r.Key) is [var one] && Path.GetFullPath(one.From).StartsWith(made, StringComparison.OrdinalIgnoreCase)).ToList();
+                if (ours.Count == 0)
+                    return $"{flag} changed, no copy to rename";
+                var renaming = ours[random.Next(ours.Count)];
+                var (from, to) = session.RenamePlan(renaming.Key)[0];
+                bool renamed = session.Rename(renaming.Key);
+                WaitUntilIdle(session);
+                // Another copy of the same game, such as one repacked from it, can be what the row goes by now, and be offered in turn.
+                var after = session.RenamePlan(renaming.Key);
+                Report($"renaming {renaming.Name}'s copy gives it the name File names gives it, and it isn't offered again",
+                    renamed && File.Exists(to) && !File.Exists(from) && !after.Any(p => LocalNames.PathComparer.Equals(Path.GetFullPath(p.From), Path.GetFullPath(to))),
+                    $"renamed {renamed}, {Path.GetFileName(from)} to {Path.GetFileName(to)}, {(File.Exists(to) ? "there" : "not there")}; then {string.Join("; ", after)}");
+                return $"{flag} changed, renamed {renaming.Name}'s copy";
+            }
             case 10:
                 session.BackToList();
                 return "back to the list";
@@ -914,6 +939,132 @@ internal static class Program
                 $"compressed {madeIt}, view {after.ShowingJob}, " + string.Join("; ", after.Rows.Select(r => $"{r.Name} {r.State} {r.OutputPath ?? "no output"}")));
             session.Dispose();
             Ui.Token = CancellationToken.None;
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("HACBREWPACKLZ_SETTINGS", settings);
+        }
+    }
+
+    /// <summary>
+    /// Rename the file: this tool's copy gets the name File names gives it, in its own folder, and the list follows it, ticks and all, as a
+    /// fresh session shows. One that has that name isn't offered, and neither is an original. A name another file has gets " (2)", and that file
+    /// is left as it was. A file that can't be renamed keeps its name, and its row says why. The same as the Switch (app_test's RENAME). Runs in
+    /// sessions and settings of its own, on copies it makes.
+    /// </summary>
+    private static void CheckRename(string keys, string settings)
+    {
+        string? inputs = Environment.GetEnvironmentVariable("HBP_TEST_DLC_INPUTS");
+        if (string.IsNullOrEmpty(inputs))
+        {
+            Console.WriteLine("skipped: renaming copies, as HBP_TEST_DLC_INPUTS isn't set");
+            return;
+        }
+        string folder = Path.Combine(s_work, "rename");
+        string own = Path.Combine(folder, "settings.txt");
+        Directory.CreateDirectory(folder);
+        Environment.SetEnvironmentVariable("HACBREWPACKLZ_SETTINGS", own);
+        File.WriteAllLines(own, ["welcomed=1", $"--keyset={keys}", "--noautoupdate=1", "--minsaving=Off"]);
+        try
+        {
+            Session Open(string games)
+            {
+                var session = new Session();
+                Ui.Sink = session;
+                session.AddInputs([games]);
+                WaitUntilIdle(session);
+                session.SetView(GamesShown.Everything);
+                return session;
+            }
+            void Close(Session session)
+            {
+                session.Dispose();
+                Ui.Token = CancellationToken.None;
+            }
+            // A copy made here, as converting names it, then given a name of someone's choosing.
+            string MadeAs(string games, string name)
+            {
+                Directory.CreateDirectory(games);
+                Ui.Sink = new QuietSink();
+                string made;
+                using (var set = TitleSet.Load([Path.Combine(inputs, "base.nsp")], s_keyset!))
+                    made = new TitleConverter(Options.Parse(["--nspdir", games]), s_keyset!).Run(set.Jobs[0], set).path;
+                File.Move(made, Path.Combine(games, name));
+                return Path.GetFileName(made);
+            }
+            string Names(string games) => string.Join(", ", Directory.GetFiles(games).Select(Path.GetFileName).Order());
+
+            // An original game isn't offered: it isn't this tool's to rename.
+            var original = new Session();
+            Ui.Sink = original;
+            original.AddInputs([Path.Combine(inputs, "base.nsp")]);
+            WaitUntilIdle(original);
+            original.SetView(GamesShown.Everything);
+            var originalRow = original.Snapshot().Rows.FirstOrDefault();
+            Report("an original isn't offered for renaming", originalRow is not null && original.RenamePlan(originalRow.Key).Count == 0 && original.RenamePlan().Count == 0,
+                originalRow is null ? "no row" : string.Join("; ", original.RenamePlan(originalRow.Key)));
+            Close(original);
+
+            // A copy named by hand: renamed to the name File names gives it, still ticked by hand, and then it isn't offered again. A copy found in
+            // a folder starts unticked, so the tick is one that was kept.
+            string games = Path.Combine(folder, "games");
+            string expected = MadeAs(games, "Copy named by hand.nsp");
+            var session = Open(games);
+            var row = session.Snapshot().Rows.FirstOrDefault();
+            var plan = row is null ? [] : session.RenamePlan(row.Key);
+            Report("Rename the file offers a copy the name File names gives it, in its own folder",
+                plan.Count == 1 && Path.GetFileName(plan[0].From) == "Copy named by hand.nsp" && plan[0].To == Path.Combine(games, expected),
+                string.Join("; ", plan) + $"; expected {expected}");
+            if (row is not null && !row.Selected)
+                session.Toggle(row);
+            bool renamed = row is not null && session.Rename(row.Key);
+            WaitUntilIdle(session);
+            var after = session.Snapshot().Rows.FirstOrDefault(r => r.Key == row?.Key);
+            Report("it renames the copy to that name, and the list follows it, ticked as it was",
+                renamed && Names(games) == expected && after is { Selected: true } && after.Files.All(f => Path.GetFileName(f) == expected),
+                $"renamed {renamed}; {Names(games)}; {(after is null ? "no row" : $"{(after.Selected ? "ticked" : "unticked")}, {string.Join(", ", after.Files.Select(Path.GetFileName))}")}");
+            Report("and then it isn't offered again", after is not null && session.RenamePlan(after.Key).Count == 0 && session.RenamePlan().Count == 0,
+                after is null ? "no row" : string.Join("; ", session.RenamePlan(after.Key)));
+            var shown = session.Snapshot();
+            Close(session);
+            var fresh = Open(games);
+            var again = fresh.Snapshot();
+            Close(fresh);
+            Report("after renaming, a fresh session shows the same", again.Rows.Length == shown.Rows.Length
+                && again.Rows.Zip(shown.Rows).All(p => p.First.Key == p.Second.Key && p.First.Detail == p.Second.Detail && p.First.IsCompressed == p.Second.IsCompressed
+                    && p.First.Files.SequenceEqual(p.Second.Files, StringComparer.OrdinalIgnoreCase)),
+                string.Join(" | ", shown.Rows.Select(r => $"{r.Name}: {r.Detail}, {string.Join(", ", r.Files.Select(Path.GetFileName))}")) + " / "
+                + string.Join(" | ", again.Rows.Select(r => $"{r.Name}: {r.Detail}, {string.Join(", ", r.Files.Select(Path.GetFileName))}")));
+
+            // The name it gets is taken: it gets " (2)", and the file that has it stays as it was. Held open by another program, it can't be
+            // renamed: it keeps its name, and its row says why, until it's free.
+            string taken = Path.Combine(folder, "taken");
+            MadeAs(taken, "Copy named by hand.nsp");
+            File.WriteAllText(Path.Combine(taken, expected), "somebody else's file");
+            string second = Path.GetFileNameWithoutExtension(expected) + " (2).nsp";
+            session = Open(taken);
+            row = session.Snapshot().Rows.FirstOrDefault(r => !r.IsFolder);
+            plan = row is null ? [] : session.RenamePlan(row.Key);
+            Report("a name another file has is offered with (2)", plan.Count == 1 && Path.GetFileName(plan[0].To) == second, string.Join("; ", plan));
+            using (File.Open(Path.Combine(taken, "Copy named by hand.nsp"), FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                if (row is not null)
+                    session.Rename(row.Key);
+                WaitUntilIdle(session);
+            }
+            var failed = session.Snapshot().Rows.FirstOrDefault(r => r.Key == row?.Key);
+            Report("a file that can't be renamed keeps its name, and its row says why",
+                File.Exists(Path.Combine(taken, "Copy named by hand.nsp")) && failed is { State: RowState.Failed, Failure: { Length: > 0 } },
+                $"{Names(taken)}; {failed?.State} {failed?.Failure}");
+            bool renamedAgain = row is not null && session.Rename(row.Key);
+            WaitUntilIdle(session);
+            var done = session.Snapshot().Rows.FirstOrDefault(r => r.Key == row?.Key);
+            Report("once it's free, it's renamed with (2), the file that had the name is untouched, and the row no longer says it failed",
+                renamedAgain && Names(taken) == string.Join(", ", new[] { expected, second }.Order()) && File.ReadAllText(Path.Combine(taken, expected)) == "somebody else's file"
+                && done is { State: not RowState.Failed, Failure: null },
+                $"renamed {renamedAgain}; {Names(taken)}; {done?.State} {done?.Failure}");
+            Report("and then it isn't offered again", row is not null && session.RenamePlan(row.Key).Count == 0, row is null ? "no row" : string.Join("; ", session.RenamePlan(row.Key)));
+            Close(session);
         }
         finally
         {

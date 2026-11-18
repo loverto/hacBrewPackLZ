@@ -492,6 +492,60 @@ def check_nsp_folder(keys, work, settings, source):
                 subprocess.run(['taskkill', '/PID', str(console.host.pid), '/F'], capture_output=True, stdin=subprocess.DEVNULL)
 
 
+def check_rename(keys, work, settings):
+    """M's This game has Rename the file for a copy made here whose name isn't what File names gives it, here without the title ID. It asks
+    first, Y renames and Esc keeps the name, and the file then has the name File names gives it."""
+    made = [f for f in os.listdir(work) if f.endswith('[LZ4].nsp')]
+    if not made:
+        report('a compressed game to rename', False, str(os.listdir(work)))
+        return
+    folder = os.path.join(work, 'rename')
+    os.makedirs(folder, exist_ok=True)
+    copy = os.path.join(folder, 'Copy named by hand.nsp')
+    shutil.copyfile(os.path.join(work, made[0]), copy)
+    expected = re.sub(r'\[[0-9A-Fa-f]{16}\]', '', made[0])
+    with open(settings, 'w', encoding='utf-8') as f:
+        f.write('--noautoupdate=1\nwelcomed=1\nproblemsasked=1\n--noidinname=1\n')
+    console = Console(TOOL, keys, [])
+    try:
+        console.resize(900, 500)
+        console.wait_for('Drop game files or folders', 10)
+        time.sleep(0.5)
+        console.type(f'"{copy}"')
+        listed = console.wait_for('Everything 1', 30)
+        time.sleep(1)
+        console.type('m')
+        report('M has Rename the file for a copy whose name File names would change', listed and console.wait_for('Rename the file', 3),
+               ' / '.join(r for r in console.rows() if r))
+        # It has no key of its own, so the pointer goes down to it.
+        for _ in range(15):
+            if any(re.search(r'►\s+Rename the file', r) for r in console.rows()):
+                break
+            console.press('down')
+            time.sleep(0.2)
+        console.press('enter')
+        report('it asks first, with the old name and the new, Esc keeping the name and Y renaming it',
+               console.wait_for('Rename this file?', 3) and console.wait_for('Copy named by hand.nsp', 1) and console.wait_for(expected, 1)
+               and console.wait_for(chip('Esc', 'Keep the name'), 1) and console.wait_for(chip('Y', 'Rename'), 1), ' / '.join(r for r in console.rows() if r))
+        none_cut(console, 'the question about renaming')
+        console.shot('rename_question')
+        console.type('y')
+        report('Y renames the file to the name File names gives it', wait_until(lambda: os.listdir(folder) == [expected], 10), str(os.listdir(folder)))
+        console.type('q')
+        deadline = time.time() + 10
+        while console.alive() and time.time() < deadline:
+            time.sleep(0.2)
+    finally:
+        kernel32.CloseHandle(console.output)
+        kernel32.CloseHandle(console.input)
+        kernel32.FreeConsole()
+        subprocess.run(['taskkill', '/PID', str(console.pid), '/F'], capture_output=True, stdin=subprocess.DEVNULL)
+        try:
+            console.host.wait(10)
+        except subprocess.TimeoutExpired:
+            subprocess.run(['taskkill', '/PID', str(console.host.pid), '/F'], capture_output=True, stdin=subprocess.DEVNULL)
+
+
 def main():
     global TOOL, SHOTS
     sys.stdout.reconfigure(encoding='utf-8', errors='replace')
@@ -648,6 +702,8 @@ def main():
         report("M opens the menu, with the pages of the Switch's + menu side by side", console.wait_for('This game', 3) and console.wait_for('The list', 1)
                and console.wait_for('Check it for damage', 1) and console.wait_for('Check for a new version', 1), ' / '.join(console.rows()))
         report('taking a game off the list is in the words the Windows app and Android use', console.wait_for('Remove it from the list', 1),
+               ' / '.join(console.rows()))
+        report("an original game isn't offered for renaming", not any('Rename the file' in r or 'Rename ticked' in r for r in console.rows()),
                ' / '.join(console.rows()))
         rows = check_layout(console, 'menu', ['hacBrewPackLZ', 'Check it for damage'])
         labels = ['Details', 'Look inside', 'Extract it', 'Check it for damage', 'Remove it from the list', 'Extract them', 'Check them for damage', 'Add a path',
@@ -877,6 +933,7 @@ def main():
             print(f'window closed {time.time() - started:.1f} s after the program ended')
         check_asked_once(keys, work, settings)
         check_nsp_folder(keys, work, settings, source)
+        check_rename(keys, work, settings)
         if more:
             check_notes_room(keys, work, settings, source, more)
         if failures and SHOTS and os.path.exists(screen_log):

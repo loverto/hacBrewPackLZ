@@ -685,6 +685,9 @@ public sealed class MainActivity : Activity
             items.Add(0, 4, 0, "Extract this game");
             items.Add(0, 5, 0, "Check this game for damage");
         }
+        // Only for a copy made here whose name isn't the one File names gives it.
+        if (free && _session.RenamePlan(row.Key).Count > 0)
+            items.Add(0, 7, 0, "Rename the file");
         if (free)
             items.Add(0, 6, 0, "Remove it from the list");
         menu.MenuItemClick += (_, e) =>
@@ -697,10 +700,26 @@ public sealed class MainActivity : Activity
                 case 4: _session.Extract(row.Key); break;
                 case 5: _session.Check(row.Key); break;
                 case 6: _session.Remove(row); break;
+                case 7: AskToRename(this, _session, row.Key); break;
             }
         };
         menu.Show();
         return true;
+    }
+
+    /// <summary>Rename the file, for the game with this key, or Rename ticked: the first file's old name and new, asked first.</summary>
+    internal static void AskToRename(Activity activity, Session session, string? only)
+    {
+        var plan = session.RenamePlan(only);
+        if (plan.Count == 0)
+            return;
+        var (from, to) = plan[0];
+        new AlertDialog.Builder(activity)
+            .SetTitle(Session.RenameQuestion(plan.Count))!
+            .SetMessage($"{System.IO.Path.GetFileName(from)}\n\u2192 {System.IO.Path.GetFileName(to)}")!
+            .SetNegativeButton(Session.KeepNames(plan.Count), (_, _) => { })!
+            .SetPositiveButton("Rename", (_, _) => session.Rename(only))!
+            .Show();
     }
 
     /// <summary>Ticks or unticks a game, from its tick box in the list.</summary>
@@ -753,6 +772,8 @@ public sealed class MainActivity : Activity
             items.Add(0, 3, 0, $"Extract {games}");
             items.Add(0, 4, 0, $"Check {games} for damage");
             items.Add(0, 5, 0, ticked == 1 ? "Analyze it again" : "Analyze them again");
+            if (_session.RenamePlan().Count > 0)
+                items.Add(0, 7, 0, "Rename ticked");
             items.Add(0, 6, 0, ticked == 1 ? "Remove it from the list" : "Remove them from the list");
         }
         menu.MenuItemClick += (_, e) =>
@@ -764,6 +785,7 @@ public sealed class MainActivity : Activity
                 case 4: _session.Check(); break;
                 case 5: _session.AnalyzeAgain(); break;
                 case 6: _session.RemoveTicked(); break;
+                case 7: AskToRename(this, _session, null); break;
             }
         };
         menu.Show();

@@ -61,6 +61,8 @@ SWP_NOZORDER = 4
 SWP_NOACTIVATE = 0x10
 VK_ESCAPE = 0x1B
 VK_END = 0x23
+VK_UP = 0x26
+VK_DOWN = 0x28
 VK_RETURN = 0x0D
 IDOK = 1
 IDCANCEL = 2
@@ -1120,6 +1122,46 @@ def walk_pick_compressed(tool, keys, work):
     shutil.rmtree(alone, ignore_errors=True)
 
 
+def walk_rename(tool, keys, work):
+    """Rename the file, in a game's right click menu: a copy made here, named by hand, gets the name File names gives it, once Yes is answered."""
+    made = [f for f in os.listdir(work) if '[LZ4]' in f and f.endswith('.nsp')]
+    if not made:
+        report('a compressed game to rename', False, 'compressing made none')
+        return
+    folder = os.path.join(work, 'rename')
+    os.makedirs(folder, exist_ok=True)
+    copy = os.path.join(folder, 'Copy named by hand.nsp')
+    shutil.copyfile(os.path.join(work, made[0]), copy)
+    # Given by itself, so it's on To do, which the list opens on, ready to send.
+    process, window = open_gui(tool, keys, [copy])
+    if not window:
+        report('the main window opens with a copy to rename', False)
+        return
+    layout = Layout(window)
+    wait_until(lambda: layout.text('info_0') is not None, 15)
+    time.sleep(1)
+    _, top, _, h = layout.where('info_0')
+    user32.PostMessageW(window, WM_RBUTTONUP, 0, lparam(layout.size[0] // 3, top + h // 2))
+    popup = find(POPUP_CLASS, '', 3)
+    report('a right click on a copy opens its menu', bool(popup))
+    if popup:
+        shot(popup, 'game_menu_copy')
+        # Rename the file is the one before the last, Remove it from the list: down past the end, then up one.
+        for _ in range(20):
+            user32.PostMessageW(popup, WM_KEYDOWN, VK_DOWN, 0)
+        user32.PostMessageW(popup, WM_KEYDOWN, VK_UP, 0)
+        user32.PostMessageW(popup, WM_KEYDOWN, VK_RETURN, 0)
+        question = find('#32770', 'hacBrewPackLZ', 5)
+        said = dialog_text(question) if question else ''
+        report('Rename the file asks first, with the old name and the new', 'Rename this file?' in said and 'Copy named by hand.nsp' in said and made[0] in said, said)
+        if question:
+            shot(question, 'rename_question')
+            user32.PostMessageW(question, WM_COMMAND, IDYES, 0)
+        report('and Yes renames the file to the name File names gives it', wait_until(lambda: os.listdir(folder) == [made[0]], 10), str(os.listdir(folder)))
+    report('closes after renaming', finish(process, window))
+    shutil.rmtree(folder, ignore_errors=True)
+
+
 def walk_no_keys(tool, nsp, work):
     write_settings('--keyset=' + os.path.join(work, 'no such file.keys'))
     process, window = open_gui(tool, work, [nsp])
@@ -1178,6 +1220,7 @@ def main():
         walk_compress(tool, keys, nsp)
         walk_failed(tool, keys, source, work)
         walk_pick_compressed(tool, keys, work)
+        walk_rename(tool, keys, work)
         walk_minimum(tool, keys, nsp)
         walk_themes(tool, keys, nsp)
         walk_measuring(tool, keys, large, work)

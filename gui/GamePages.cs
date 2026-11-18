@@ -90,6 +90,8 @@ internal sealed class DetailsPage : Page
         var items = new List<(string, char, Action)>();
         if (Row(_session.Snapshot()) is { OutputPath: { } output })
             items.Add(("Show in folder", Glyph.FolderOpen, () => Explorer.Show(output)));
+        if (_session.RenamePlan(_key).Count > 0)
+            items.Add(("Rename the file", Glyph.Rename, () => Window.AskToRename(_key)));
         items.Add(("Remove it from the list", Glyph.Close, () =>
         {
             if (Row(_session.Snapshot()) is { } row)
