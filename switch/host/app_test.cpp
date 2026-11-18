@@ -1901,6 +1901,33 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         report("an analyzed copy's answer goes with it to its new name, so it isn't analyzed again",
                hadAnswer && names() == expected && analyses == 1, format("%s; %s; analyzed %d times", outcome.c_str(), names().c_str(), analyses));
 
+        // A copy in a file of another kind, here an NSZ, keeps its name, as the names File names gives are NSPs'.
+        fresh();
+        copyAs(from + "/base.nsp", "Copy named by hand.nsz");
+        withApp([&](App& app, Person& person) {
+            std::string offered = renameOffered(app, person);
+            report("a copy in an NSZ isn't offered for renaming", offered.empty() && listed(app).find("Copy named by hand.nsz") != std::string::npos, offered + listed(app));
+        });
+
+        // The system saying the card's file system is damaged stops Rename ticked at the first file, saying what to do, and the other file
+        // isn't gone on to.
+        fresh();
+        copyAs(from + "/base.nsp", "Copy named by hand.nsp");
+        copyAs(nsps[0], "Another copy.nsp");
+        _putenv_s("HBP_TEST_PROBLEM", "damaged rename");
+        withApp([&](App& app, Person& person) {
+            if (app.snapshot().tickHint == "Tick all")
+                person.press(ButtonY);
+            std::string outcome = renameWith(app, person, "Rename ticked", asked);
+            int lines = 0;
+            for (size_t at = outcome.find(" | "); at != std::string::npos; at = outcome.find(" | ", at + 1))
+                lines++;
+            report("a damaged file system stops Rename ticked at the first file, saying what to do",
+                   outcome.rfind("Stopped: a damaged file system |", 0) == 0 && lines == 1 && outcome.find("H2testw") != std::string::npos &&
+                   names() == "Another copy.nsp, Copy named by hand.nsp", outcome + "; " + names());
+        });
+        _putenv_s("HBP_TEST_PROBLEM", "");
+
         // The card turns the rename down, or won't say whether the new name is free.
         for (const char* refused : {"HBP_TEST_REFUSE_RENAME", "HBP_TEST_REFUSE"}) {
             fresh();

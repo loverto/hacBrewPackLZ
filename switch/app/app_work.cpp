@@ -1898,6 +1898,9 @@ std::string App::copyNameLocked(const Row& row) {
     // A PC's files are the PC's to rename, an extracted game is a folder, and a game card's game isn't a file.
     if (row.tab != TabFiles || !row.extracted.empty() || row.overInstalled || row.mainFile.empty() || remote::isRemote(row.mainFile) || isCardPath(row.mainFile))
         return {};
+    // File names gives NSPs' names, and an XCI, NSZ or XCZ renamed to one would say it's something it isn't.
+    if (!endsWithNoCase(row.mainFile, ".nsp"))
+        return {};
     auto file = _fileIndex.find(row.mainFile);
     if (file == _fileIndex.end())
         return {};
@@ -1986,8 +1989,14 @@ void App::rename(const std::vector<std::string>& keys) {
             return;
         }
         try {
+            // For the tests, the system saying the card's file system is damaged, as it does on a failing card.
+            if (const char* test = getenv("HBP_TEST_PROBLEM"); test && std::string(test) == "damaged rename")
+                throw DamagedFileSystem("Couldn't rename '" + from + "' (2002-4690)");
             sys::renameFile(from, to);
         } catch (const ToolError& e) {
+            // A damaged file system goes on as it is, as it stops the job with what to do about it (workThrough).
+            if (saysFileSystemDamaged(e))
+                throw;
             // What came of it says why in a few plain words, as "The SD card was busy. Try again." for a refusal, and the card's own words go in
             // the log. What has no plain words is said as it is.
             std::string why = e.what(), plain = plainReason(why);
