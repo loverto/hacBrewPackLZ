@@ -2,6 +2,15 @@
 
 Newest first. Each release's page on [GitLab](https://gitlab.com/ismaellozanoperezserrano/hacbrewpacklz/-/releases) has its downloads.
 
+## 1.5.2, 2026-11-18
+
+- Every compressed game is analyzed for what compressing it again would save, whoever made it. This app's copies made at the chosen level or higher are done without being read.
+- A game its developer or another tool compressed is listed, but only compressed if you tick it, as its updates would then need the original game.
+- File names: tick which parts a name has (title ID, version, how many DLC, [LZ4]), with an example underneath. Names can say how many DLC a file holds.
+- Rename the file and Rename ticked give this app's copies the names the setting gives.
+- This app's copies are recognised by what's inside them, whatever their files are called.
+- Windows app: Look inside and Details scroll with the bar, the wheel and the keys.
+
 ## 1.5.1, 2026-11-16
 
 - Game and DLC in one file, a new setting, on to begin with: a game's DLC go into its new file. Turned off, each DLC gets a file of its own.
