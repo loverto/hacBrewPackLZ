@@ -1292,7 +1292,68 @@ def section_diff():
         ('no romfs', ['--noromfs'], []),
         ('custom key area key', ['--keyareakey', '00112233445566778899AABBCCDDEEFF'], []),
     ]
-    for name, args, _ in scenarios:
+    keys = {}
+    for line in open(KEYS, encoding='ascii', errors='ignore'):
+        if '=' in line:
+            k, v = line.split('=', 1)
+            keys[k.strip().lower()] = v.strip()
+    hk = bytes.fromhex(keys['header_key'])
+
+    def xts(data):
+        out = bytearray()
+        for i in range(0, len(data), 0x200):
+            dec = Cipher(algorithms.AES(hk), modes.XTS((i // 0x200).to_bytes(16, 'big'))).decryptor()
+            out += dec.update(data[i:i + 0x200]) + dec.finalize()
+        return bytes(out)
+
+    def contents(path, others=None):
+        """What an NCA holds whatever its sections' places: a hash of its header with each place counted from the first section, and of
+        each section's decrypted bytes. With where its first section starts, whether everything between the header and it is zeros, and
+        the hash the content meta knows it by. Given the others by those hashes, a meta NCA's records name each by what it holds and its
+        size from its first section, as their IDs and sizes follow from where their sections start, and so do the hashes over the records."""
+        raw = open(path, 'rb').read()
+        h = bytearray(xts(raw[:0xC00]))
+        used = [i for i in range(4) if struct.unpack_from('<II', h, 0x240 + i * 0x10) != (0, 0)]
+        first = min(struct.unpack_from('<I', h, 0x240 + i * 0x10)[0] for i in used) * 0x200
+        generation = max(max(h[0x206], h[0x220]) - 1, 0)
+        kaek = bytes.fromhex(keys[f'key_area_key_application_{generation:02x}'])
+        key = Cipher(algorithms.AES(kaek), modes.ECB()).decryptor().update(bytes(h[0x320:0x330]))
+        sections = b''
+        for i in used:
+            st, en = (x * 0x200 for x in struct.unpack_from('<II', h, 0x240 + i * 0x10))
+            fs = h[0x400 + i * 0x200:0x600 + i * 0x200]
+            data = raw[st:en]
+            if fs[4] == 3:
+                counter = struct.unpack_from('<Q', fs, 0x140)[0].to_bytes(8, 'big') + (st >> 4).to_bytes(8, 'big')
+                data = Cipher(algorithms.AES(key), modes.CTR(counter)).decryptor().update(data)
+            if h[0x205] == 1 and others is not None:
+                # The content meta's one file, past the hash table, with each record's hash, ID and size taken out and named as above.
+                pfs = bytearray(data[struct.unpack_from('<Q', fs, 0x40)[0]:][:struct.unpack_from('<Q', fs, 0x48)[0]])
+                count, table = struct.unpack_from('<II', pfs, 4)
+                cnmt = 0x10 + count * 0x18 + table + struct.unpack_from('<Q', pfs, 0x10)[0]
+                records = cnmt + 0x20 + struct.unpack_from('<H', pfs, cnmt + 0xE)[0]
+                named = b''
+                for r in range(records, records + struct.unpack_from('<H', pfs, cnmt + 0x10)[0] * 0x38, 0x38):
+                    held, start = others.get(bytes(pfs[r:r + 0x20]), (b'none of them', 0))
+                    if pfs[r + 0x20:r + 0x30] != pfs[r:r + 0x10]:
+                        held = b'an ID that is not its hash'
+                    named += held + (int.from_bytes(pfs[r + 0x30:r + 0x36], 'little') - start).to_bytes(8, 'little', signed=True)
+                    pfs[r:r + 0x36] = bytes(0x36)
+                data = bytes(pfs) + named
+                h[0x280 + i * 0x20:0x2A0 + i * 0x20] = bytes(0x20)
+                h[0x408 + i * 0x200:0x428 + i * 0x200] = bytes(0x20)
+            sections += hashlib.sha256(data).digest()
+            struct.pack_into('<II', h, 0x240 + i * 0x10, (st - first) // 0x200, (en - first) // 0x200)
+        struct.pack_into('<Q', h, 0x208, struct.unpack_from('<Q', h, 0x208)[0] - first)
+        return hashlib.sha256(bytes(h)).digest() + sections, first, not any(raw[0xC00:first]), hashlib.sha256(raw).digest()
+
+    def held_in(folder, names):
+        """What each NCA in the folder holds, as contents() says, with the content meta naming the others by what they hold."""
+        paths = [os.path.join(folder, f) for f in names]
+        others = {digest: (held, first) for held, first, _, digest in map(contents, paths)}
+        return [contents(p, others) for p in paths]
+
+    for index, (name, args, _) in enumerate(scenarios):
         d = fresh('diff_' + name.split()[0] + str(abs(hash(name)) % 1000))
         a, b = os.path.join(d, 'hbp'), os.path.join(d, 'mine')
         copy_title(a)
@@ -1306,10 +1367,24 @@ def section_diff():
         after = (sha(os.path.join(b, 'exefs', 'main.npdm')), sha(os.path.join(b, 'control', 'control.nacp')))
         hn = sorted(os.listdir(os.path.join(a, 'hacbrewpack_nca'))) if rc1 == 0 else []
         mn = sorted(os.listdir(os.path.join(b, 'hacbrewpack_nca'))) if rc2 == 0 else []
-        same_bytes = hn == mn and all(sha(os.path.join(a, 'hacbrewpack_nca', f)) == sha(os.path.join(b, 'hacbrewpack_nca', f)) for f in hn)
-        report(f'identical to hacbrewpack: {name}', rc1 == 0 and rc2 == 0 and same_bytes and hn != [], f'{len(hn)} NCAs')
-        if not same_bytes:
-            print('   hbp', hn, '\n   mine', mn, out1[-300:], out2[-300:])
+        # hacBrewPack starts the first section at 0xC00, and this tool at 0x4000, as Nintendo does: the rest is the same.
+        theirs = sorted(held for held, _, _, _ in held_in(os.path.join(a, 'hacbrewpack_nca'), hn))
+        mine = held_in(os.path.join(b, 'hacbrewpack_nca'), mn)
+        same = hn != [] and len(hn) == len(mn) and theirs == sorted(held for held, _, _, _ in mine)
+        laid_out = all(first == 0x4000 and zeros for _, first, zeros, _ in mine)
+        report(f'same headers and sections as hacbrewpack, each first section at 0x4000 after zeros: {name}', rc1 == 0 and rc2 == 0 and same and laid_out,
+               f'{len(hn)} NCAs')
+        if not (same and laid_out):
+            print(f'   {len(hn)} from hacbrewpack, {len(mn)} made, {sum(held in theirs for held, _, _, _ in mine)} the same, first sections at',
+                  [hex(first) for _, first, _, _ in mine], out1[-300:], out2[-300:])
+        if index == 0 and mn:
+            # One byte changed in the program's first section, and it has to show.
+            changed = os.path.join(d, 'changed.nca')
+            program = max(mn, key=lambda f: os.path.getsize(os.path.join(b, 'hacbrewpack_nca', f)))
+            raw = bytearray(open(os.path.join(b, 'hacbrewpack_nca', program), 'rb').read())
+            raw[0x4000] ^= 1
+            write(changed, bytes(raw))
+            report('a byte changed in a section makes it differ from hacbrewpack', contents(changed)[0] not in theirs)
         report(f'input untouched: {name}', before == after)
         shutil.rmtree(d, ignore_errors=True)
 
@@ -1324,20 +1399,6 @@ def section_diff():
     before = sha(os.path.join(b, 'exefs', 'main.npdm'))
     rc2, out2 = run([TOOL, '-k', KEYS] + args, cwd=b)
     report('signed build: original main.npdm untouched', before == sha(os.path.join(b, 'exefs', 'main.npdm')))
-
-    keys = {}
-    for line in open(KEYS, encoding='ascii', errors='ignore'):
-        if '=' in line:
-            k, v = line.split('=', 1)
-            keys[k.strip().lower()] = v.strip()
-    hk = bytes.fromhex(keys['header_key'])
-
-    def xts(data):
-        out = bytearray()
-        for i in range(0, len(data), 0x200):
-            dec = Cipher(algorithms.AES(hk), modes.XTS((i // 0x200).to_bytes(16, 'big'))).decryptor()
-            out += dec.update(data[i:i + 0x200]) + dec.finalize()
-        return bytes(out)
 
     def program_nca(root):
         ncas = os.path.join(root, 'hacbrewpack_nca')
