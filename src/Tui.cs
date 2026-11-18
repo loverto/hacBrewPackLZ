@@ -1112,7 +1112,7 @@ internal sealed partial class Tui
         // Games a first look isn't sure of aren't ticked, and may save more than it seems: a thorough analysis reads them in full, and ticks the
         // ones worth it.
         // On Done with nothing ticked, what compressing them came to, as on the Switch and in the Windows app.
-        int compressed = s.View == GamesShown.Done && s.Job is null ? s.Rows.Count(r => r.IsCompressed || r.IsDone(BatchMode.Convert)) : 0;
+        int compressed = s.View == GamesShown.Done && s.Job is null ? s.CompressedCount : 0;
         if (compressed > 0 && !s.Rows.Any(r => r.Selected))
         {
             long freedAll = s.Rows.Sum(r => r.State == RowState.Done && r.OutputBytes < r.InputBytes ? r.InputBytes - r.OutputBytes : r.Freed);
