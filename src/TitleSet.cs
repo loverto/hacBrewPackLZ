@@ -334,7 +334,7 @@ internal sealed class TitleSet : IDisposable
             {
                 var control = item.Meta.Records.FirstOrDefault(r => r.Type == Cnmt.ContentTypeControl);
                 if (control is not null)
-                    original = CopyMark.InControl(OpenContent(item, control))?.OriginalBytes ?? 0;
+                    original = CopyMark.InControl(OpenContent(item, control), item.Meta.TitleId)?.OriginalBytes ?? 0;
             }
             catch (Exception e) when (e is ToolException or IOException or CryptographicException)
             {
@@ -853,7 +853,7 @@ internal sealed class TitleSet : IDisposable
         try
         {
             var control = copy.Meta.Records.FirstOrDefault(r => r.Type == Cnmt.ContentTypeControl);
-            return control is null ? null : CopyMark.InControl(OpenContent(copy, control));
+            return control is null ? null : CopyMark.InControl(OpenContent(copy, control), copy.Meta.TitleId);
         }
         catch (Exception e) when (e is ToolException or IOException or CryptographicException)
         {

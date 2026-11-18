@@ -12,6 +12,9 @@ internal static class FileNames
         string brackets = (parts.TitleId ? $"[{titleId:X16}]" : "") + (parts.Version ? $"[v{version}]" : "")
             + (parts.DlcCount && dlcCount > 0 ? $"[{dlcCount}DLC]" : "") + (parts.Lz4 && compressed ? "[LZ4]" : "");
         string name = LocalNames.ForOutputName(gameName);
-        return (brackets.Length > 0 ? $"{name} {brackets}" : name) + ".nsp";
+        // Windows takes Con.nsp for a device, and ".nsp" is no name at all, so such a name has the title ID whatever's ticked.
+        if (brackets.Length == 0 && (name.Length == 0 || LocalNames.IsDeviceName(name)))
+            brackets = $"[{titleId:X16}]";
+        return string.Join(" ", new[] { name, brackets }.Where(s => s.Length > 0)) + ".nsp";
     }
 }

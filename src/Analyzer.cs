@@ -68,14 +68,17 @@ internal sealed record SizeEstimate(long InputBytes, long OutputBytes, long Marg
     public static SizeEstimate Together(IReadOnlyList<SizeEstimate> each)
     {
         bool compressed = each.Any(e => e.AlreadyCompressed) && each.All(e => e.AlreadyCompressed || e.RomFsBytes == 0);
+        var again = compressed ? each : each.Where(e => !e.AlreadyCompressed).ToList();
         // With a packed part, what's installed as it is: each packed part unpacked, and the rest as it is, as on the Switch.
         bool packed = each.Any(e => e.PackedBytes > 0);
         return new SizeEstimate(each.Sum(e => e.InputBytes), each.Sum(e => e.OutputBytes), (long)Math.Sqrt(each.Sum(e => (double)e.MarginBytes * e.MarginBytes)),
             each.Sum(e => e.RomFsBytes), each.Sum(e => e.RomFsStoredBytes))
         {
             AlreadyCompressed = compressed, Measured = each.Count > 0 && each.All(e => e.Measured), FreedBytes = each.Sum(e => e.FreedBytes),
-            // Any part compressed before makes it so for the whole, as making that part again is what has its updates need the original.
-            WasCompressed = each.Any(e => e.WasCompressed), ByMakers = each.Any(e => e.ByMakers), MadeBy = each.Select(e => e.MadeBy).FirstOrDefault(m => m is not null),
+            // Any part made again that was compressed before makes it so for the whole, as making that part again is what has its updates need
+            // the original. A part left as it is, such as this tool's copy beside a DLC that's to go in its file, doesn't count unless all of
+            // it is left as it is, as on the Switch.
+            WasCompressed = again.Any(e => e.WasCompressed), ByMakers = again.Any(e => e.ByMakers), MadeBy = again.Select(e => e.MadeBy).FirstOrDefault(m => m is not null),
             PackedBytes = packed ? each.Sum(e => e.InputBytes) : 0,
             InstalledBytes = packed ? each.Sum(e => e.PackedBytes > 0 ? e.InstalledBytes : e.InputBytes) : 0,
         };
@@ -306,7 +309,7 @@ internal static class Analyzer
         if (asItIs || IsAlreadyCompressed(job, options))
         {
             return new SizeEstimate(job.InputBytes, job.InputBytes, 0, 0, 0)
-                { AlreadyCompressed = true, Measured = measure, FreedBytes = freed, WasCompressed = true, MadeBy = madeBy };
+                { AlreadyCompressed = true, Measured = measure, FreedBytes = freed, WasCompressed = was, ByMakers = was && !ours, MadeBy = madeBy };
         }
         // Anything else compressed before is worked out as any game is, as made again it can come out smaller: older versions stored what's
         // held more than once each time, and other tools and lower levels pack less tightly.
@@ -412,11 +415,15 @@ internal static class Analyzer
                 : ((gameKept || set.DlcHeld(job.ApplicationId)) && AllCompressedAsItIs(job, options)) || NothingToCompress(job, options));
 
     /// <summary>Whether this part of a game is left as it is, beside the other titles of its game, before anything's made: so its estimate is
-    /// known without reading, as compressing it would leave it.</summary>
-    public static bool KnownAsItIs(TitleJob job, IEnumerable<TitleJob> titles, TitleSet set, Options options)
+    /// known without reading, as compressing it would leave it. What a row comes to keeps this tool's copy of the game as it is when its file is
+    /// only made again to hold its DLC, or to give a DLC a file of its own: what that comes to is the DLC's, as on the Switch (workOutRow).</summary>
+    /// <param name="dlcWithoutFile">The row has a DLC with no file of its own beside this tool's copy of its game (TitleRow.DlcWithoutFile).</param>
+    public static bool KnownAsItIs(TitleJob job, IEnumerable<TitleJob> titles, TitleSet set, Options options, bool dlcWithoutFile = false)
     {
-        bool gameKept = titles.Any(g => g.IsBaseGame && g.ApplicationId == job.ApplicationId && StaysAsItIs(g, options, false, false, false, false, set));
-        return options.Compress && StaysAsItIs(job, options, false, false, false, gameKept, set);
+        bool GameKept(TitleJob game) => StaysAsItIs(game, options, dlcWithoutFile, false, false, false, set)
+            || (game.DlcNotInFile && options.Compress && game.Update is null && AllCompressed(game.Contents, options) && CopyMark.In(game) is { } mark && mark.SavesNothingAt(options));
+        bool gameKept = titles.Any(g => g.IsBaseGame && g.ApplicationId == job.ApplicationId && GameKept(g));
+        return options.Compress && (job.IsBaseGame ? GameKept(job) : StaysAsItIs(job, options, false, dlcWithoutFile && set.HasNoFileOfItsOwn(job), false, gameKept, set));
     }
 
     /// <summary>The same for a title's contents as they are, with no update: every part compressing would compress is compressed already.</summary>
@@ -467,7 +474,7 @@ internal static class Analyzer
             folders.Add(options.LogoDir);
         folders.Add(options.ControlDir);
 
-        long output = program + RomFsNcaSize(RomFsBuilder.Build(options.ControlDir, new Dictionary<string, byte[]> { ["control.nacp"] = nacp }).Length);
+        long output = program + RomFsNcaSize(RomFsBuilder.Build(options.ControlDir, Builder.ControlFiles(nacp)).Length);
         int contents = 2;
         foreach (string? folder in new[] { options.HtmlDocDir, options.LegalInfoDir })
         {
@@ -511,7 +518,7 @@ internal static class Analyzer
                 if (estimate.PackedBytes > 0)
                     Ui.Info($"  As a file:  {ProgressReporter.Format(estimate.PackedBytes)}, which installing unpacks to the {ProgressReporter.Format(estimate.InputBytes)} above");
                 // As convert leaves it out, whatever it saves.
-                if (options.Compress && estimate.ByMakers)
+                if (options.Compress && estimate is { ByMakers: true, AlreadyCompressed: false })
                     Ui.Warn($"  Left out:   {TitleRow.UpdatesNeedOriginal}");
                 else if (SavingRule.NotSure(estimate, options))
                     Ui.Info($"  Not sure:   {SavingRule.NotSureNote(options)["not sure yet, ".Length..]}");

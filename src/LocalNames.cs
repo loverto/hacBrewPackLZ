@@ -12,6 +12,9 @@ internal static class LocalNames
         "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
     };
 
+    /// <summary>A name Windows takes for a device, such as Con, in any letters.</summary>
+    public static bool IsDeviceName(string name) => Reserved.Contains(name);
+
     public static StringComparer PathComparer =>
         OperatingSystem.IsLinux() ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase;
 

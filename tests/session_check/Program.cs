@@ -252,6 +252,11 @@ internal static class Program
             ("with no DLC", Name(all, dlc: 0), "Horizon Chase Turbo [01009EA00B714000][v1572864][LZ4].nsp"),
             ("not compressed", Name(all, compressed: false), "Horizon Chase Turbo [01009EA00B714000][v1572864][3DLC].nsp"),
             ("with only how many DLC, and no DLC", Name(new NameParts(false, false, true, false), dlc: 0), "Horizon Chase Turbo.nsp"),
+            // Windows takes a name like Con.nsp for a device, and ".nsp" is no name at all, so those get the title ID.
+            ("for a game called Con, with none of them", FileNames.ForGame("Con", 0x01009EA00B714000, 0, 3, true, new NameParts(false, false, false, false)), "Con [01009EA00B714000].nsp"),
+            ("for a game called lpt9, with only parts that don't apply", FileNames.ForGame("lpt9", 0x01009EA00B714000, 0, 0, false, new NameParts(false, false, true, true)), "lpt9 [01009EA00B714000].nsp"),
+            ("for a game called Console, with none of them", FileNames.ForGame("Console", 0x01009EA00B714000, 0, 3, true, new NameParts(false, false, false, false)), "Console.nsp"),
+            ("for a game whose name is nothing once cleaned, with none of them", FileNames.ForGame(" ... ", 0x01009EA00B714000, 0, 3, true, new NameParts(false, false, false, false)), "[01009EA00B714000].nsp"),
         ];
         foreach (var (said, got, wanted) in cases)
             Report($"a file name {said}: {wanted}", got == wanted, got);
@@ -722,6 +727,67 @@ internal static class Program
             var ticked = Directory.Exists(byHand) ? Directory.GetFiles(byHand) : [];
             Report("and ticked by hand, it makes one file holding the game and the DLC", Holds(ticked) == "a DLC, the game", Holds(ticked));
 
+            // What the PC answers a Switch asking what compressing these files comes to, at level 9 with 64 KB blocks.
+            ulong application;
+            using (var set = TitleSet.Load([files[0]], s_keyset!))
+                application = set.Jobs[0].ApplicationId;
+            string[] Answered(string[] given)
+            {
+                var answers = new SendAnswers(inside => int.TryParse(inside, out int i) && i < given.Length ? given[i] : null, () => s_keyset!);
+                string request = $"9\t65536\t1\t{application:X16}\n" + string.Join("\n", given.Select((_, i) => i.ToString()));
+                var answer = answers.Estimate(request);
+                for (var clock = System.Diagnostics.Stopwatch.StartNew(); !answer.Ready && clock.Elapsed < TimeSpan.FromMinutes(5); answer = answers.Estimate(request))
+                    Thread.Sleep(100);
+                return answer.Done ? System.Text.Encoding.UTF8.GetString(answer.Data).Split(' ') : [];
+            }
+            TitleRow? AnalyzedRow(string given, params string[] more)
+            {
+                File.WriteAllLines(own, ["welcomed=1", $"--keyset={keys}", "--noautoupdate=1", "--minsaving=Off", $"--nspdir={Path.Combine(folder, "analyzed out")}", .. more]);
+                var session = new Session();
+                Ui.Sink = session;
+                session.AddInputs([given]);
+                WaitUntilIdle(session);
+                session.Analyze();
+                WaitUntilIdle(session);
+                var row = Everything(session).FirstOrDefault();
+                session.Dispose();
+                Ui.Token = CancellationToken.None;
+                return row;
+            }
+            DetailsLine? CompressedBefore(TitleRow? r) => r is null ? null
+                : GameDetails.Sections(r, null, null, true).SelectMany(s => s.Lines).FirstOrDefault(l => l.Label == "Compressed before");
+            string Told(TitleRow? r) => r is null ? "no row"
+                : $"\"{r.DetailWithEstimate}\", {(r.IsCompressed ? "" : "not ")}compressed, {(r.Estimate is { WasCompressed: true } ? "" : "not ")}compressed before, game data {r.Estimate?.RomFsBytes}";
+
+            // A game nobody compressed, with a DLC that has nothing to compress: nothing says it was compressed before, on its row, in Details or
+            // to the Switch.
+            string plainDir = Path.Combine(folder, "plain with a small DLC");
+            Directory.CreateDirectory(plainDir);
+            foreach (string each in new[] { files[0], files[2] })
+                File.Copy(each, Path.Combine(plainDir, Path.GetFileName(each)));
+            var plainRow = AnalyzedRow(plainDir);
+            var plainAnswer = Answered(Directory.GetFiles(plainDir));
+            Report("a game nobody compressed, with a DLC that has nothing to compress, isn't said to be compressed before, on its row, in Details or to the Switch",
+                plainRow is { Estimate: { WasCompressed: false, ByMakers: false } } && !plainRow.DetailWithEstimate.Contains(TitleRow.SmallerAgain) && CompressedBefore(plainRow) is null
+                && plainAnswer.Length >= 11 && plainAnswer[10] == "0",
+                $"{Told(plainRow)}; Details {CompressedBefore(plainRow)}; answer {string.Join(' ', plainAnswer)}");
+
+            // The current copy given with a DLC that has game data to compress, not in its file: its file is only made again to hold the DLC, so the
+            // game is kept as it is, isn't read, and nothing says it can be smaller made again, as on the Switch. Only the DLC is analyzed.
+            string keptDir = Path.Combine(folder, "kept for its DLC");
+            Directory.CreateDirectory(keptDir);
+            foreach (string each in Directory.GetFiles(bare).Where(f => Path.GetFileName(f) != Path.GetFileName(files[2])).Append(Path.Combine(inputs, "dlc.nsp")))
+                File.Copy(each, Path.Combine(keptDir, Path.GetFileName(each)));
+            long dlcData;
+            using (var set = TitleSet.Load([Path.Combine(inputs, "dlc.nsp")], s_keyset!))
+                dlcData = Analyzer.Estimate(set.Jobs[0], new Options()).RomFsBytes;
+            var heldForDlc = AnalyzedRow(keptDir);
+            var keptAnswer = Answered(Directory.GetFiles(keptDir));
+            Report("a current copy made again only to hold its DLC keeps its game as it is, unread, and isn't said to be smaller made again",
+                heldForDlc is { IsCompressed: false, Estimate: { WasCompressed: false } } && heldForDlc.Estimate.RomFsBytes == dlcData && !heldForDlc.DetailWithEstimate.Contains(TitleRow.SmallerAgain)
+                && keptAnswer.Length >= 11 && keptAnswer[10] == "0" && keptAnswer[3] == dlcData.ToString(),
+                $"{Told(heldForDlc)}, the DLC's game data {dlcData}; answer {string.Join(' ', keptAnswer)}");
+
             // Turned off, Game and DLC in one file lets the copy be done, as its DLC would get a file of its own, and turned on again it's to do.
             File.WriteAllLines(own, ["welcomed=1", $"--keyset={keys}", "--noautoupdate=1", $"--nspdir={Path.Combine(folder, "flip")}"]);
             var flip = new Session();
@@ -823,6 +889,28 @@ internal static class Program
             Report("a file named with [LZ4] that this app didn't make isn't taken for a copy",
                 apartDecoy.ToDoCount == 1 && apart4 is { IsCompressed: false } && !apart4.Files.Any(f => Path.GetDirectoryName(f) == decoyDir), $"{apartDecoy.ToDoCount} to do, {Said(apart4)}");
 
+            // Off, an older copy whose other DLC is only inside its merged original: compressing only gives that DLC a file of its own, so the game
+            // is kept as it is, and nothing says it can be smaller made again, as on the Switch.
+            string olderGame = Path.Combine(folder, "older game");
+            Ui.Sink = new QuietSink();
+            Environment.SetEnvironmentVariable("HBP_TEST_MADE_BY", "1.4.3");
+            try
+            {
+                using var set = TitleSet.Load(files[..2], s_keyset!);
+                new TitleConverter(Options.Parse(["--nspdir", olderGame]), s_keyset!).Run(set.Jobs[0], set);
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable("HBP_TEST_MADE_BY", null);
+            }
+            string olderGameApart = Path.Combine(folder, "older merged apart");
+            Directory.CreateDirectory(olderGameApart);
+            foreach (string each in Directory.GetFiles(olderGame).Concat(Directory.GetFiles(older)).Append(Path.Combine(inputs, "merged.nsp")))
+                File.Copy(each, Path.Combine(olderGameApart, Path.GetFileName(each)));
+            var olderApartRow = AnalyzedRow(olderGameApart, "--separatedlc=1");
+            Report("off, an older copy that only gives its other DLC a file of its own keeps its game as it is, and isn't said to be smaller made again",
+                olderApartRow is { DlcWithoutFile: true, Estimate.RomFsBytes: 0 } && !olderApartRow.DetailWithEstimate.Contains(TitleRow.SmallerAgain), Told(olderApartRow));
+
             // A file where NSPs go that another program holds open for itself alone can't be told from a copy that's there: compressing says so
             // and writes nothing. One held open for reading only is read like any other and paired by what's in it.
             string heldDir = Path.Combine(folder, "held");
@@ -860,6 +948,45 @@ internal static class Program
             Report("and one held open for reading only is read and paired by what's in it",
                 sharedShown.ToDoCount == 0 && sharedRow is { IsCompressed: true } && !sharedShown.Issues.Any(i => i.Paths.Any(p => p.EndsWith("read only.nsp"))),
                 $"{sharedShown.ToDoCount} to do, {Said(sharedRow)}, {sharedShown.Issues.Length} issues");
+
+            // Closed, Compress pressed again goes ahead, with nothing else done first. The file is read before anything's written: here it's this
+            // app's copy of one of the two games, which isn't made again, and the other game is made.
+            string retryIn = Path.Combine(folder, "retry"), retryOut = Path.Combine(folder, "retry out");
+            Directory.CreateDirectory(retryIn);
+            File.Copy(files[0], Path.Combine(retryIn, Path.GetFileName(files[0])));
+            string? otherGame = s_inputs.FirstOrDefault(f => Path.GetFileName(f).StartsWith("Shared Pieces Test", StringComparison.Ordinal) && f.Contains("[BASE]"));
+            Report("the checker's inputs have Shared Pieces Test's base game", otherGame is not null);
+            if (otherGame is not null)
+                File.Copy(otherGame, Path.Combine(retryIn, Path.GetFileName(otherGame)));
+            Ui.Sink = new QuietSink();
+            string heldCopy = Path.Combine(retryOut, "someone has this open.nsp");
+            using (var set = TitleSet.Load([files[0]], s_keyset!))
+                File.Move(new TitleConverter(Options.Parse(["--nspdir", retryOut]), s_keyset!).Run(set.Jobs[0], set).path, heldCopy);
+            File.WriteAllLines(own, ["welcomed=1", $"--keyset={keys}", "--noautoupdate=1", "--minsaving=Off", $"--nspdir={retryOut}"]);
+            var retrying = new Session();
+            Ui.Sink = retrying;
+            string? refused;
+            int whileHeld;
+            using (new FileStream(heldCopy, FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                retrying.AddInputs([retryIn]);
+                WaitUntilIdle(retrying);
+                retrying.SetView(GamesShown.Everything);
+                retrying.Compress();
+                WaitUntilIdle(retrying);
+                refused = retrying.Snapshot().Summary;
+                whileHeld = Directory.GetFiles(retryOut).Length;
+            }
+            retrying.BackToList();
+            bool retried = retrying.Compress();
+            WaitUntilIdle(retrying);
+            string? after = retrying.Snapshot().Summary;
+            retrying.Dispose();
+            Ui.Token = CancellationToken.None;
+            var retryMade = Directory.GetFiles(retryOut).Select(Path.GetFileName).ToArray();
+            Report("held, compressing is refused and writes nothing; closed, Compress pressed again goes ahead, and the game the file is a copy of isn't made again",
+                whileHeld == 1 && refused?.Contains("open in another program") == true && retried && retryMade.Length == 2 && after?.Contains("open in another program") == false,
+                $"while held: {whileHeld} files, \"{refused}\"; then {(retried ? "" : "not ")}started, {string.Join(", ", retryMade)}, \"{after}\"");
 
             // DLC without their game that have nothing to compress go into one file as they are, and opened again with it, they're done.
             string small2 = Path.Combine(inputs, "dlc_small2.nsp");
@@ -1027,6 +1154,12 @@ internal static class Program
             Report("Rename the file offers a copy the name File names gives it, in its own folder",
                 plan.Count == 1 && Path.GetFileName(plan[0].From) == "Copy named by hand.nsp" && plan[0].To == Path.Combine(games, expected),
                 string.Join("; ", plan) + $"; expected {expected}");
+            // With the options unreadable, a name still has every part, as File names starts.
+            session.Settings.Set("--level", "not a level");
+            var unread = row is null ? [] : session.RenamePlan(row.Key);
+            session.Settings.Set("--level", "");
+            Report("with the options unreadable, Rename the file still gives a name with every part", unread.Count == 1 && unread[0].To == Path.Combine(games, expected),
+                string.Join("; ", unread) + $"; expected {expected}");
             if (row is not null && !row.Selected)
                 session.Toggle(row);
             bool renamed = row is not null && session.Rename(row.Key);
@@ -1250,6 +1383,32 @@ internal static class Program
                 twelveRow is { IsCompressed: true, Estimate: null } && twelveDone.DoneCount == 1 && !twelveRow.DetailWithEstimate.Contains("smaller made again"),
                 Said(twelveRow));
 
+            // A copy whose mark names another game, as an edited one's can: the mark says nothing about this game, which is analyzed as any
+            // compressed game is, and what it says the game came to isn't taken either.
+            Environment.SetEnvironmentVariable("HBP_TEST_MARK_FOR", "0100ABCD56780000");
+            string foreign;
+            try
+            {
+                foreign = Copy("another game's mark", game, null);
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable("HBP_TEST_MARK_FOR", null);
+            }
+            CopyMark? written, taken;
+            using (var set = TitleSet.Load(Directory.GetFiles(foreign), s_keyset!))
+            {
+                written = CopyMark.InControl(set.Jobs[0].Contents.First(c => c.Type == Cnmt.ContentTypeControl).Primary);
+                taken = CopyMark.In(set.Jobs[0]);
+            }
+            long summarized;
+            using (var opened = TitleSet.OpenOnly(Directory.GetFiles(foreign), s_keyset!))
+                summarized = opened.Summarize().First(t => t.Type == Cnmt.MetaApplication).OriginalBytes;
+            Close(Listed(foreign, true, out var foreignRow, out _));
+            Report("a copy whose mark names another game is analyzed, and what the mark says isn't taken",
+                written is { TitleId: 0x0100ABCD56780000 } && taken is null && summarized == 0 && foreignRow is { IsCompressed: false, Estimate: { AlreadyCompressed: false, WasCompressed: true } },
+                $"the mark names {written?.TitleId:X16}, {(taken is null ? "isn't" : "is")} taken, summarized as {summarized} before; {Said(foreignRow)}");
+
             // A game its developer compressed, as far as its headers say: compressed with a key generation this tool never uses, at level 1
             // with 4 KB blocks so making it again saves something.
             string developer = Path.Combine(folder, "developer");
@@ -1388,6 +1547,8 @@ internal static class Program
             Report("several older copies come out Done, each with a figure, unless made again they're smaller",
                 games.Count >= 3 && all.Length == games.Count && all.All(Fits) && libraryDone.DoneCount >= 2,
                 $"{games.Count} copies, {libraryDone.DoneCount} under Done: " + string.Join("; ", all.Select(r => $"{r.Name} {Said(r)}")));
+            Report("Done's summary counts them as compressed, with what they freed", libraryDone.DoneCount >= 2 && libraryDone.CompressedCount == libraryDone.DoneCount,
+                $"{libraryDone.CompressedCount} counted of {libraryDone.DoneCount} under Done");
             // With no minimum, compressing them without analyzing first reads each before writing, and makes again only what saves something.
             nsp = Path.Combine(folder, "library out");
             var unread = Listed(library, false, out _, out _, "--minsaving=Off");

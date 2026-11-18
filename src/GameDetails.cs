@@ -104,7 +104,7 @@ internal static class GameDetails
         // Who compressed it before, which only Details and the log say: its row says what to do.
         if (estimate is { WasCompressed: true } && !row.IsDone(BatchMode.Convert))
         {
-            string again = row.AgainNote.Length > 0 ? row.AgainNote : estimate.ByMakers ? TitleRow.UpdatesNeedOriginal : "";
+            string again = row.AgainNote.Length > 0 ? row.AgainNote : estimate is { ByMakers: true, AlreadyCompressed: false } ? TitleRow.UpdatesNeedOriginal : "";
             doing.Lines.Add(new("Compressed before", $"By {Analyzer.Maker(estimate.ByMakers, estimate.MadeBy)}",
                 again.Length > 0 ? char.ToUpperInvariant(again[0]) + again[1..] : ""));
         }

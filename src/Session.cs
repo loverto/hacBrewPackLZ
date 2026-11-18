@@ -75,8 +75,12 @@ internal sealed record TitleRow(string Key, string Name, string Detail, long Inp
     /// compressing gives one with Game and DLC in one file off. Until then it's to do, whatever that saves.</summary>
     public bool DlcWithoutFile { get; init; }
 
+    /// <summary>This tool's copy of its game, whose file is made again to hold a DLC of it that's here, as on the Switch: what it comes to keeps
+    /// the copy as it is, and ticked, its file is made.</summary>
+    public bool DlcNotInFile { get; init; }
+
     /// <summary>There's nothing for compressing to do: it already was, or all of it is stored that way.</summary>
-    public bool IsCompressed => !DlcWithoutFile && (AlreadyCompressed || Estimate?.AlreadyCompressed == true);
+    public bool IsCompressed => !DlcWithoutFile && !DlcNotInFile && (AlreadyCompressed || Estimate?.AlreadyCompressed == true);
 
     /// <summary>Whether jobs include this title. Everything starts out included.</summary>
     public bool Selected { get; init; } = true;
@@ -223,6 +227,10 @@ internal sealed record SessionSnapshot(
     public bool ShowingJob => Job is not null;
 
     public int CountOf(GamesShown view) => view switch { GamesShown.Done => DoneCount, GamesShown.Everything => EverythingCount, _ => ToDoCount };
+
+    /// <summary>How many of the rows shown Done's summary counts as compressed, in every version: a copy that says what compressing it freed
+    /// counts, even when it's settled as nothing to gain, as the Switch's overview counts it.</summary>
+    public int CompressedCount => Rows.Count(r => r.IsCompressed || r.IsDone(BatchMode.Convert) || r.Freed > 0);
 
     public bool IsBusy => Activity != SessionActivity.Idle;
 
@@ -780,7 +788,9 @@ internal sealed class Session : IUiSink, IDisposable
         string? reason = !options.Compress && row.Estimate is { } grown && Grows(grown) ? $"would grow by {-grown.SavedFraction * 100:0}%, as compression is off"
             : !options.Compress && NothingToGainRepacked(row) && !PickedOnItsOwnLocked(row) ? "nothing to gain: no update to make part of it"
             : row.Estimate is not { } estimate || notSure || row.DlcWithoutFile ? null
-            : !SavingRule.WorthCompressing(estimate, options) ? (SavingRule.UnderMinimum(estimate, options) ? "not worth it: " : "") + SavingRule.Reason(estimate, options) : null;
+            : !SavingRule.WorthCompressing(estimate, options) ? (SavingRule.UnderMinimum(estimate, options) ? "not worth it: " : "")
+                // Made again only to put its DLC in its file, it saves nothing, as on the Switch.
+                + SavingRule.Reason(row.DlcNotInFile ? estimate with { AlreadyCompressed = false } : estimate, options) : null;
         // One its developer or another tool compressed, which its headers say, is listed with what it saves, and ticked only by hand, as its
         // updates would then need the original game: before it's analyzed too.
         bool theirs = options.Compress && row.ByMakers;
@@ -882,10 +892,21 @@ internal sealed class Session : IUiSink, IDisposable
             return false;
         return Begin(SessionActivity.Compressing, () => ShowJobLocked(SessionActivity.Compressing, rows), () =>
         {
-            // A file where NSPs go that another program has open may be a copy of a game here, which this would then make again beside it.
-            string? held;
+            // A file where NSPs go that another program has open may be a copy of a game here, which this would then make again beside it. Once
+            // it's closed, the list is read again with it before anything's made, so pressing Compress again is all it takes.
+            List<string> wasHeld;
             lock (_gate)
-                held = _heldCopies.FirstOrDefault();
+                wasHeld = _heldCopies;
+            string? held = wasHeld.FirstOrDefault(IsHeld);
+            if (held is null && wasHeld.Count > 0)
+            {
+                ReadInputs();
+                lock (_gate)
+                {
+                    held = _heldCopies.FirstOrDefault();
+                    rows = rows.Select(r => _rows.FirstOrDefault(now => now.Key == r.Key)).OfType<TitleRow>().ToList();
+                }
+            }
             if (held is not null)
                 throw new ToolException($"'{Path.GetFileName(held)}' is open in another program. Close it, then try again.");
             var options = Settings.ToOptions(OptionUse.Convert);
@@ -1054,7 +1075,7 @@ internal sealed class Session : IUiSink, IDisposable
     {
         if (row.IsFolder)
             return Analyzer.EstimateBuild(FolderOptions(row));
-        return SizeEstimate.Together(jobs.Select(job => Analyzer.Estimate(job, options, Analyzer.KnownAsItIs(job, jobs, _set!, options))).ToList()).AsInstalled();
+        return SizeEstimate.Together(jobs.Select(job => Analyzer.Estimate(job, options, Analyzer.KnownAsItIs(job, jobs, _set!, options, row.DlcWithoutFile))).ToList()).AsInstalled();
     }
 
     /// <summary>The same from reading all of it: exactly, for a game under 1 GB, as its files come, the same as on the Switch.</summary>
@@ -1063,7 +1084,7 @@ internal sealed class Session : IUiSink, IDisposable
         if (row.IsFolder)
             return Analyzer.EstimateBuild(FolderOptions(row).MeasuringGameOf(row.InputBytes), measure: true);
         var measuring = options.MeasuringGameOf(row.FileBytes);
-        return SizeEstimate.Together(jobs.Select(job => Analyzer.Measure(job, measuring, Analyzer.KnownAsItIs(job, jobs, _set!, options))).ToList()).AsInstalled();
+        return SizeEstimate.Together(jobs.Select(job => Analyzer.Measure(job, measuring, Analyzer.KnownAsItIs(job, jobs, _set!, options, row.DlcWithoutFile))).ToList()).AsInstalled();
     }
 
     /// <summary>How a game folder is built: with what's chosen for compression and where NSPs go.</summary>
@@ -1452,7 +1473,7 @@ internal sealed class Session : IUiSink, IDisposable
         var renames = new List<(string Key, string From, string To)>();
         if (_set is null || _activity is not (SessionActivity.Idle or SessionActivity.Measuring))
             return renames;
-        var parts = TryReadOptions()?.Name ?? new NameParts();
+        var parts = TryReadOptions()?.Name ?? new NameParts(true, true, true, true);
         var taken = new HashSet<string>(LocalNames.PathComparer);
         foreach (var row in only is null ? ListRowsLocked().Where(r => r.Selected) : _rows.Where(r => r.Key == only))
         {
@@ -1726,11 +1747,7 @@ internal sealed class Session : IUiSink, IDisposable
             try
             {
                 // One another program holds open can't be told from a copy that's there, so it's brought in, to be said as a file that couldn't be opened.
-                try
-                {
-                    using var _ = File.Open(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                }
-                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                if (IsHeld(file))
                 {
                     held.Add(file);
                     return true;
@@ -1747,6 +1764,24 @@ internal sealed class Session : IUiSink, IDisposable
                 // Damaged, or needing keys it hasn't got: it isn't something this made.
                 return false;
             }
+        }
+    }
+
+    /// <summary>Another program has the file open for itself alone, so it can't be read. One that's gone isn't held.</summary>
+    private static bool IsHeld(string file)
+    {
+        try
+        {
+            using var _ = File.Open(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            return false;
+        }
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return false;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return true;
         }
     }
 
@@ -1884,6 +1919,7 @@ internal sealed class Session : IUiSink, IDisposable
                     Notes = rowNotes,
                     AlreadyCompressed = compressed,
                     DlcWithoutFile = withoutFile,
+                    DlcNotInFile = copy,
                     Smaller = smaller,
                     ByMakers = byMakers,
                     AgainNote = theirs ? TitleRow.UpdatesNeedOriginal : "",
@@ -1896,7 +1932,7 @@ internal sealed class Session : IUiSink, IDisposable
                 if (!CompressingLocked() && NothingToGainRepacked(row) && !PickedOnItsOwnLocked(row))
                     row = row with { Selected = false, BelowMinimum = "nothing to gain: no update to make part of it" };
                 if (previous.TryGetValue(key, out var known))
-                    row = known with { Name = row.Name, Detail = row.Detail, ShortDetail = row.ShortDetail, InputBytes = row.InputBytes, PackedBytes = row.PackedBytes, Files = paths, Icon = row.Icon, Notes = rowNotes, AlreadyCompressed = compressed, DlcWithoutFile = withoutFile, Smaller = row.Smaller, ByMakers = byMakers };
+                    row = known with { Name = row.Name, Detail = row.Detail, ShortDetail = row.ShortDetail, InputBytes = row.InputBytes, PackedBytes = row.PackedBytes, Files = paths, Icon = row.Icon, Notes = rowNotes, AlreadyCompressed = compressed, DlcWithoutFile = withoutFile, DlcNotInFile = copy, Smaller = row.Smaller, ByMakers = byMakers };
                 _rows.Add(row);
                 _jobs[key] = jobs;
             }

@@ -44,8 +44,7 @@ internal sealed class Builder
         using (_nsp = new NspWriter(nspPath, contentCount))
         {
             records.Add(new ContentRecord(WriteProgramNca(titleId, npdm, signer, ref summary), Cnmt.ContentTypeProgram));
-            records.Add(new ContentRecord(WriteRomFsNca("Control", NcaContentType.Control, _options.ControlDir, titleId,
-                new Dictionary<string, byte[]> { ["control.nacp"] = nacp }), Cnmt.ContentTypeControl));
+            records.Add(new ContentRecord(WriteRomFsNca("Control", NcaContentType.Control, _options.ControlDir, titleId, ControlFiles(nacp)), Cnmt.ContentTypeControl));
             if (_options.HtmlDocDir is { } html)
                 records.Add(new ContentRecord(WriteRomFsNca("HtmlDoc", NcaContentType.Manual, html, titleId, null), Cnmt.ContentTypeHtmlDocument));
             if (_options.LegalInfoDir is { } legal)
@@ -100,7 +99,11 @@ internal sealed class Builder
         return _nsp.EndNca(builder, NcaContentType.Program, titleId, signer);
     }
 
-    private NcaInfo WriteRomFsNca(string label, NcaContentType type, string directory, ulong titleId, IReadOnlyDictionary<string, byte[]>? replacements)
+    /// <summary>What the control folder's files are built with: the name and icons patched in, and without the mark of a copy it was extracted
+    /// from, which would say what that copy was made at. The Switch builds it the same way.</summary>
+    public static Dictionary<string, byte[]?> ControlFiles(byte[] nacp) => new() { ["control.nacp"] = nacp, [CopyMark.FileName] = null };
+
+    private NcaInfo WriteRomFsNca(string label, NcaContentType type, string directory, ulong titleId, IReadOnlyDictionary<string, byte[]?>? replacements)
     {
         var sections = new NcaSection?[] { NcaSections.RomFs(RomFsBuilder.Build(directory, replacements), !_options.Plaintext, null) };
         return _nsp.WriteNca(_writer, label, type, titleId, sections, null);

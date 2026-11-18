@@ -35,7 +35,9 @@ internal sealed record CopyMark(string MadeBy, long OriginalBytes, ulong TitleId
         string madeBy = Environment.GetEnvironmentVariable("HBP_TEST_MADE_BY") is { Length: > 0 } test ? test : AppInfo.Version;
         long original = In(job) is { } before ? before.OriginalBytes
             : Analyzer.IsMadeByThisTool(job) ? Analyzer.UnpackedBytes(job, options) : InstalledBytes(job);
-        return new CopyMark(madeBy, original, job.Main.Meta.TitleId, options.Level, options.BlockSize);
+        // For the tests, a mark that names another game, as an edited copy's can.
+        ulong title = Environment.GetEnvironmentVariable("HBP_TEST_MARK_FOR") is { Length: > 0 } other ? Convert.ToUInt64(other, 16) : job.Main.Meta.TitleId;
+        return new CopyMark(madeBy, original, title, options.Level, options.BlockSize);
     }
 
     /// <summary>What the game takes installed as it is: its contents as the content meta has them, whatever they're packed in, and those of the
@@ -68,10 +70,14 @@ internal sealed record CopyMark(string MadeBy, long OriginalBytes, ulong TitleId
 
     /// <summary>The mark in a game's control data, if it has one for this game.</summary>
     public static CopyMark? In(TitleJob job) =>
-        job.Contents.Where(c => c.Type == Cnmt.ContentTypeControl).Select(c => InControl(c.Primary))
-            .FirstOrDefault(m => m is not null && (m.TitleId == 0 || m.TitleId == job.Main.Meta.TitleId));
+        job.Contents.Where(c => c.Type == Cnmt.ContentTypeControl).Select(c => InControl(c.Primary, job.Main.Meta.TitleId))
+            .FirstOrDefault(m => m is not null);
 
-    /// <summary>The mark in a control NCA, if it has one.</summary>
+    /// <summary>The mark in a control NCA, if it has one for this game, as the Switch reads it (parseFor). A mark that doesn't name its game
+    /// counts for any.</summary>
+    public static CopyMark? InControl(NcaFile nca, ulong titleId) => InControl(nca) is { } mark && (mark.TitleId == 0 || mark.TitleId == titleId) ? mark : null;
+
+    /// <summary>The mark in a control NCA, if it has one, whichever game it names.</summary>
     public static CopyMark? InControl(NcaFile nca)
     {
         foreach (var section in nca.Sections)
