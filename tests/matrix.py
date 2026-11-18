@@ -1329,6 +1329,10 @@ def section_diff():
             if h[0x205] == 1 and others is not None:
                 # The content meta's one file, past the hash table, with each record's hash, ID and size taken out and named as above.
                 pfs = bytearray(data[struct.unpack_from('<Q', fs, 0x40)[0]:][:struct.unpack_from('<Q', fs, 0x48)[0]])
+                # The hashes over it, left out of what's compared, have to fit it.
+                block, hashes = struct.unpack_from('<I', fs, 0x28)[0], data[struct.unpack_from('<Q', fs, 0x30)[0]:][:struct.unpack_from('<Q', fs, 0x38)[0]]
+                fits = (hashlib.sha256(bytes(fs)).digest() == h[0x280 + i * 0x20:0x2A0 + i * 0x20] and hashlib.sha256(hashes).digest() == fs[0x08:0x28]
+                        and hashes == b''.join(hashlib.sha256(pfs[o:o + block]).digest() for o in range(0, len(pfs), block)))
                 count, table = struct.unpack_from('<II', pfs, 4)
                 cnmt = 0x10 + count * 0x18 + table + struct.unpack_from('<Q', pfs, 0x10)[0]
                 records = cnmt + 0x20 + struct.unpack_from('<H', pfs, cnmt + 0xE)[0]
@@ -1339,7 +1343,7 @@ def section_diff():
                         held = b'an ID that is not its hash'
                     named += held + (int.from_bytes(pfs[r + 0x30:r + 0x36], 'little') - start).to_bytes(8, 'little', signed=True)
                     pfs[r:r + 0x36] = bytes(0x36)
-                data = bytes(pfs) + named
+                data = bytes(pfs) + named + (b'' if fits else b'hashes that do not fit')
                 h[0x280 + i * 0x20:0x2A0 + i * 0x20] = bytes(0x20)
                 h[0x408 + i * 0x200:0x428 + i * 0x200] = bytes(0x20)
             sections += hashlib.sha256(data).digest()
