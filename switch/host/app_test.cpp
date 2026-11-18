@@ -2562,6 +2562,8 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
                    turnedDown.one && !turnedDown.done && !turnedDown.ticked, turnedDown.said);
             Listed readAfter = oneGame("turned down.nsp", true, "dlcfile_copy_read_after");
             report("and once it's read, the game is done", readAfter.one && readAfter.done && !readAfter.ticked, readAfter.said);
+            // Left on the card, the copy in it would be listed by the tests after this one.
+            sys::removeTree(away);
         }
 
         // The setting is with the others that rarely need changing, and is saved.
@@ -7381,7 +7383,9 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         }
         report("there's only the one log", !sys::exists(root + "/data/log.1.txt") && !sys::exists(root + "/data/log.2.txt") && sys::exists(root + "/data/log.txt"));
 
-        // Left waiting beside where it goes, by a power cut at just the wrong moment.
+        // Left waiting beside where it goes, by a power cut at just the wrong moment. It's whole, as it's only renamed once all of it is written,
+        // unlike the half a file left there just before.
+        writeText(settings, readText(root + "/config/settings.txt"));
         sys::removeFile(root + "/config/settings.txt");
         sys::renameFile(settings, settings + ".new");
         {
