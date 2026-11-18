@@ -206,7 +206,19 @@ internal static class Program
             ("Couldn't write the new copy (2002-3501)", "The console's own storage couldn't be reached. Restart it."),
             ("Couldn't read 'sdmc:/games/Game.nsp' (2002-4687)", "The SD card's file system is damaged. Check it on a PC."),
             ("Couldn't read the installed game (2002-4517)", "Damaged: dump or download it again."),
-            ("Couldn't rename 'sdmc:/games/a.nsp' (2002-0002)", "Something went wrong. The info button says what."),
+            ("Couldn't rename 'sdmc:/games/a.nsp' (2002-0002)", "Another file has that name already. Try again."),
+            // What renaming a file on the PC can meet (Session.Rename), after its own words, with the system's message after them.
+            ("'Copy.nsp' couldn't be renamed to 'Game [v0][LZ4].nsp', as another program has it open: The process cannot access the file because it is being used by another process.",
+             "It's open in another program. Close it, then try again."),
+            ("'Copy.nsp' couldn't be renamed to 'Game [v0][LZ4].nsp', as changing it isn't allowed: Access to the path is denied.",
+             "Changing it isn't allowed. Check it isn't read-only."),
+            ("'Copy.nsp' couldn't be renamed to 'Game [v0][LZ4].nsp', as another file has that name: Cannot create a file when that file already exists.",
+             "Another file has that name already. Try again."),
+            ("'Copy.nsp' couldn't be renamed to 'Game [v0][LZ4].nsp', as its new name is too long: The specified file name or path is too long.",
+             "The new name is too long there. Turn a part off under File names."),
+            ("'Copy.nsp' couldn't be renamed to 'Game [v0][LZ4].nsp', as it isn't there any more: Could not find file 'Copy.nsp'.",
+             "A file it needed isn't there any more."),
+            ("'Copy.nsp' couldn't be renamed to 'Game [v0][LZ4].nsp': The network name cannot be found.", "It couldn't be renamed. The info button says what."),
             ("This console can't start compressed games yet, so nothing was changed. It needs sigpatches, and system version 12.0.0 or newer. The firmware reads /random.bin differently from what was written, so the original stays", "This console can't start compressed games yet."),
             ("This console can't start compressed games yet, so nothing was changed. It needs sigpatches, and system version 12.0.0 or newer. Couldn't mount the test copy (2002-4604)", "This console can't start compressed games yet."),
             ("This console's firmware won't read compressed games, so nothing was changed. It needs firmware 12.0.0 or newer and sigpatches. Couldn't mount the test copy (2002-4604)", "This console can't start compressed games yet."),
@@ -1053,9 +1065,11 @@ internal static class Program
                 WaitUntilIdle(session);
             }
             var failed = session.Snapshot().Rows.FirstOrDefault(r => r.Key == row?.Key);
-            Report("a file that can't be renamed keeps its name, and its row says why",
-                File.Exists(Path.Combine(taken, "Copy named by hand.nsp")) && failed is { State: RowState.Failed, Failure: { Length: > 0 } },
-                $"{Names(taken)}; {failed?.State} {failed?.Failure}");
+            // The list says why in a few plain words, with the error itself behind the info button.
+            string plain = failed?.Failure is { } failure ? Help.PlainReason(failure, "The info button says what.") : "";
+            Report("a file another program has open can't be renamed: it keeps its name, and its row says to close it and try again",
+                File.Exists(Path.Combine(taken, "Copy named by hand.nsp")) && failed is { State: RowState.Failed } && plain == "It's open in another program. Close it, then try again.",
+                $"{Names(taken)}; {failed?.State} {failed?.Failure}; says \"{plain}\"");
             bool renamedAgain = row is not null && session.Rename(row.Key);
             WaitUntilIdle(session);
             var done = session.Snapshot().Rows.FirstOrDefault(r => r.Key == row?.Key);

@@ -58,6 +58,14 @@ internal static class Help
         return Has("file system it was writing to is damaged") ? "The SD card's file system is damaged. Check it on a PC."
             : Has("(2001-0123)") ? "The SD card stopped answering. Open the app again."
             : Has("(2001-0106)") || Has("(2001-0105)") ? "The SD card was busy. Try again."
+            // Renaming a file on the PC (Session.Rename), which says why in its own words before the system's. The Switch says a taken name by its
+            // code, below.
+            : Has("couldn't be renamed") && Has(", as another program has it open:") ? "It's open in another program. Close it, then try again."
+            : Has("couldn't be renamed") && Has(", as changing it isn't allowed:") ? "Changing it isn't allowed. Check it isn't read-only."
+            : Has("couldn't be renamed") && Has(", as another file has that name:") ? "Another file has that name already. Try again."
+            : Has("couldn't be renamed") && Has(", as its new name is too long:") ? "The new name is too long there. Turn a part off under File names."
+            : Has("couldn't be renamed") && Has(", as it isn't there any more:") ? "A file it needed isn't there any more."
+            : Has("couldn't be renamed") ? (whereItSays is null ? "It couldn't be renamed. Try again." : $"It couldn't be renamed. {whereItSays}")
             // Before anything the firmware's own error, which follows, could be taken for. The words before 1.6 too, as a report from an older
             // version still says them.
             : Has("can't start compressed games yet") || Has("firmware won't read compressed games") ? "This console can't start compressed games yet."
@@ -95,6 +103,7 @@ internal static class Help
             string? said = code switch
             {
                 1 => "A file it needed isn't there any more.",
+                2 => "Another file has that name already. Try again.",
                 7 => "A file it needed was in use. Try again.",
                 >= 30 and <= 45 => "There isn't enough free space.",
                 1004 => "This game's ticket is missing.",

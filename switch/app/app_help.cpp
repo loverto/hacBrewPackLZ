@@ -75,6 +75,8 @@ static const char* plainForFileSystemCode(const std::string& failure) {
             continue;
         if (code == 1)
             return "A file it needed isn't there any more.";
+        if (code == 2)
+            return "Another file has that name already. Try again.";
         if (code == 7)
             return "A file it needed was in use. Try again.";
         if (code >= 30 && code <= 45)

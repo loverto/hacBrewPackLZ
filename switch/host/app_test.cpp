@@ -3159,7 +3159,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             {"Couldn't write the new copy (2002-3501)", "The console's own storage couldn't be reached. Restart it."},
             {"Couldn't read 'sdmc:/games/Game.nsp' (2002-4687)", "The SD card's file system is damaged. Check it on a PC."},
             {"Couldn't read the installed game (2002-4517)", "Damaged: dump or download it again."},
-            {"Couldn't rename 'sdmc:/games/a.nsp' (2002-0002)", "Something went wrong. Its details say what."},
+            {"Couldn't rename 'sdmc:/games/a.nsp' (2002-0002)", "Another file has that name already. Try again."},
             {"This console can't start compressed games yet, so nothing was changed. It needs sigpatches, and system version 12.0.0 or newer. The firmware reads /random.bin differently from what was written, so the original stays", "This console can't start compressed games yet."},
             {"This console can't start compressed games yet, so nothing was changed. It needs sigpatches, and system version 12.0.0 or newer. Couldn't mount the test copy (2002-4604)", "This console can't start compressed games yet."},
             {"This console's firmware won't read compressed games, so nothing was changed. It needs firmware 12.0.0 or newer and sigpatches. Couldn't mount the test copy (2002-4604)", "This console can't start compressed games yet."},

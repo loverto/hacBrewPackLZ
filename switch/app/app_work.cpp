@@ -1988,10 +1988,11 @@ void App::rename(const std::vector<std::string>& keys) {
         try {
             sys::renameFile(from, to);
         } catch (const ToolError& e) {
-            if (!refusedBySystem(e.what()))
-                throw;
-            logLine(row.name + ": " + e.what());
-            throw ToolError("The SD card was busy. Try again.");
+            // What came of it says why in a few plain words, as "The SD card was busy. Try again." for a refusal, and the card's own words go in
+            // the log. What has no plain words is said as it is.
+            std::string why = e.what(), plain = plainReason(why);
+            logLine(row.name + ": " + why);
+            throw ToolError(plain.rfind("Something went wrong", 0) == 0 ? why : plain);
         }
         logLine("Renamed " + from + " to " + fileNameOf(to));
         result.outcome = "Renamed";

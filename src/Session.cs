@@ -1502,7 +1502,13 @@ internal sealed class Session : IUiSink, IDisposable
                 }
                 catch (Exception e) when (e is IOException or UnauthorizedAccessException)
                 {
-                    string failure = $"'{Path.GetFileName(from)}' couldn't be renamed to '{Path.GetFileName(to)}': {e.Message}";
+                    // Why, in words the lists turn into a few plain ones (Help.PlainReason), as the system's own message is in its own language.
+                    string? why = e is FileNotFoundException or DirectoryNotFoundException ? "it isn't there any more"
+                        : e is PathTooLongException ? "its new name is too long"
+                        : e is UnauthorizedAccessException ? "changing it isn't allowed"
+                        : (e.HResult & 0xFFFF) is 32 or 33 ? "another program has it open"
+                        : File.Exists(to) || Directory.Exists(to) ? "another file has that name" : null;
+                    string failure = $"'{Path.GetFileName(from)}' couldn't be renamed to '{Path.GetFileName(to)}'{(why is null ? "" : $", as {why}")}: {e.Message}";
                     said.Add(new LogLine(UiLevel.Error, failure));
                     if (index >= 0)
                         _rows[index] = _rows[index] with { State = RowState.Failed, Failure = failure };
