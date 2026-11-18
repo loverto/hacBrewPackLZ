@@ -711,7 +711,8 @@ internal sealed class Session : IUiSink, IDisposable
     /// </summary>
     public void OptionChanged(string flag)
     {
-        if (flag is "--noautoupdate" or ProblemReports.Flag)
+        // The parts of a file name only change what new files are called: what's done stays done, as on the Switch.
+        if (flag is "--noautoupdate" or ProblemReports.Flag or "--noidinname" or "--noversioninname" or "--nodlccountinname" or "--nolz4inname")
             return;
         if (flag == "--showunusable")
         {

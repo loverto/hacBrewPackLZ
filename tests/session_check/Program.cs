@@ -87,6 +87,7 @@ internal static class Program
         s_keyset = Keyset.Load(keys);
         CheckDlcInGameFile(keys, settings);
         CheckCompressedAgain(keys, settings);
+        CheckNameTicks(keys, settings);
 
         var session = new Session();
         Ui.Sink = session;
@@ -872,6 +873,54 @@ internal static class Program
     /// another tool compressed is listed with what it saves and the note about its updates, and is only made again ticked by hand. Several
     /// older copies that save nothing come out under Done, each with a figure. Runs in sessions and settings of its own.
     /// </summary>
+    /// <summary>A tick under File names reaches what converting goes by, and changes nothing else: what a job compressed stays done, the job's
+    /// view stays, and nothing is to do again, as on the Switch.</summary>
+    private static void CheckNameTicks(string keys, string settings)
+    {
+        var ticked = new Settings();
+        ticked.Set("--noidinname", "1");
+        Report("a name tick reaches what converting goes by", !ticked.ToOptions(OptionUse.Convert).Name.TitleId && new Settings().ToOptions(OptionUse.Convert).Name.TitleId);
+
+        string? inputs = Environment.GetEnvironmentVariable("HBP_TEST_DLC_INPUTS");
+        if (string.IsNullOrEmpty(inputs))
+        {
+            Console.WriteLine("skipped: a name tick after a job, as HBP_TEST_DLC_INPUTS isn't set");
+            return;
+        }
+        string folder = Path.Combine(s_work, "name ticks");
+        string own = Path.Combine(folder, "settings.txt");
+        Directory.CreateDirectory(folder);
+        Environment.SetEnvironmentVariable("HACBREWPACKLZ_SETTINGS", own);
+        try
+        {
+            File.WriteAllLines(own, ["welcomed=1", $"--keyset={keys}", "--noautoupdate=1", $"--nspdir={Path.Combine(folder, "out")}", "--minsaving=Off"]);
+            var session = new Session();
+            Ui.Sink = session;
+            session.AddInputs([Path.Combine(inputs, "base.nsp")]);
+            WaitUntilIdle(session);
+            session.SelectAll(true);
+            session.Compress();
+            WaitUntilIdle(session);
+            // Read from the job's view as it's shown, as choosing another view would leave it.
+            var made = session.Snapshot();
+            bool madeIt = made.ShowingJob && made.Rows.Length == 1 && made.Rows.All(r => r.IsDone(BatchMode.Convert));
+            session.Settings.Set("--noidinname", "1");
+            session.Settings.Save();
+            session.OptionChanged("--noidinname");
+            WaitUntilIdle(session);
+            var after = session.Snapshot();
+            Report("a name tick after a job leaves its view, and what it compressed is still done",
+                madeIt && after.ShowingJob && after.Rows.Length == 1 && after.Rows.All(r => r.IsDone(BatchMode.Convert) && r.OutputPath is not null),
+                $"compressed {madeIt}, view {after.ShowingJob}, " + string.Join("; ", after.Rows.Select(r => $"{r.Name} {r.State} {r.OutputPath ?? "no output"}")));
+            session.Dispose();
+            Ui.Token = CancellationToken.None;
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("HACBREWPACKLZ_SETTINGS", settings);
+        }
+    }
+
     private static void CheckCompressedAgain(string keys, string settings)
     {
         string? inputs = Environment.GetEnvironmentVariable("HBP_TEST_DLC_INPUTS");
