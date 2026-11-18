@@ -143,7 +143,7 @@ Run `hacbrewpacklz --help` for all options. The ones added to hacBrewPack's set:
 | `--noversioninname` | Leave the version out of new files' names |
 | `--nodlccountinname` | Leave how many DLC out of new files' names |
 | `--nolz4inname` | Leave `[LZ4]` out of new files' names |
-| `--nocompress` | Plain RomFS, which makes it a repack. Output NCAs are byte-identical to hacBrewPack's |
+| `--nocompress` | Plain RomFS, which makes it a repack. The NCAs hold the same as hacBrewPack's, with each one's data starting at 0x4000, as in Nintendo's |
 | `-o`, `--output` | Exact output path, instead of `--nspdir\<titleid>.nsp` |
 | `--tempdir` | Where a solid NSZ or XCZ goes if it has to be gone back to. Nothing else needs it. Default the output folder |
 | `--titleversion` | Title version in the content meta, in hex |
