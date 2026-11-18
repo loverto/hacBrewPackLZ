@@ -718,6 +718,9 @@ internal static class Program
             Console.WriteLine($"analyzed, the copy's row says \"{analyzed?.DetailWithEstimate}\", {(analyzed?.Selected == true ? "ticked" : "not ticked")}, under {(toDoAfter ? "To do" : "Done")}");
             Report("analyzed, the copy's row has a figure and isn't counted as compressed", analyzed is { IsCompressed: false, Estimate: not null },
                 analyzed is null ? "no row" : $"\"{analyzed.DetailWithEstimate}\"");
+            // Made again only to hold its DLC, it saves nothing, which its row says as the Switch's does.
+            Report("and its row says there's nothing to gain", analyzed?.BelowMinimum == "nothing to gain: it's already as small as it gets",
+                analyzed is null ? "no row" : $"\"{analyzed.BelowMinimum}\"");
             if (analyzed is { Selected: false })
                 judged.Toggle(analyzed);
             judged.Compress();
