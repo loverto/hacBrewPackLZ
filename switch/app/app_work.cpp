@@ -1894,40 +1894,50 @@ std::vector<std::pair<std::string, std::string>> App::renamePlan(const std::vect
     return renamePlanLocked(keys);
 }
 
+std::string App::copyNameLocked(const Row& row) {
+    // A PC's files are the PC's to rename, an extracted game is a folder, and a game card's game isn't a file.
+    if (row.tab != TabFiles || !row.extracted.empty() || row.overInstalled || row.mainFile.empty() || remote::isRemote(row.mainFile) || isCardPath(row.mainFile))
+        return {};
+    auto file = _fileIndex.find(row.mainFile);
+    if (file == _fileIndex.end())
+        return {};
+    const IndexedTitle* game = nullptr;
+    int dlc = 0;
+    for (auto& title : file->second.titles) {
+        if (title.type == Cnmt::MetaApplication && title.id == row.titleId)
+            game = &title;
+        dlc += title.type == Cnmt::MetaAddOnContent && title.linked == row.titleId ? 1 : 0;
+    }
+    // This app's copy, by its headers or its mark, whatever it's called. An original keeps its name, and so does a game with no name. Only a copy
+    // made compressing has a mark, so it was named with [LZ4] whatever compressing is set to now.
+    if (!game || game->name.empty() || !(game->madeHere || game->mark.originalBytes > 0))
+        return {};
+    std::string name = fileNameForGame(game->name, game->id, game->version, dlc, true, NameParts{_settings.nameId, _settings.nameVersion, _settings.nameDlc, _settings.nameLz4});
+    return name == ".nsp" ? std::string() : name;
+}
+
 std::vector<std::pair<std::string, std::string>> App::renamePlanLocked(const std::vector<std::string>& keys) {
     std::vector<std::pair<std::string, std::string>> plan;
-    NameParts parts{_settings.nameId, _settings.nameVersion, _settings.nameDlc, _settings.nameLz4};
     for (auto& key : keys) {
         const Row* row = findLocked(key);
-        // A PC's files are the PC's to rename, an extracted game is a folder, and a game card's game isn't a file.
-        if (!row || row->tab != TabFiles || !row->extracted.empty() || row->overInstalled || row->mainFile.empty() || remote::isRemote(row->mainFile) ||
-            isCardPath(row->mainFile))
+        std::string name = row ? copyNameLocked(*row) : std::string();
+        if (name.empty())
             continue;
-        auto file = _fileIndex.find(row->mainFile);
-        if (file == _fileIndex.end())
-            continue;
-        const IndexedTitle* game = nullptr;
-        int dlc = 0;
-        for (auto& title : file->second.titles) {
-            if (title.type == Cnmt::MetaApplication && title.id == row->titleId)
-                game = &title;
-            dlc += title.type == Cnmt::MetaAddOnContent && title.linked == row->titleId ? 1 : 0;
-        }
-        // This app's copy, by its headers or its mark, whatever it's called. An original keeps its name, and so does a game with no name. Only a
-        // copy made compressing has a mark, so it was named with [LZ4] whatever compressing is set to now.
-        if (!game || game->name.empty() || !(game->madeHere || game->mark.originalBytes > 0))
-            continue;
-        std::string name = fileNameForGame(game->name, game->id, game->version, dlc, true, parts);
-        if (name == ".nsp")
-            continue;
-        // A name another file here has goes on to " (2)" and on, as far as what's known of the files says, and a copy called so already keeps
-        // its name. Renaming asks the card itself.
-        std::string folder = row->mainFile.substr(0, row->mainFile.find_last_of('/')), stem = withoutExtension(name), to;
+        // A name another file in the folder has, in whatever letters, as the card goes by names whatever their letters, goes on to " (2)" and on,
+        // as far as what's known of the files says. A copy called so already keeps its name. Renaming asks the card itself.
+        std::string folder = row->mainFile.substr(0, row->mainFile.find_last_of('/')), inFolder = folder + "/", stem = withoutExtension(name), to;
+        auto known = [&](const std::string& path) {
+            for (auto it = _fileIndex.lower_bound(inFolder); it != _fileIndex.end() && it->first.compare(0, inFolder.size(), inFolder) == 0; ++it) {
+                if (equalsNoCase(it->first, path))
+                    return true;
+            }
+            return false;
+        };
         for (int copy = 1; copy <= 999 && to.empty(); copy++) {
             std::string candidate = joinPath(folder, copy == 1 ? name : format("%s (%d).nsp", stem.c_str(), copy));
             if (equalsNoCase(candidate, row->mainFile))
                 break;
-            if (!_fileIndex.count(candidate))
+            if (!known(candidate))
                 to = candidate;
         }
         if (!to.empty())
@@ -1942,25 +1952,45 @@ std::vector<std::pair<std::string, std::string>> App::renamePlanLocked(const std
 void App::rename(const std::vector<std::string>& keys) {
     bool renamed = false;
     workThrough(keys, "Not renamed", [&](const Row& row, ResultLine& result) {
-        auto plan = renamePlan({row.key});
-        if (plan.empty()) {
-            result.outcome = "Has that name";
+        std::string name;
+        {
+            sys::Lock lock(_mutex);
+            name = copyNameLocked(row);
+        }
+        if (name.empty()) {
+            result.outcome = "Has its name already";
             return;
         }
         sink().progress("Renaming it", 0, 1, 0);
         // A file that's open can't be renamed.
         closeOpenJob();
-        const std::string& from = plan[0].first;
-        std::string to;
+        // The name File names gives it when the card says no file has it, in whatever letters, or with " (2)" and on, as a saved file is, and a
+        // copy called so already keeps its name. What the card turns down, or won't say about, keeps its old name: that's for a moment, and what
+        // the card said goes in the log.
+        const std::string& from = row.mainFile;
+        std::string folder = from.substr(0, from.find_last_of('/')), stem = withoutExtension(name), to;
+        for (int copy = 1; copy <= 999 && to.empty(); copy++) {
+            std::string candidate = joinPath(folder, copy == 1 ? name : format("%s (%d).nsp", stem.c_str(), copy));
+            if (equalsNoCase(candidate, from))
+                break;
+            sys::Presence there = sys::presence(candidate);
+            if (there == sys::Presence::CantTell) {
+                logLine(row.name + ": the card wouldn't say whether " + candidate + " is there already");
+                throw ToolError("The SD card was busy. Try again.");
+            }
+            if (there == sys::Presence::Missing)
+                to = candidate;
+        }
+        if (to.empty()) {
+            result.outcome = "Has its name already";
+            return;
+        }
         try {
-            to = freeOutputPath(from.substr(0, from.find_last_of('/')), fileNameOf(plan[0].second));
             sys::renameFile(from, to);
         } catch (const ToolError& e) {
-            // Turned down, or not told whether the name is free: that's for a moment, and the old name stays. What the card said goes in the log.
-            std::string why = e.what();
-            if (!refusedBySystem(why) && why.find("Try again in a moment") == std::string::npos)
+            if (!refusedBySystem(e.what()))
                 throw;
-            logLine(row.name + ": " + why);
+            logLine(row.name + ": " + e.what());
             throw ToolError("The SD card was busy. Try again.");
         }
         logLine("Renamed " + from + " to " + fileNameOf(to));

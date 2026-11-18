@@ -969,6 +969,8 @@ private:
     /// files, asking the card nothing.
     std::vector<std::pair<std::string, std::string>> renamePlan(const std::vector<std::string>& keys);
     std::vector<std::pair<std::string, std::string>> renamePlanLocked(const std::vector<std::string>& keys);
+    /// The name File names gives a game file's row's file, when that's this app's copy on the SD card or a USB drive. Empty for anything else.
+    std::string copyNameLocked(const Row& row);
     void rename(const std::vector<std::string>& keys);
     void uninstall(const Row& row);
     void deleteFolder(const std::string& path);

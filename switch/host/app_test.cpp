@@ -1859,6 +1859,48 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
                    readText(games + "/" + expected) == "somebody else's file", outcome + "; " + names());
         });
 
+        // A copy saved as "(2)" beside a file with its name in other letters, as the card goes by names whatever their letters: it has its name
+        // already, so it isn't offered, and both files stay as they are.
+        fresh();
+        expected = copyAs(from + "/base.nsp", "Copy named by hand.nsp");
+        std::string kept = expected.substr(0, expected.size() - 4) + " (2).nsp", lower = expected;
+        for (char& c : lower)
+            c = (char)tolower((unsigned char)c);
+        sys::renameFile(games + "/Copy named by hand.nsp", games + "/" + kept);
+        writeText(games + "/" + lower, "somebody else's file");
+        withApp([&](App& app, Person& person) {
+            std::string offered = renameOffered(app, person);
+            report("a copy saved as (2) beside a file with its name in other letters isn't offered, and both stay as they are",
+                   offered.empty() && names() == (kept < lower ? kept + ", " + lower : lower + ", " + kept) && readText(games + "/" + lower) == "somebody else's file",
+                   offered + names());
+        });
+
+        // A copy made at another level is analyzed, and what that found goes with it to its new name: it isn't analyzed again.
+        fresh();
+        {
+            TitleSet set(keyset);
+            set.add(std::make_shared<FileArchive>(from + "/base.nsp"));
+            set.group();
+            ConvertOptions options;
+            options.level = 3;
+            expected = outputFileName(set.jobs.at(0), set, options, 0);
+            NspOutput nsp(games + "/Copy named by hand.nsp", (int)set.jobs.at(0).contents.size(), 0, true);
+            TitleConverter(options, keyset).run(set.jobs.at(0), nsp);
+        }
+        bool hadAnswer = false;
+        std::string outcome;
+        withApp([&](App& app, Person& person) {
+            for (auto& row : app.snapshot().all)
+                hadAnswer = hadAnswer || (row.tab == 1 && row.hasEstimate);
+            outcome = renameWith(app, person, "Rename the file", asked);
+        });
+        std::string logged = readText(root + "/data/log.txt");
+        int analyses = 0;
+        for (size_t at = logged.find("Analyzing LZ Test"); at != std::string::npos; at = logged.find("Analyzing LZ Test", at + 1))
+            analyses++;
+        report("an analyzed copy's answer goes with it to its new name, so it isn't analyzed again",
+               hadAnswer && names() == expected && analyses == 1, format("%s; %s; analyzed %d times", outcome.c_str(), names().c_str(), analyses));
+
         // The card turns the rename down, or won't say whether the new name is free.
         for (const char* refused : {"HBP_TEST_REFUSE_RENAME", "HBP_TEST_REFUSE"}) {
             fresh();
