@@ -6476,7 +6476,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             }
             App::Snapshot asked = app.snapshot();
             report("A on it says why the game won't start, and offers to fix it", asked.dialog.find("won't start as it is") != std::string::npos &&
-                   asked.dialogText.find("1.4.3") != std::string::npos && asked.dialogText.find("Nothing else changes") != std::string::npos, asked.dialog + ": " + asked.dialogText);
+                   asked.dialogText.find("only whole with its update") != std::string::npos && asked.dialogText.find("1.4") == std::string::npos && asked.dialogText.find("Version") == std::string::npos && asked.dialogText.find("Nothing else changes") != std::string::npos, asked.dialog + ": " + asked.dialogText);
             person.shot("real_wont_start_asked");
             // The pointer starts on Fix it.
             person.press(ButtonA);
@@ -6542,7 +6542,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             }
             App::Snapshot asked = app.snapshot();
             report("A on it says what the copy asks for and what the console has", asked.dialogText.find("23.0.0") != std::string::npos &&
-                   asked.dialogText.find("22.5.0") != std::string::npos && asked.dialogText.find("1.4.3") == std::string::npos, asked.dialog + ": " + asked.dialogText);
+                   asked.dialogText.find("22.5.0") != std::string::npos && asked.dialogText.find("1.4.3") == std::string::npos && asked.dialogText.find("nstaller") == std::string::npos, asked.dialog + ": " + asked.dialogText);
             person.shot("real_asks_system_asked");
             person.press(ButtonA);
             person.waitUntilIdle();

@@ -17,17 +17,17 @@ const HelpTopic HelpTopics[] = {
     {"A game won't start",
      "Compressed games need sigpatches, and system version 12.0.0 or newer. Without them, the console says the game is damaged or asks "
      "for a system update.\n\nAn official update installed over a compressed game stops it starting, as an update only fits the "
-     "original game it was made for. That game is on Installed games, to do: compressing it makes the update part of it.\n\nA game "
-     "version 1.4.3 or older made from one that's only whole with its update can ask for an update and not start, though it's whole. "
-     "The overview says so, and Fix there puts it right.\n\nA copy compressed here by version 1.5.0 test 2 or older, of a game an installer "
-     "such as DBI or sphaira had let start on an older system, can ask for a system update. The overview says so too, and Fix puts that "
+     "original game it was made for. That game is on Installed games, to do: compressing it makes the update part of it.\n\nA compressed "
+     "copy of a game that's only whole with its update can ask for an update and not start, though it's whole. "
+     "The overview says so, and Fix there puts it right.\n\nA compressed copy of a game an installer "
+     "had let start on an older system can ask for a system update. The overview says so too, and Fix puts that "
      "right as well.\n\nIf it's none of these, report the problem, with the game and the error code.",
      "a-game-wont-start"},
     {"Updating a compressed game",
      "An update installed over a compressed game stops it starting until it's made part of it, which compressing that game on "
      "Installed games does. Or put the update's file where this app looks, such as the SD card or a PC sharing it, and it's on Game "
      "files as an update for the installed game: X makes it part of the game, compressed. The original game isn't needed, except for "
-     "some games compressed before version 1.5, and for games their developer compressed, such as many newer ones. It says so when it "
+     "some games an older version of this app compressed, and for games their developer compressed, such as many newer ones. It says so when it "
      "is.\n\nTo stop the console updating games by itself, turn off Auto-Update Software in System Settings, under System.",
      "updating-a-game"},
     {"A key is missing",
@@ -167,7 +167,7 @@ std::string withNextStep(const std::string& failure) {
     // "a part", as a game compressed or repacked says when it doesn't have one an update reads, in this wording or the one before 1.5. An update
     // that can't be made part of an installed game says "parts", with what to do already.
     else if (has("doesn't belong to this base game") || has("a part of the original game that the"))
-        next = "If the game was compressed or repacked with an earlier update in it before version 1.5, or its developer compressed it, the original game is needed for this update.";
+        next = "If an older version of this app compressed or repacked the game with an earlier update in it, or its developer compressed it, the original game is needed for this update.";
     else if (has("BKTR") || has("damaged") || has("doesn't match") || has("lies outside the file") || has("cut short"))
         next = "Dump or download it again, and check that an update is for this game's version.";
     else if (has("Something unexpected went wrong"))

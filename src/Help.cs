@@ -23,12 +23,12 @@ internal static class Help
         new("A game won't start",
             "Compressed games need sigpatches, and system version 12.0.0 or newer on the Switch. Without them, the console says the game is damaged or asks for a system update.\n\n" +
             "An official update installed over a compressed game stops it starting, as an update only fits the original game it was made for. The Switch app makes it part of the game, which is on Installed games there, to do. Or remove the update, and give it to this app along with the compressed game.\n\n" +
-            "A game version 1.4.3 or older made from one that's only whole with its update can ask for an update and not start, though it's whole. The Switch app's overview says so, and Fix there puts it right. Or compress the original game and its update again, and install that.\n\n" +
-            "A copy the Switch app compressed in version 1.5.0 test 2 or older, of a game an installer such as DBI or sphaira had let start on an older system, can ask for a system update. The overview says so too, and Fix puts that right as well.\n\n" +
+            "A compressed copy of a game that's only whole with its update can ask for an update and not start, though it's whole. The Switch app's overview says so, and Fix there puts it right. Or compress the original game and its update again, and install that.\n\n" +
+            "A compressed copy of a game an installer had let start on an older system can ask for a system update. The overview says so too, and Fix puts that right as well.\n\n" +
             "If it's none of these, report the problem, with the game and the error code.",
             "a-game-wont-start"),
         new("Updating a compressed game",
-            "An update has to be made part of a compressed game, which this app does. Add the compressed game and the new update here together and compress them, and they come out as one compressed game. On the Switch, the Switch app makes an update part of the installed game, whether it was installed the usual way or sent to it. The original game isn't needed, except for some games compressed before version 1.5, and for games their developer compressed, such as many newer ones. It says so when it is.\n\n" +
+            "An update has to be made part of a compressed game, which this app does. Add the compressed game and the new update here together and compress them, and they come out as one compressed game. On the Switch, the Switch app makes an update part of the installed game, whether it was installed the usual way or sent to it. The original game isn't needed, except for some games an older version of this app compressed, and for games their developer compressed, such as many newer ones. It says so when it is.\n\n" +
             "To stop the console updating games by itself, turn off Auto-Update Software in its System Settings, under System.",
             "updating-a-game"),
         new("A key is missing",

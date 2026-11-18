@@ -8,9 +8,9 @@ Compressed games need **sigpatches**, and **system version 12.0.0 or newer** on 
 
 An official update installed over a compressed game stops it starting, as an update only fits the original game it was made for. On the Switch, that game is on **Installed games**, to do, and compressing it makes the update part of it. Without the Switch app, remove the update with the tool you install games with, and give its file to hacBrewPackLZ with the game (see [Updating a game](#updating-a-game)).
 
-A game that version 1.4.3 or older made from one that's only whole with its update, as many newer eShop games are, can ask for an update and not start, though nothing is missing from it. On the Switch, the overview says how many games won't start as they are, and **Fix** there puts that right in a moment, changing nothing but the console's record of each game. Or compress the original game and its update again with this version, and install that.
+A compressed copy of a game that's only whole with its update, as many newer eShop games are, can ask for an update and not start, though nothing is missing from it. On the Switch, the overview says how many games won't start as they are, and **Fix** there puts that right in a moment, changing nothing but the console's record of each game. Or compress the original game and its update again with this app, and install that.
 
-A copy the Switch app compressed in version 1.5.0 test 2 or older can ask for a system update, when the game had been installed with an installer such as DBI or sphaira that lets games start on an older system than they ask for. Making the copy took the version from the game's files again. The overview counts these with the games that won't start as they are, and **Fix** lowers what each one asks for to the console's own version, again changing nothing but the console's record.
+A compressed copy of a game an installer had let start on an older system can ask for a system update, as the copy asks for the version in the game's files. The overview counts these with the games that won't start as they are, and **Fix** lowers what each one asks for to the console's own version, again changing nothing but the console's record.
 
 If it's neither, [report the problem](#reporting-a-problem), with the game's name and the error code the console shows.
 
@@ -23,7 +23,7 @@ An update has to be made part of a compressed or repacked game, which hacBrewPac
 
 The original game isn't needed, with two exceptions, and hacBrewPackLZ says when it is:
 
-- **A game compressed with an update in it, by a version before 1.5:** give the update that's in it as well, or the original game. Some games still need the original.
+- **A game an older version of this app compressed with an update in it:** give the update that's in it as well, or the original game. Some games still need the original.
 - **A game its developer compressed**, such as many newer ones: give the original game. These are about as small as they get already.
 
 Your save data stays. To stop the console downloading updates by itself, turn off **Auto-Update Software** in the Switch's **System Settings**, under **System**.

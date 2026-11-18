@@ -1610,24 +1610,24 @@ void App::askToFixMarks() {
         // Said for one, and for several each say what they ask for in their own row, so it's the newest the dialog names.
         dialog->paragraphs.push_back(
             one ? format("This copy asks for system version %s, and this console has %s, so the console asks for a system update and won't start it. The "
-                         "installer the game came from had let it start on this console, and making the copy took the version from the game's files again.",
+                         "game started on this console before, but the copy asks for the version in the game's files.",
                          versionName(asked).c_str(), console.c_str())
                 : asksSystem == (int)keys.size()
                 ? format("These copies ask for a newer system version than this console's %s, up to %s, so the console asks for a system update and won't "
-                         "start them. The installer each game came from had let it start on this console, and making the copy took the version from the "
-                         "game's files again.", console.c_str(), versionName(asked).c_str())
+                         "start them. The games started on this console before, but each copy asks for the version in the "
+                         "game's files.", console.c_str(), versionName(asked).c_str())
                 : format("%d of these copies ask for a newer system version than this console's %s, up to %s, so the console asks for a system update. "
-                         "The installer each came from had let it start on this console, and making the copy took the version from the game's files again.",
+                         "The games started on this console before, but each copy asks for the version in the game's files.",
                          asksSystem, console.c_str(), versionName(asked).c_str()));
     }
     if (marked > 0) {
         dialog->paragraphs.push_back(
-            one ? std::string("Version 1.4.3 or older made this copy from a game that's only whole with its update, and left it saying so. The copy is whole, but "
+            one ? std::string("This copy was made from a game that's only whole with its update, and it still says so. The copy is whole, but "
                               "the console goes by what it says: it asks for an update and won't start it.")
                 : marked == (int)keys.size()
-                ? std::string("Version 1.4.3 or older made these copies from games that are only whole with their update, and left them saying so. The copies "
+                ? std::string("These copies were made from games that are only whole with their update, and they still say so. The copies "
                               "are whole, but the console goes by what they say: it asks for an update and won't start them.")
-                : format("Version 1.4.3 or older made %d of them from games that are only whole with their update, and left them saying so: the console "
+                : format("%d of them were made from games that are only whole with their update, and still say so: the console "
                          "asks for an update and won't start them.", marked));
     }
     if (!one)
