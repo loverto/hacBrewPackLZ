@@ -301,7 +301,7 @@ private:
     /// Settings is a screen of its own, opened from the + menu, so it's only ever come to on purpose.
     enum class Screen { Main, Job, Results, NoKeys, Browse, Welcome, Settings, Details, Inside };
     enum class RowState { Ready, Working, Done, Failed };
-    enum class JobKind { None, Starting, Scanning, Compressing, Extracting, Checking, Removing, Fixing };
+    enum class JobKind { None, Starting, Scanning, Compressing, Extracting, Checking, Removing, Fixing, Renaming };
     enum class TickAction { All, None, WorthIt };
     /// Which games a list shows. It starts on what's still to do, and the - button goes through the others until the app closes.
     enum class View { ToDo, Done, Everything };
@@ -964,6 +964,12 @@ private:
     void extract(const std::vector<std::string>& keys);
     void check(const std::vector<std::string>& keys);
     void remove(const std::vector<std::string>& keys);
+    /// What renaming these games' files comes to (Rename the file, Rename ticked): each that's this app's copy, by what's in it, on the SD card
+    /// or a USB drive, and isn't called what File names calls it, with the name it gets in its own folder. Worked out from what's known of the
+    /// files, asking the card nothing.
+    std::vector<std::pair<std::string, std::string>> renamePlan(const std::vector<std::string>& keys);
+    std::vector<std::pair<std::string, std::string>> renamePlanLocked(const std::vector<std::string>& keys);
+    void rename(const std::vector<std::string>& keys);
     void uninstall(const Row& row);
     void deleteFolder(const std::string& path);
 
@@ -1064,6 +1070,8 @@ private:
     void askToStop();
     /// What's selected, or everything that's ticked.
     void askToRemove(bool allTicked);
+    /// The same, for Rename the file and Rename ticked.
+    void askToRename(bool allTicked);
     MenuFacts menuFacts();
     /// Opens the + menu on a page. Its first page is the one it's opened on, unless it's a page reached from another (root).
     void openMenu(int page = MenuMain, int root = -1);

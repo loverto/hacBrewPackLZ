@@ -1543,6 +1543,44 @@ void App::askToRemove(bool allTicked) {
     _dirty = true;
 }
 
+void App::askToRename(bool allTicked) {
+    std::vector<std::string> keys;
+    {
+        sys::Lock lock(_mutex);
+        auto rows = visibleRowsLocked(_tab);
+        int index = _focus[_tab];
+        for (int i = 0; i < (int)rows.size(); i++) {
+            if (allTicked ? rows[(size_t)i]->ticked && rows[(size_t)i]->blocked.empty() : i == index)
+                keys.push_back(rows[(size_t)i]->key);
+        }
+    }
+    // Only those it renames, so what came of it lists just them, and the first as an example of what it does.
+    std::vector<std::string> renaming;
+    std::vector<std::pair<std::string, std::string>> plan;
+    for (auto& key : keys) {
+        auto one = renamePlan({key});
+        if (!one.empty()) {
+            renaming.push_back(key);
+            plan.push_back(one[0]);
+        }
+    }
+    if (plan.empty())
+        return;
+    bool one = plan.size() == 1;
+    auto dialog = std::make_unique<Dialog>();
+    dialog->title = one ? std::string("Rename this file?") : format("Rename %d files?", (int)plan.size());
+    dialog->paragraphs.push_back(fileNameOf(plan[0].first));
+    dialog->paragraphs.push_back("\xE2\x86\x92 " + fileNameOf(plan[0].second));
+    dialog->choices.push_back({one ? "Keep the name" : "Keep the names", nullptr});
+    dialog->choices.push_back({"Rename", [this, renaming] {
+        doWhenFree([this, renaming] { beginJob(JobKind::Renaming, renaming, [this, renaming] { rename(renaming); }); });
+    }});
+    dialog->cancelChoice = 0;
+    dialog->focus = 0;
+    _dialog = std::move(dialog);
+    _dirty = true;
+}
+
 /// The copies an older version left saying they need their update: why they don't start, and that fixing them changes nothing else.
 void App::askToFixMarks() {
     std::vector<std::string> keys, names;
@@ -1626,6 +1664,8 @@ struct App::MenuFacts {
     /// What removing the selected game, or the ticked ones, is called here.
     std::string removeThis;
     std::string removeTicked;
+    /// Renaming the selected game's file, or the ticked games' files, would give one of them the name File names gives it.
+    bool renameThis = false, renameTicked = false;
     std::string aboutName;
     std::vector<std::string> about;
     /// It can be opened, for its details and to look inside, which say what About this game did and more.
@@ -1641,11 +1681,14 @@ App::MenuFacts App::menuFacts() {
     if (_settings.thorough && _settings.compress)
         facts.toAnalyze += measureKeysLocked(_tab).size();
     bool tickedFolder = false, tickedFile = false;
+    std::vector<std::string> tickedKeys;
     auto shown = visibleRowsLocked(_tab);
     for (auto* row : shown) {
         facts.rows++;
         bool isTicked = row->ticked && row->blocked.empty();
         facts.ticked += isTicked ? 1 : 0;
+        if (isTicked)
+            tickedKeys.push_back(row->key);
         facts.anyFile = facts.anyFile || row->extracted.empty();
         tickedFolder = tickedFolder || (isTicked && !row->extracted.empty());
         tickedFile = tickedFile || (isTicked && row->extracted.empty());
@@ -1665,7 +1708,9 @@ App::MenuFacts App::menuFacts() {
         facts.canLook = canLookInside(focused);
         if (focused.state != RowState::Working)
             facts.removeThis = focused.tab == TabInstalled ? (_console ? "Uninstall this game" : "") : !focused.extracted.empty() ? "Delete this folder" : "Delete this file";
+        facts.renameThis = focused.state != RowState::Working && !renamePlanLocked({focused.key}).empty();
     }
+    facts.renameTicked = !renamePlanLocked(tickedKeys).empty();
     if (_tab == TabInstalled)
         facts.removeTicked = _console ? "Uninstall the ticked games" : "";
     else
@@ -1742,6 +1787,9 @@ void App::openMenu(int page, int root) {
             }
             add("Analyze this game again", [this] { onlyTheSelected([this] { analyzeAgain(); }); });
             add("Hide this game from the list", [this] { hideFocused(); });
+            // Only for a copy made here whose name isn't the one File names gives it.
+            if (facts.renameThis)
+                add("Rename the file", [this] { askToRename(false); });
             if (!facts.removeThis.empty())
                 add(facts.removeThis, [this] { askToRemove(false); });
             break;
@@ -1751,6 +1799,8 @@ void App::openMenu(int page, int root) {
                 add("Check the ticked games for damage", [this] { doWhenFree([this] { beginCheck(); }); });
             }
             add("Analyze the ticked games again", [this] { analyzeAgain(); });
+            if (facts.renameTicked)
+                add("Rename ticked", [this] { askToRename(true); });
             if (!facts.removeTicked.empty())
                 add(format("%s (%d)", facts.removeTicked.c_str(), facts.ticked), [this] { askToRemove(true); });
             break;
@@ -1786,6 +1836,12 @@ void App::openMenu(int page, int root) {
                     add("Check this game for damage", [this] {
                         closeInside();
                         onlyTheSelected([this] { doWhenFree([this] { beginCheck(); }); });
+                    });
+                }
+                if (facts.renameThis) {
+                    add("Rename the file", [this] {
+                        closeInside();
+                        askToRename(false);
                     });
                 }
             } else if (opened && !saving) {

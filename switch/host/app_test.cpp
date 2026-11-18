@@ -1715,6 +1715,168 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         sys::removeTree(consoleHere);
     };
 
+    // Rename the file and Rename ticked, in the + menu: this app's copies get the names File names gives them, in their own folders, asked
+    // first. A name another file has gets " (2)", and that file is left as it is. One the card turns down keeps its old name, saying the card
+    // was busy. An original isn't offered, nor a copy that has its name. The same as the PC (session_check's CheckRename).
+    auto renamedFiles = [&] {
+        const char* inputs = getenv("HBP_TEST_DLC_INPUTS");
+        if (!inputs || !*inputs || !sys::exists(std::string(inputs) + "/base.nsp") || nsps.empty()) {
+            printf("  skipped: renaming copies needs HBP_TEST_DLC_INPUTS, from make_patch_test.py's dlcs\n");
+            return;
+        }
+        std::string from = inputs, games = root + "/sd/renamed games", consoleHere = root + "/console_renamed";
+        auto fresh = [&] {
+            sys::removeTree(games);
+            sys::removeTree(consoleHere);
+            sys::makeDirectories(games);
+            wipeData(root);
+            writeText(root + "/data/settings.txt", "welcomed=1\nproblemsasked=1\nmeasureall=0\ndeleteasked=1\ninstallgamefiles=0\nminimumsaving=0\nhidecompressed=0\n"
+                                                   "writelog=1\nfrompcnetwork=0\nfrompccable=0\nfilesfolder=" + games + "\nnspfolder=" + games + "\n");
+        };
+        // This app's copy of a game, under a name of someone's choosing. What File names calls it comes back.
+        auto copyAs = [&](const std::string& source, const std::string& name) {
+            TitleSet set(keyset);
+            set.add(std::make_shared<FileArchive>(source));
+            set.group();
+            ConvertOptions options;
+            std::string named = outputFileName(set.jobs.at(0), set, options, 0);
+            NspOutput nsp(games + "/" + name, (int)set.jobs.at(0).contents.size(), 0, true);
+            TitleConverter(options, keyset).run(set.jobs.at(0), nsp);
+            return named;
+        };
+        auto names = [&] {
+            std::vector<std::string> all;
+            for (auto& entry : sys::list(games))
+                all.push_back(entry.name);
+            std::sort(all.begin(), all.end());
+            std::string said;
+            for (auto& name : all)
+                said += (said.empty() ? "" : ", ") + name;
+            return said;
+        };
+        auto listed = [](App& app) {
+            std::string all;
+            for (auto& row : app.snapshot().all) {
+                if (row.tab == 1)
+                    all += row.name + " | " + row.second + " | " + app::fileNameOf(row.mainFile) + (row.ticked ? " | ticked" : "") + "; ";
+            }
+            return all;
+        };
+        // The app open on Game files, with the pointer on the first game.
+        auto withApp = [&](const std::function<void(App&, Person&)>& use) {
+            SimConsole console(consoleHere, keyset);
+            HostPlatform platform(root, keys, &console);
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            person.waitUntilIdle();
+            goToTab(person, app, 1);
+            person.waitUntilIdle();
+            person.settle();
+            use(app, person);
+        };
+        // Renames what the + menu's item does, answering Rename, and says what came of it.
+        auto renameWith = [&](App& app, Person& person, const std::string& item, App::Snapshot& asked) {
+            if (!chooseInMenu(person, app, item))
+                return std::string("not offered");
+            person.settle();
+            person.shot(item == "Rename ticked" ? "rename_ticked_question" : "rename_question");
+            asked = app.snapshot();
+            person.press(ButtonRight);
+            person.press(ButtonA);
+            person.waitUntilIdle();
+            std::string outcome = app.snapshot().resultsTitle;
+            for (auto& line : app.snapshot().results)
+                outcome += " | " + line;
+            if (app.snapshot().screen == "Results")
+                person.press(ButtonA);
+            person.waitUntilIdle();
+            person.settle();
+            return outcome;
+        };
+        App::Snapshot asked;
+        // The menu row with a rename in it, if there's one, leaving the menu closed.
+        auto renameOffered = [](App& app, Person& person) {
+            std::string offered;
+            for (const char* item : {"Rename the file", "Rename ticked"}) {
+                if (goToMenuRow(person, app, item)) {
+                    offered += app.snapshot().menu.at((size_t)app.snapshot().menuFocus) + "; ";
+                    person.press(ButtonB);
+                }
+            }
+            return offered;
+        };
+
+        // An original isn't this app's to rename.
+        fresh();
+        {
+            Bytes bytes = readWhole(from + "/base.nsp");
+            sys::File out(games + "/Original by hand.nsp", sys::File::Mode::Create);
+            out.write(0, bytes.data(), bytes.size());
+        }
+        withApp([&](App& app, Person& person) {
+            std::string offered = renameOffered(app, person);
+            report("an original isn't offered for renaming", offered.empty() && listed(app).find("Original by hand.nsp") != std::string::npos, offered + listed(app));
+        });
+
+        // A copy named by hand.
+        fresh();
+        std::string expected = copyAs(from + "/base.nsp", "Copy named by hand.nsp");
+        std::string before;
+        withApp([&](App& app, Person& person) {
+            std::string outcome = renameWith(app, person, "Rename the file", asked);
+            report("Rename the file asks first, showing the new name, with nothing cut short", asked.dialog == "Rename this file?" &&
+                   asked.dialogText.find("Copy named by hand.nsp") != std::string::npos && asked.dialogText.find(expected) != std::string::npos && asked.cut.empty(),
+                   asked.dialog + ": " + asked.dialogText + (asked.cut.empty() ? "" : "; cut short: " + asked.cut[0]));
+            report("it renames a copy to the name the setting gives", outcome.rfind("Finished |", 0) == 0 && names() == expected, outcome + "; " + names());
+            before = listed(app);
+            report("the list has it under that name", before.find(expected) != std::string::npos && before.find("Copy named by hand") == std::string::npos, before);
+            std::string again = renameOffered(app, person);
+            report("and then it isn't offered again", again.empty(), again);
+        });
+        withApp([&](App& app, Person&) { report("after a fresh start the list is the same", listed(app) == before, before + " / " + listed(app)); });
+
+        // Two games' copies, ticked: it says how many first, and renames each.
+        fresh();
+        expected = copyAs(from + "/base.nsp", "Copy named by hand.nsp");
+        std::string other = copyAs(nsps[0], "Another copy.nsp");
+        withApp([&](App& app, Person& person) {
+            if (app.snapshot().tickHint == "Tick all")
+                person.press(ButtonY);
+            std::string outcome = renameWith(app, person, "Rename ticked", asked);
+            report("Rename ticked renames each ticked copy, saying how many first", asked.dialog == "Rename 2 files?" && names() == (expected < other ? expected + ", " + other : other + ", " + expected),
+                   asked.dialog + ": " + asked.dialogText + "; " + outcome + "; " + names());
+        });
+
+        // The name it gets is another file's.
+        fresh();
+        expected = copyAs(from + "/base.nsp", "Copy named by hand.nsp");
+        writeText(games + "/" + expected, "somebody else's file");
+        std::string second = expected.substr(0, expected.size() - 4) + " (2).nsp";
+        withApp([&](App& app, Person& person) {
+            std::string outcome = renameWith(app, person, "Rename the file", asked);
+            report("a name another file has gets (2), and that file is untouched", names() == (expected < second ? expected + ", " + second : second + ", " + expected) &&
+                   readText(games + "/" + expected) == "somebody else's file", outcome + "; " + names());
+        });
+
+        // The card turns the rename down, or won't say whether the new name is free.
+        for (const char* refused : {"HBP_TEST_REFUSE_RENAME", "HBP_TEST_REFUSE"}) {
+            fresh();
+            expected = copyAs(from + "/base.nsp", "Copy named by hand.nsp");
+            bool renaming = std::string(refused) == "HBP_TEST_REFUSE_RENAME";
+            _putenv_s(refused, ((renaming ? "" : "!") + games + "/" + expected).c_str());
+            _putenv_s("HBP_TEST_REFUSE_RENAME_TIMES", "99");
+            withApp([&](App& app, Person& person) {
+                std::string outcome = renameWith(app, person, "Rename the file", asked);
+                report(renaming ? "a refused rename says so, and the file keeps its name" : "nor when the card won't say whether the new name is free",
+                       outcome.find("The SD card was busy. Try again.") != std::string::npos && names() == "Copy named by hand.nsp", outcome + "; " + names());
+            });
+            _putenv_s(refused, "");
+        }
+        sys::removeTree(games);
+        sys::removeTree(consoleHere);
+    };
+
     // Saving NSPs, a game's DLC goes into its file with it, as on the PC, or with Game and DLC in one file off, each into a file of its own,
     // even one with nothing to compress. That file, opened again, is the game, compressed and done, with its DLC. DLC without their game go
     // together into one file, and a copy of the game without its DLC is made again with them.
@@ -4188,6 +4350,12 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         return g_failures > 0 ? 1 : 0;
     }
 
+    if (getenv("HBP_TEST_ONLY_RENAME")) {
+        renamedFiles();
+        printf("%d passed, %d failed\n", g_passes, g_failures);
+        return g_failures > 0 ? 1 : 0;
+    }
+
     if (getenv("HBP_TEST_ONLY_DLCFILE")) {
         dlcInGameFile();
         printf("%d passed, %d failed\n", g_passes, g_failures);
@@ -5000,6 +5168,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
     goneFromConsole();
     savedUnderAFreeName();
     namedByTicks();
+    renamedFiles();
     dlcInGameFile();
     solidCopyIsSaid();
     logRefused();

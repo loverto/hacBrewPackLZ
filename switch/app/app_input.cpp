@@ -81,8 +81,8 @@ void App::update(const InputState& input, double dt) {
                 updateMain(pressed, input, dt);
                 break;
             case Screen::Job:
-                // Half a game removed is of no use to anyone, and it doesn't take long. Fixing takes a moment a game.
-                if ((pressed & ButtonB) && !stopAsked() && _jobKind != JobKind::Removing && _jobKind != JobKind::Fixing)
+                // Half a game removed is of no use to anyone, and it doesn't take long. Fixing and renaming take a moment a game.
+                if ((pressed & ButtonB) && !stopAsked() && _jobKind != JobKind::Removing && _jobKind != JobKind::Fixing && _jobKind != JobKind::Renaming)
                     askToStop();
                 break;
             case Screen::Results:
@@ -216,7 +216,8 @@ void App::showWhatsWaiting() {
 void App::catchUpWithDrives() {
     _drivesChanged = _platform.drivesChanged() || _drivesChanged;
     JobKind running = _jobKind;
-    bool jobRunning = running == JobKind::Compressing || running == JobKind::Extracting || running == JobKind::Checking || running == JobKind::Removing || running == JobKind::Fixing;
+    bool jobRunning = running == JobKind::Compressing || running == JobKind::Extracting || running == JobKind::Checking || running == JobKind::Removing || running == JobKind::Fixing ||
+                      running == JobKind::Renaming;
     if (!_drivesChanged || jobRunning)
         return;
     _drivesChanged = false;
@@ -248,7 +249,8 @@ void App::catchUpWithPcs() {
         _pcsChanged = remote::peersChanged() || _pcsChanged;
     }
     JobKind running = _jobKind;
-    bool jobRunning = running == JobKind::Compressing || running == JobKind::Extracting || running == JobKind::Checking || running == JobKind::Removing || running == JobKind::Fixing;
+    bool jobRunning = running == JobKind::Compressing || running == JobKind::Extracting || running == JobKind::Checking || running == JobKind::Removing || running == JobKind::Fixing ||
+                      running == JobKind::Renaming;
     if (!_pcsChanged || jobRunning)
         return;
     _pcsChanged = false;

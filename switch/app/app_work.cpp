@@ -1889,6 +1889,121 @@ void App::check(const std::vector<std::string>& keys) {
     closeOpenJob();
 }
 
+std::vector<std::pair<std::string, std::string>> App::renamePlan(const std::vector<std::string>& keys) {
+    sys::Lock lock(_mutex);
+    return renamePlanLocked(keys);
+}
+
+std::vector<std::pair<std::string, std::string>> App::renamePlanLocked(const std::vector<std::string>& keys) {
+    std::vector<std::pair<std::string, std::string>> plan;
+    NameParts parts{_settings.nameId, _settings.nameVersion, _settings.nameDlc, _settings.nameLz4};
+    for (auto& key : keys) {
+        const Row* row = findLocked(key);
+        // A PC's files are the PC's to rename, an extracted game is a folder, and a game card's game isn't a file.
+        if (!row || row->tab != TabFiles || !row->extracted.empty() || row->overInstalled || row->mainFile.empty() || remote::isRemote(row->mainFile) ||
+            isCardPath(row->mainFile))
+            continue;
+        auto file = _fileIndex.find(row->mainFile);
+        if (file == _fileIndex.end())
+            continue;
+        const IndexedTitle* game = nullptr;
+        int dlc = 0;
+        for (auto& title : file->second.titles) {
+            if (title.type == Cnmt::MetaApplication && title.id == row->titleId)
+                game = &title;
+            dlc += title.type == Cnmt::MetaAddOnContent && title.linked == row->titleId ? 1 : 0;
+        }
+        // This app's copy, by its headers or its mark, whatever it's called. An original keeps its name, and so does a game with no name. Only a
+        // copy made compressing has a mark, so it was named with [LZ4] whatever compressing is set to now.
+        if (!game || game->name.empty() || !(game->madeHere || game->mark.originalBytes > 0))
+            continue;
+        std::string name = fileNameForGame(game->name, game->id, game->version, dlc, true, parts);
+        if (name == ".nsp")
+            continue;
+        // A name another file here has goes on to " (2)" and on, as far as what's known of the files says, and a copy called so already keeps
+        // its name. Renaming asks the card itself.
+        std::string folder = row->mainFile.substr(0, row->mainFile.find_last_of('/')), stem = withoutExtension(name), to;
+        for (int copy = 1; copy <= 999 && to.empty(); copy++) {
+            std::string candidate = joinPath(folder, copy == 1 ? name : format("%s (%d).nsp", stem.c_str(), copy));
+            if (equalsNoCase(candidate, row->mainFile))
+                break;
+            if (!_fileIndex.count(candidate))
+                to = candidate;
+        }
+        if (!to.empty())
+            plan.emplace_back(row->mainFile, to);
+    }
+    return plan;
+}
+
+/// Gives this app's copies the names File names gives them, each in its own folder (renamePlan). A name the card has a file of goes on to
+/// " (2)" and on, as a saved file does, and that file is left as it is. What the card turns down, or won't say about, keeps its old name. The
+/// list follows the new names, with what's known of each.
+void App::rename(const std::vector<std::string>& keys) {
+    bool renamed = false;
+    workThrough(keys, "Not renamed", [&](const Row& row, ResultLine& result) {
+        auto plan = renamePlan({row.key});
+        if (plan.empty()) {
+            result.outcome = "Has that name";
+            return;
+        }
+        sink().progress("Renaming it", 0, 1, 0);
+        // A file that's open can't be renamed.
+        closeOpenJob();
+        const std::string& from = plan[0].first;
+        std::string to;
+        try {
+            to = freeOutputPath(from.substr(0, from.find_last_of('/')), fileNameOf(plan[0].second));
+            sys::renameFile(from, to);
+        } catch (const ToolError& e) {
+            // Turned down, or not told whether the name is free: that's for a moment, and the old name stays. What the card said goes in the log.
+            std::string why = e.what();
+            if (!refusedBySystem(why) && why.find("Try again in a moment") == std::string::npos)
+                throw;
+            logLine(row.name + ": " + why);
+            throw ToolError("The SD card was busy. Try again.");
+        }
+        logLine("Renamed " + from + " to " + fileNameOf(to));
+        result.outcome = "Renamed";
+        renamed = true;
+        sys::Lock lock(_mutex);
+        auto entry = _fileIndex.find(from);
+        if (entry != _fileIndex.end()) {
+            IndexedFile moved = std::move(entry->second);
+            _fileIndex.erase(entry);
+            _fileIndex[to] = std::move(moved);
+            _fileIndexChanged = true;
+        }
+        std::replace(_listedPaths.begin(), _listedPaths.end(), from, to);
+        for (auto& each : _rows) {
+            if (each.tab != TabFiles)
+                continue;
+            if (each.mainFile == from) {
+                // Its key is where its file is, and what's known of it goes with it, ticks and answers too.
+                std::string before = cacheKey(each);
+                each.key = to + each.key.substr(from.size());
+                each.mainFile = to;
+                auto answer = _cache.find(before);
+                if (answer != _cache.end()) {
+                    std::string kept = answer->second;
+                    _cache.erase(answer);
+                    _cache[cacheKey(each)] = kept;
+                    saveCacheSoonLocked();
+                }
+            }
+            if (each.updateFile == from)
+                each.updateFile = to;
+            std::replace(each.dlcFiles.begin(), each.dlcFiles.end(), from, to);
+        }
+        _dirty = true;
+    }, [&](int failed, double seconds) { return failed == 0 ? format("Done in %s.", formatElapsed(seconds).c_str()) : failed == 1 ? std::string("One of them kept its old name.") : format("%d of them kept their old names.", failed); });
+    forgetFileScan();
+    if (renamed) {
+        saveList();
+        saveFileIndex();
+    }
+}
+
 /// Takes a game off the console, or its files off wherever they are. What people have played stays: saves aren't part of a game.
 void App::remove(const std::vector<std::string>& keys) {
     std::vector<std::string> paths, removed;

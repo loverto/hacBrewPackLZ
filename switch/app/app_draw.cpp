@@ -1816,7 +1816,7 @@ void App::drawJob(Canvas& c) {
     sys::Lock lock(_mutex);
     JobKind kind = _jobKind;
     c.text(_font, Margin, 47, kind == JobKind::Extracting ? "Extracting" : kind == JobKind::Checking ? "Checking" : kind == JobKind::Removing ? "Removing"
-                            : kind == JobKind::Fixing ? "Fixing" : verbing(), 24, t.text, true);
+                            : kind == JobKind::Fixing ? "Fixing" : kind == JobKind::Renaming ? "Renaming" : verbing(), 24, t.text, true);
     if (_jobCount > 1)
         c.textRight(_font, ScreenW - Margin, 47, format("Game %d of %d", std::max(_jobIndex, 1), _jobCount), 17, t.dim);
     c.fill(Rect{0, TopBarH, ScreenW, 1}, t.line);
@@ -1964,10 +1964,11 @@ void App::drawJob(Canvas& c) {
     c.fill(Rect{0, FooterY, ScreenW, 1}, t.line);
     bool replacing = _jobSteps.size() > 2;
     c.textWrapped(_font, Margin, 686, replacing ? "The original stays until the new copy has been checked. If the power goes, it's put right next time this opens."
-                                    : kind == JobKind::Fixing ? "Only the console's record of each game changes. Its files stay as they are." : "The original isn't changed.", 15, 880, 21, t.dim, 2);
+                                    : kind == JobKind::Fixing ? "Only the console's record of each game changes. Its files stay as they are."
+                                    : kind == JobKind::Renaming ? "Only each file's name changes. What's in it stays as it is." : "The original isn't changed.", 15, 880, 21, t.dim, 2);
 
     std::vector<Hint> hints;
-    if (kind == JobKind::Removing || kind == JobKind::Fixing)
+    if (kind == JobKind::Removing || kind == JobKind::Fixing || kind == JobKind::Renaming)
         hints.clear();
     else if (stopAsked())
         hints.push_back({"B", "Stopping", [] {}, false});
