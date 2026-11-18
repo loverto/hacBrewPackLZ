@@ -493,8 +493,9 @@ def check_nsp_folder(keys, work, settings, source):
 
 
 def check_rename(keys, work, settings):
-    """M's This game has Rename the file for a copy made here whose name isn't what File names gives it, here without the title ID. It asks
-    first, Y renames and Esc keeps the name, and the file then has the name File names gives it."""
+    """A copy made here whose name isn't what File names gives it, here without the title ID, given by itself so it's ticked: M has Rename the
+    file and Rename ticked, and its Details has R. Each asks first, Esc keeps the name and Y renames it, and the file then has the name File
+    names gives it."""
     made = [f for f in os.listdir(work) if f.endswith('[LZ4].nsp')]
     if not made:
         report('a compressed game to rename', False, str(os.listdir(work)))
@@ -515,8 +516,22 @@ def check_rename(keys, work, settings):
         listed = console.wait_for('Everything 1', 30)
         time.sleep(1)
         console.type('m')
-        report('M has Rename the file for a copy whose name File names would change', listed and console.wait_for('Rename the file', 3),
+        report('M has Rename the file and, as it is ticked, Rename ticked, for a copy whose name File names would change',
+               listed and console.wait_for('Rename the file', 3) and console.wait_for('Rename ticked', 1), ' / '.join(r for r in console.rows() if r))
+        console.press('esc')
+        time.sleep(0.3)
+        # Its Details has R, as they have E and V, and Esc keeps the name.
+        console.press('enter')
+        report('its Details has R to rename it', console.wait_for("What's in it", 10) and console.wait_for(chip('R', 'Rename the file'), 5),
                ' / '.join(r for r in console.rows() if r))
+        console.type('r')
+        asked = console.wait_for('Rename this file?', 3) and console.wait_for(expected, 1)
+        console.press('esc')
+        time.sleep(0.5)
+        report('R asks first, back on the list, and Esc keeps the name', asked and os.listdir(folder) == ['Copy named by hand.nsp']
+               and not any('Rename this file?' in r for r in console.rows()), str(os.listdir(folder)) + ' / ' + ' / '.join(r for r in console.rows() if r))
+        console.type('m')
+        console.wait_for('Rename the file', 3)
         # It has no key of its own, so the pointer goes down to it.
         for _ in range(15):
             if any(re.search(r'►\s+Rename the file', r) for r in console.rows()):

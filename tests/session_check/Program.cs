@@ -1079,6 +1079,54 @@ internal static class Program
                 $"renamed {renamedAgain}; {Names(taken)}; {done?.State} {done?.Failure}");
             Report("and then it isn't offered again", row is not null && session.RenamePlan(row.Key).Count == 0, row is null ? "no row" : string.Join("; ", session.RenamePlan(row.Key)));
             Close(session);
+
+            // A copy in a file of another kind, here an NSZ, keeps its name, as the names File names gives are NSPs'.
+            string packed = Path.Combine(folder, "packed");
+            MadeAs(packed, "Copy named by hand.nsz");
+            session = Open(packed);
+            row = session.Snapshot().Rows.FirstOrDefault();
+            Report("a copy in an NSZ isn't offered for renaming", row is not null && session.RenamePlan(row.Key).Count == 0 && session.RenamePlan().Count == 0,
+                row is null ? "no row" : string.Join("; ", session.RenamePlan(row.Key)));
+            Close(session);
+
+            // Two games of the same name, each this tool's copy, built from one game's folders under two title IDs, both ticked, with the title ID
+            // left out of names: Rename ticked gives each a name of its own, the second with (2), and writes over neither.
+            string twins = Path.Combine(folder, "twins");
+            Directory.CreateDirectory(twins);
+            Ui.Sink = new QuietSink();
+            string extracted;
+            using (var set = TitleSet.Load([Path.Combine(inputs, "base.nsp")], s_keyset!))
+                extracted = new TitleExtractor(Options.Parse(["--outdir", Path.Combine(folder, "twins extracted")])).Run(set.Jobs[0], set).path;
+            var game = GameFolder.Open(extracted);
+            ulong[] ids = [0x0100ABCD12350000, 0x0100ABCD12360000];
+            for (int i = 0; i < ids.Length; i++)
+            {
+                var build = game.BuildOptions(Options.Parse([]));
+                build.TitleId = ids[i];
+                build.TitleName = "Same Name";
+                build.OutputPath = Path.Combine(twins, $"Twin {i + 1}.nsp");
+                new Builder(build, s_keyset!).Run();
+            }
+            File.WriteAllLines(own, ["welcomed=1", $"--keyset={keys}", "--noautoupdate=1", "--minsaving=Off", "--noidinname=1"]);
+            session = Open(twins);
+            foreach (var twin in session.Snapshot().Rows.Where(r => !r.Selected))
+                session.Toggle(twin);
+            var both = session.RenamePlan();
+            bool renamedBoth = session.Rename();
+            WaitUntilIdle(session);
+            string[] after2 = Directory.GetFiles(twins).Select(Path.GetFileName).OfType<string>().ToArray();
+            var held = new HashSet<ulong>();
+            foreach (string file in Directory.GetFiles(twins))
+            {
+                using var opened = TitleSet.OpenOnly([file], s_keyset!);
+                held.UnionWith(opened.Summarize().Select(t => t.TitleId));
+            }
+            Report("Rename ticked gives two games of the same name a name each, the second with (2), and writes over neither",
+                both.Count == 2 && renamedBoth && after2.Length == 2 && after2.ToHashSet().SetEquals(["Same Name [v0][LZ4].nsp", "Same Name [v0][LZ4] (2).nsp"])
+                && held.SetEquals(ids),
+                $"planned {string.Join("; ", both.Select(p => $"{Path.GetFileName(p.From)} to {Path.GetFileName(p.To)}"))}; renamed {renamedBoth}; {string.Join(", ", after2)}; "
+                + string.Join(", ", held.Select(id => $"{id:X16}")));
+            Close(session);
         }
         finally
         {

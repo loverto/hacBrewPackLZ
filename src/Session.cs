@@ -1456,8 +1456,10 @@ internal sealed class Session : IUiSink, IDisposable
         var taken = new HashSet<string>(LocalNames.PathComparer);
         foreach (var row in only is null ? ListRowsLocked().Where(r => r.Selected) : _rows.Where(r => r.Key == only))
         {
-            // Windows takes a name like Con.nsp for a device, and ".nsp" is no name at all: those keep the name they have.
-            if (_jobs.GetValueOrDefault(row.Key) is not [var game, ..] || _set.CopyName(game, parts) is not { } name || LocalNames.ForFileSystem(name) != name || name == ".nsp")
+            // File names gives NSPs' names, so an XCI, NSZ or XCZ keeps its own, as renamed it would say it's something it isn't. Windows takes a
+            // name like Con.nsp for a device, and ".nsp" is no name at all: those keep the name they have too.
+            if (_jobs.GetValueOrDefault(row.Key) is not [var game, ..] || !game.Main.Archive.FilePath.EndsWith(".nsp", StringComparison.OrdinalIgnoreCase)
+                || _set.CopyName(game, parts) is not { } name || LocalNames.ForFileSystem(name) != name || name == ".nsp")
                 continue;
             string from = game.Main.Archive.FilePath;
             string to;

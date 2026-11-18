@@ -1778,7 +1778,7 @@ internal sealed partial class Tui
         lines.Add(("", UiLevel.Info));
         Paragraph("Left and right go between To do, Done and Everything. Enter opens the Details of the game the pointer's on, with what can be done to it: L looks inside it, E extracts it, and V checks it for damage. D shows the log of the last job, and O the options. Everything else is under More, M: what to do with the ticked games, sending games to a Switch, and this help. The letter beside each one also works by itself.");
         lines.Add(("", UiLevel.Info));
-        Paragraph("For a copy this app made whose name isn't the one File names gives it, More has Rename the file, and Rename ticked does the same for the ticked games. Y renames, and Esc keeps the name.");
+        Paragraph("For a copy this app made whose name isn't the one File names gives it, More has Rename the file, as R does on its Details, and Rename ticked does the same for the ticked games. Y renames, and Esc keeps the name.");
         lines.Add(("", UiLevel.Info));
         foreach (var topic in Help.Topics)
         {
