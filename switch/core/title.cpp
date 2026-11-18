@@ -1058,7 +1058,12 @@ std::string fileNameForGame(const std::string& gameName, u64 titleId, u32 versio
     std::string brackets = (parts.titleId ? format("[%016llX]", (unsigned long long)titleId) : std::string()) + (parts.version ? format("[v%u]", version) : std::string()) +
                            (parts.dlcCount && dlcCount > 0 ? format("[%dDLC]", dlcCount) : std::string()) + (parts.lz4 && compressed ? "[LZ4]" : "");
     std::string name = LocalNames::forOutputName(gameName);
-    return (brackets.empty() ? name : name + " " + brackets) + ".nsp";
+    // Windows takes Con.nsp for a device, and ".nsp" is no name at all, so such a name has the title ID whatever's ticked.
+    static const char* const devices[] = {"CON",  "PRN",  "AUX",  "NUL",  "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7",
+                                          "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"};
+    if (brackets.empty() && (name.empty() || std::any_of(std::begin(devices), std::end(devices), [&](const char* device) { return equalsNoCase(name, device); })))
+        brackets = format("[%016llX]", (unsigned long long)titleId);
+    return (name.empty() || brackets.empty() ? name + brackets : name + " " + brackets) + ".nsp";
 }
 
 std::string outputFileName(const TitleJob& job, const TitleSet& set, const ConvertOptions& options, int dlcCount) {
@@ -1258,6 +1263,10 @@ Bytes patchedNacp(const ExtractedGame& game) {
     return nacp;
 }
 
+/// What the control folder's files are built with: the name and icons patched in, and without the mark of a copy it was extracted from, which
+/// would say what that copy was made at. The PC builds it the same way.
+FolderReplacements controlFolderFiles(const ExtractedGame& game) { return {{"control.nacp", patchedNacp(game)}, {CopyMark::FileName, std::nullopt}}; }
+
 }  // namespace
 
 static Bytes patchNpdm(Bytes npdm, const std::string& what) {
@@ -1351,7 +1360,7 @@ void TitleConverter::compressInto(NcaBuilder& builder, int index, const SourcePt
     _foundBytes += data.foundBytes;
 }
 
-NcaInfo TitleConverter::writeFolderNca(TitleOutput& output, const char* label, NcaContentType type, const std::string& folder, u64 titleId, const std::map<std::string, Bytes>& replacements) {
+NcaInfo TitleConverter::writeFolderNca(TitleOutput& output, const char* label, NcaContentType type, const std::string& folder, u64 titleId, const FolderReplacements& replacements) {
     NcaSections sections(NcaFile::SectionCount);
     sections[0] = Sections::romFs(buildRomFsImage(folder, replacements), true, nullptr);
     NcaStream& stream = output.beginNca(label, NcaWriter::totalSize(sections), ".nca");
@@ -1410,7 +1419,7 @@ void TitleConverter::build(const ExtractedGame& game, TitleOutput& output) {
         records.push_back(ContentRecord{info, Cnmt::ContentTypeProgram, 0});
     }
 
-    records.push_back(ContentRecord{writeFolderNca(output, "Writing its icon and name", NcaContentType::Control, game.folder + "/control", titleId, {{"control.nacp", patchedNacp(game)}}), Cnmt::ContentTypeControl, 0});
+    records.push_back(ContentRecord{writeFolderNca(output, "Writing its icon and name", NcaContentType::Control, game.folder + "/control", titleId, controlFolderFiles(game)), Cnmt::ContentTypeControl, 0});
     if (game.hasHtmlDoc)
         records.push_back(ContentRecord{writeFolderNca(output, "Writing its manual", NcaContentType::Manual, game.folder + "/htmldoc", titleId, {}), Cnmt::ContentTypeHtmlDocument, 0});
     if (game.hasLegalInfo)
@@ -2720,6 +2729,9 @@ CopyMark CopyMark::forJob(const TitleJob& job, const ConvertOptions& options) {
     // For the tests, a copy as an older version would have made it, which then comes up to be made again.
     if (const char* test = getenv("HBP_TEST_MADE_BY"); test && *test)
         mark.madeBy = test;
+    // For the tests, a mark that names another game, as an edited copy's can.
+    if (const char* other = getenv("HBP_TEST_MARK_FOR"); other && *other)
+        mark.titleId = strtoull(other, nullptr, 16);
     CopyMark before;
     if (in(job, before))
         mark.originalBytes = before.originalBytes;
@@ -2853,7 +2865,7 @@ SizeEstimate estimateBuild(const ExtractedGame& game, const ConvertOptions& give
     }
 
     auto romFsNcaSize = [](i64 imageSize) { return NcaWriter::HeaderRegionSize + NcaWriter::alignToSector(Sections::romFsSectionSize(imageSize)); };
-    i64 output = program + romFsNcaSize(buildRomFsImage(game.folder + "/control", {{"control.nacp", patchedNacp(game)}})->length());
+    i64 output = program + romFsNcaSize(buildRomFsImage(game.folder + "/control", controlFolderFiles(game))->length());
     if (game.hasHtmlDoc)
         output += romFsNcaSize(buildRomFsImage(game.folder + "/htmldoc")->length());
     if (game.hasLegalInfo)

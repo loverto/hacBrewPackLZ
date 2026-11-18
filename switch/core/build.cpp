@@ -132,7 +132,7 @@ struct Tree {
     std::vector<FileNode*> files;
 };
 
-void addEntries(DirNode* dir, const std::vector<sys::DirEntry>& entries, Tree& tree, const std::map<std::string, Bytes>& replacements, std::vector<DirNode*>& next) {
+void addEntries(DirNode* dir, const std::vector<sys::DirEntry>& entries, Tree& tree, const FolderReplacements& replacements, std::vector<DirNode*>& next) {
     std::vector<DirNode*> childDirs;
     std::vector<FileNode*> childFiles;
     for (auto& entry : entries) {
@@ -147,6 +147,9 @@ void addEntries(DirNode* dir, const std::vector<sys::DirEntry>& entries, Tree& t
             child->parent = dir;
             childDirs.push_back(child);
         } else {
+            auto replaced = dir->parent ? replacements.end() : replacements.find(entry.name);
+            if (replaced != replacements.end() && !replaced->second)
+                continue;
             tree.ownedFiles.emplace_back(new FileNode);
             FileNode* child = tree.ownedFiles.back().get();
             child->name = entry.name;
@@ -154,12 +157,9 @@ void addEntries(DirNode* dir, const std::vector<sys::DirEntry>& entries, Tree& t
             child->path = path;
             child->size = entry.size;
             child->parent = dir;
-            if (!dir->parent) {
-                auto replaced = replacements.find(entry.name);
-                if (replaced != replacements.end()) {
-                    child->replacement = &replaced->second;
-                    child->size = (i64)replaced->second.size();
-                }
+            if (replaced != replacements.end()) {
+                child->replacement = &*replaced->second;
+                child->size = (i64)replaced->second->size();
             }
             childFiles.push_back(child);
         }
@@ -191,7 +191,7 @@ std::vector<sys::DirEntry> listWhole(const std::string& folder) {
 }
 
 /// Most of the time this takes is waiting for the card, which a few folders at a time make better use of.
-void visit(DirNode* root, Tree& tree, const std::map<std::string, Bytes>& replacements) {
+void visit(DirNode* root, Tree& tree, const FolderReplacements& replacements) {
     std::vector<DirNode*> level{root};
     while (!level.empty()) {
         std::vector<std::vector<sys::DirEntry>> listed(level.size());
@@ -218,7 +218,7 @@ i64 folderBytes(const std::string& folder) {
 
 static SourcePtr imageOfTree(Tree& tree, DirNode& root);
 
-SourcePtr buildRomFsImage(const std::string& folder, const std::map<std::string, Bytes>& replacements) {
+SourcePtr buildRomFsImage(const std::string& folder, const FolderReplacements& replacements) {
     Tree tree;
     DirNode root;
     root.path = folder;

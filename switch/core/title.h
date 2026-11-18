@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <map>
+#include <optional>
 
 #include "nacp.h"
 #include "nca.h"
@@ -422,9 +423,12 @@ struct ExtractedGame {
     static Bytes readIcon(const std::string& folder);
 };
 
+/// Files that take the place of files of that name at the top of a folder. One given as nothing is left out.
+using FolderReplacements = std::map<std::string, std::optional<Bytes>>;
+
 /// A folder as a RomFS image, or the files directly in it as a PFS0, without copying anything. Replacements take the place of files of
 /// that name at the top of the folder.
-SourcePtr buildRomFsImage(const std::string& folder, const std::map<std::string, Bytes>& replacements = {});
+SourcePtr buildRomFsImage(const std::string& folder, const FolderReplacements& replacements = {});
 /// The same, of files in memory, with '/' between folders. Folders with nothing in them can be given too.
 SourcePtr buildRomFsImageOf(const std::map<std::string, Bytes>& files, const std::vector<std::string>& folders = {});
 SourcePtr buildPfs0FromFolder(const std::string& folder, const std::map<std::string, Bytes>& replacements = {});
@@ -456,7 +460,7 @@ private:
     NcaInfo writeContent(TitleOutput& output, const ContentPair& content, bool& compressed);
     NcaSection buildSection(const ContentPair& content, const SectionSource& source, bool& sign);
     void compressInto(NcaBuilder& builder, int index, const SourcePtr& image, const char* label, const std::vector<KeptRange>* kept = nullptr);
-    NcaInfo writeFolderNca(TitleOutput& output, const char* label, NcaContentType type, const std::string& folder, u64 titleId, const std::map<std::string, Bytes>& replacements);
+    NcaInfo writeFolderNca(TitleOutput& output, const char* label, NcaContentType type, const std::string& folder, u64 titleId, const FolderReplacements& replacements);
     NcaSection passThrough(const SectionSource& source);
 
     /// The control data with what this tool keeps there added: the map of what's kept of the original, and what the copy says about itself.

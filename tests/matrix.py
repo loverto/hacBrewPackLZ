@@ -895,6 +895,18 @@ def section_batch():
         report(f'running again on a copy marked as made by an older version analyzes it, minimum {minimum}',
                rc == 0 and len(copies) == 1 and 'already compressed' not in out and 'Left out: ' in out and not remade, out[-400:])
 
+    # A copy whose mark names another game, as an edited one's can: the mark says nothing about this game, which is analyzed, never taken as
+    # already compressed.
+    foreign = os.path.join(d, 'foreign')
+    rc, out = run([TOOL, 'convert', '-k', KEYS, base, update, '--nspdir', foreign, '--nosignncasig2'], env=dict(os.environ, HBP_TEST_MARK_FOR='0100ABCD56780000'))
+    copies = [os.path.join(foreign, n) for n in os.listdir(foreign)] if rc == 0 and os.path.isdir(foreign) else []
+    rc, out = run([TOOL, 'extract', '-k', KEYS, *copies, '--outdir', os.path.join(d, 'foreign_x')]) if len(copies) == 1 else (1, out)
+    marks = [os.path.join(p, n) for p, _, ns in os.walk(os.path.join(d, 'foreign_x')) for n in ns if n == 'hacbrewpacklz_copy.txt']
+    names = len(marks) == 1 and 'for 0100ABCD56780000 ' in open(marks[0], encoding='ascii').read()
+    rc, out = run([TOOL, 'convert', '-k', KEYS, *copies, '--nspdir', os.path.join(d, 'foreign_again'), '--nosignncasig2']) if copies else (1, out)
+    report('a copy whose mark names another game is analyzed, never taken as already compressed',
+           names and rc == 0 and 'already compressed' not in out and 'Left out: ' in out, f'mark found {len(marks)}, names the other game {names}; {out[-400:]}')
+
     # A game its developer or another tool compressed, which its headers say, is left out: made again, its updates would need the original.
     developer = os.path.join(d, 'developer')
     rc, out = run([TOOL, '-k', KEYS, '--exefsdir', os.path.join(T1, 'exefs'), '--romfsdir', os.path.join(T1, 'romfs'), '--logodir', os.path.join(T1, 'logo'),
@@ -1506,6 +1518,18 @@ def section_names():
         report(f'names: {flag} leaves that part out', got == [wanted], str(got))
     got = named('--noidinname', '--noversioninname', '--nodlccountinname', '--nolz4inname')
     report('names: and with all four, it is the game name alone', got == ['LZ Test.nsp'], str(got))
+
+    # A game called Con with all four left out keeps its title ID, as Windows takes Con.nsp for a device. Both engines name it so.
+    con = os.path.join(d, 'built Con')
+    rc, out = run([TOOL, '-k', KEYS, '--exefsdir', os.path.join(T1, 'exefs'), '--romfsdir', os.path.join(T1, 'romfs'), '--logodir', os.path.join(T1, 'logo'),
+                   '--controldir', os.path.join(T1, 'control'), '--titlename', 'Con', '--nocompress', '--nosignncasig2', '--nspdir', con])
+    built = [os.path.join(con, n) for n in os.listdir(con)] if rc == 0 and os.path.isdir(con) else []
+    for engine, tool in (('this tool', TOOL), ('the Switch engine', os.environ.get('HBPTOOL'))):
+        made = os.path.join(d, 'Con by ' + engine)
+        rc, out = run([tool, 'convert', '-k', KEYS, *built, '--nspdir', made, '--nosignncasig2', '--noidinname', '--noversioninname', '--nodlccountinname', '--nolz4inname']) \
+            if len(built) == 1 and tool else (1, out)
+        got = sorted(os.listdir(made)) if rc == 0 and os.path.isdir(made) else out[-300:]
+        report(f'names: a game called Con with all four left out keeps its title ID, by {engine}', got == ['Con [0100ABCD12340000].nsp'], str(got))
     shutil.rmtree(d, ignore_errors=True)
 
 
@@ -1611,6 +1635,47 @@ def section_folders():
            str(made))
     rc, out = run([TOOL, 'extract', '-k', KEYS, games, '--outdir', os.path.join(d, 'x2')])
     report("folders: extracting leaves a game folder out, as it's extracted already", 'extracted already' in out and not os.path.isdir(os.path.join(d, 'x2')), out[-300:])
+
+    # A copy this tool made, extracted, has its mark in its control folder. Built again by either engine, the new file has none, as the mark
+    # would say what the copy was made at, and the two make the same bytes. What a build comes to, worked out first, leaves it out too.
+    engine = os.environ.get('HBPTOOL')
+    copy = os.path.join(d, 'copy')
+    rc, out = run([TOOL, 'convert', '-k', KEYS, base, '--nspdir', copy, '--nosignncasig2'])
+    copies = [os.path.join(copy, f) for f in os.listdir(copy)] if rc == 0 and os.path.isdir(copy) else []
+    from_copy = os.path.join(d, 'from copy')
+    rc, out = run([TOOL, 'extract', '-k', KEYS, *copies, '--outdir', from_copy]) if len(copies) == 1 else (1, out)
+    extracted = [os.path.join(from_copy, f) for f in os.listdir(from_copy)] if rc == 0 and os.path.isdir(from_copy) else []
+    marked = len(extracted) == 1 and os.path.exists(os.path.join(extracted[0], 'control', 'hacbrewpacklz_copy.txt'))
+    report('folders: a copy extracted has its mark in its control folder', marked, out[-300:])
+    if marked:
+        folder = extracted[0]
+        parts = ['--exefsdir', os.path.join(folder, 'exefs'), '--controldir', os.path.join(folder, 'control')]
+        for part, flag, absent in (('romfs', '--romfsdir', '--noromfs'), ('logo', '--logodir', '--nologo'), ('htmldoc', '--htmldocdir', None), ('legalinfo', '--legalinfodir', None)):
+            if os.path.isdir(os.path.join(folder, part)):
+                parts += [flag, os.path.join(folder, part)]
+            elif absent:
+                parts.append(absent)
+        cs, cpp = os.path.join(d, 'rebuilt cs'), os.path.join(d, 'rebuilt cpp')
+        os.makedirs(cs)
+        rc1, out1 = run([TOOL, '-k', KEYS, *parts, '-o', os.path.join(cs, 'x.nsp'), '--nosignncasig2'])
+        rc2, out2 = run([engine, 'build', '-k', KEYS, '--nspdir', cpp, '--nosignncasig2', folder]) if engine else (1, 'no HBPTOOL')
+        built = [os.path.join(p, f) for p in (cs, cpp) if os.path.isdir(p) for f in os.listdir(p)]
+        left = []
+        for i, nsp in enumerate(built):
+            x = os.path.join(d, f'rebuilt x{i}')
+            rc, _ = run([TOOL, 'extract', '-k', KEYS, nsp, '--outdir', x])
+            roots = os.listdir(x) if rc == 0 and os.path.isdir(x) else []
+            left.append(len(roots) != 1 or os.path.exists(os.path.join(x, roots[0], 'control', 'hacbrewpacklz_copy.txt')))
+        same = len(built) == 2 and open(built[0], 'rb').read() == open(built[1], 'rb').read()
+        report('folders: built again by either engine, a copy extracted has no mark, and the two make the same bytes',
+               rc1 == 0 and rc2 == 0 and len(built) == 2 and not any(left) and same, f'{[os.path.basename(b) for b in built]} marks left {left} same {same} {out1[-200:]} {out2[-200:]}')
+        plain = os.path.join(cs, 'plain.nsp')
+        rc, out = run([TOOL, '-k', KEYS, *parts, '-o', plain, '--nosignncasig2', '--nocompress'])
+        rc1, out1 = run([TOOL, 'analyze', '-k', KEYS, *parts, '--nocompress'])
+        rc2, out2 = run([engine, 'estimatebuild', '-k', KEYS, '--nocompress', folder]) if engine else (1, 'no HBPTOOL')
+        sizes = re.findall(r'In bytes:\s+(\d+) \+/- 0', out1) + re.findall(r'In bytes:\s+(\d+) \+/- 0', out2)
+        report("folders: and what both engines say such a build comes to is what it comes to", rc == 0 and len(sizes) == 2 and set(sizes) == {str(os.path.getsize(plain))},
+               f'{sizes} {os.path.getsize(plain) if os.path.exists(plain) else None} {out2[-200:]}')
     shutil.rmtree(d, ignore_errors=True)
 
 

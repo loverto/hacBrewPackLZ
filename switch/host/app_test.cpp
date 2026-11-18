@@ -1617,7 +1617,16 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
                                  Case{"with none of them", named(NameParts{false, false, false, false}), "Horizon Chase Turbo.nsp"},
                                  Case{"with no DLC", named(NameParts(), 0), "Horizon Chase Turbo [01009EA00B714000][v1572864][LZ4].nsp"},
                                  Case{"not compressed", named(NameParts(), 3, false), "Horizon Chase Turbo [01009EA00B714000][v1572864][3DLC].nsp"},
-                                 Case{"with only how many DLC, and no DLC", named(NameParts{false, false, true, false}, 0), "Horizon Chase Turbo.nsp"}})
+                                 Case{"with only how many DLC, and no DLC", named(NameParts{false, false, true, false}, 0), "Horizon Chase Turbo.nsp"},
+                                 // Windows takes a name like Con.nsp for a device, and ".nsp" is no name at all, so those get the title ID.
+                                 Case{"for a game called Con, with none of them", fileNameForGame("Con", 0x01009EA00B714000ULL, 0, 3, true, NameParts{false, false, false, false}),
+                                      "Con [01009EA00B714000].nsp"},
+                                 Case{"for a game called lpt9, with only parts that don't apply", fileNameForGame("lpt9", 0x01009EA00B714000ULL, 0, 0, false, NameParts{false, false, true, true}),
+                                      "lpt9 [01009EA00B714000].nsp"},
+                                 Case{"for a game called Console, with none of them", fileNameForGame("Console", 0x01009EA00B714000ULL, 0, 3, true, NameParts{false, false, false, false}),
+                                      "Console.nsp"},
+                                 Case{"for a game whose name is nothing once cleaned, with none of them",
+                                      fileNameForGame(" ... ", 0x01009EA00B714000ULL, 0, 3, true, NameParts{false, false, false, false}), "[01009EA00B714000].nsp"}})
             report(std::string("a file name ") + each.said + ": " + each.wanted, each.got == each.wanted, each.got);
 
         const char* inputs = getenv("HBP_TEST_DLC_INPUTS");
@@ -3627,6 +3636,36 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         Opened current = open(false);
         report("a file compressed at the chosen level is Done without being read", current.rows == 1 && current.row.alreadyCompressed && current.row.inDone && !analyzed(current) &&
                current.log.find("compressed before") == std::string::npos, says(current));
+
+        // The same copy with a mark that names another game, as an edited one's can: the mark says nothing about this game, which is analyzed.
+        clear();
+        _putenv_s("HBP_TEST_MARK_FOR", "0100ABCD56780000");
+        makeCopy("LZ Test [0100ABCD12340000][v0][LZ4].nsp", 9, 65536, "");
+        _putenv_s("HBP_TEST_MARK_FOR", "");
+        CopyMark written;
+        {
+            TitleSet set(keyset);
+            set.add(std::make_shared<FileArchive>(games + "/LZ Test [0100ABCD12340000][v0][LZ4].nsp"));
+            set.group();
+            for (auto& content : set.jobs.at(0).contents) {
+                NcaFile& nca = content.primary();
+                const NcaFsSection* section = content.type == Cnmt::ContentTypeControl ? nca.section(0) : nullptr;
+                if (!section)
+                    continue;
+                SourcePtr image = nca.openRomFsImage(*section, nullptr, false);
+                for (auto& file : RomFsArchive::open(image, "control").files) {
+                    if (file.path != CopyMark::FileName)
+                        continue;
+                    Bytes data((size_t)file.size);
+                    image->read(file.offset, data.data(), data.size());
+                    CopyMark::parse(data, written);
+                }
+            }
+        }
+        settings(9);
+        Opened foreign = open(false);
+        report("a file whose mark names another game is analyzed", written.titleId == 0x0100ABCD56780000ULL && foreign.rows == 1 && analyzed(foreign) && foreign.row.hasEstimate &&
+               !foreign.row.alreadyCompressed, format("the mark names %016llX; ", (unsigned long long)written.titleId) + says(foreign));
         // The level changed on the settings screen, the list is judged again from what's known about the file, and it's analyzed.
         {
             SimConsole console(consoleHere, keyset);
