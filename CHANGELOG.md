@@ -10,6 +10,7 @@ Newest first. Each release's page on [GitLab](https://gitlab.com/ismaellozanoper
 - Rename the file and Rename ticked give this app's copies the names the setting gives.
 - This app's copies are recognised by what's inside them, whatever their files are called.
 - Windows app: Look inside and Details scroll with the bar, the wheel and the keys.
+- A copy's file parts start their data at the same place as Nintendo's, so NSZ and XCZ files made from it read everywhere.
 
 ## 1.5.1, 2026-11-16
 

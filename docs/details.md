@@ -110,6 +110,7 @@ hacbrewpacklz look -k prod.keys "Game [BASE].nsp" "Game data" --save
 What changes in a converted NSP:
 
 - It needs no ticket: every NCA is re-encrypted with a key area, like hacBrewPack's output. It therefore needs sigpatches even where the original didn't.
+- A copy's file parts (NCAs) start their data at the same place as Nintendo's, so NSZ and XCZ files made from it read everywhere.
 - The content meta keeps the source's version and required firmware, raised to 12.0.0 when compressing. It loses the mark a base game cut down to go with its update has, as what's made always holds all of the game: with that mark, DBI warned that a game needed its update, and it didn't start.
 - Game files are unchanged. `main.npdm` gets the same ACID key patch hacBrewPack applies, unless you use `--nosignncasig2`.
 
