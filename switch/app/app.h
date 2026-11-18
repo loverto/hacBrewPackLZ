@@ -248,6 +248,8 @@ public:
         std::vector<std::string> crowded;
         /// The list's column headings on the last frame, left to right.
         std::vector<std::string> headings;
+        /// The line over the list on the last frame, such as "3 of 12 ticked".
+        std::string listTitle;
         /// Games drawn with their letters on the last frame though they have an icon, which should never happen either.
         std::vector<std::string> lettersForIcons;
         std::string updateState;
@@ -940,6 +942,7 @@ private:
     std::vector<std::string> _fitCut;
     std::vector<std::string> _crowded;
     std::vector<std::string> _headings;
+    std::string _listTitle;
     /// Games that have an icon but got their letters instead, on the frame being drawn, which should never happen.
     std::vector<std::string> _lettersForIcons;
     void noteStepLocked(const char* label);

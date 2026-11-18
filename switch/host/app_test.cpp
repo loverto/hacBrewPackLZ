@@ -3704,6 +3704,37 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         report("a level 12 copy with level 9 chosen is Done without being read", twelve.rows == 1 && twelve.row.alreadyCompressed && twelve.row.inDone && !analyzed(twelve),
                says(twelve));
 
+        // Made by an older version at the level chosen, making it again gains nothing, so it's settled under Done. The line over the list there
+        // counts it as compressed, with what it freed, as the PC's Done does.
+        clear();
+        makeCopy("A copy.nsp", 9, 65536, "1.4.3");
+        settings(9);
+        {
+            SimConsole console(consoleHere, keyset);
+            HostPlatform platform(root, keys, &console);
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            person.waitUntilIdle();
+            goToTab(person, app, 1);
+            person.waitUntilIdle();
+            for (int i = 0; i < 3 && app.snapshot().views[1] != "Done"; i++)
+                person.press(app.snapshot().views[1] == "Everything" ? ButtonLeft : ButtonRight);
+            person.settle();
+            person.shot("real_older_copy_done");
+            Opened settled;
+            for (auto& row : app.snapshot().all) {
+                if (row.tab == 1) {
+                    settled.row = row;
+                    settled.rows++;
+                }
+            }
+            std::string line = app.snapshot().listTitle;
+            report("an older copy that gains nothing made again is under Done, and the line over the list counts it as compressed, with what it freed",
+                   settled.rows == 1 && settled.row.inDone && !settled.row.ticked && startsWith(line, "1 game compressed") && line.find("freed in all") != std::string::npos,
+                   "\"" + line + "\", " + says(settled));
+        }
+
         // Beside a DLC that isn't compressed, an older copy is analyzed while game files are installed, which copies it across as it is. That
         // answer isn't what saving an NSP of it comes to, so it isn't kept: saving NSPs instead, it's analyzed again.
         if (nsps.size() > 4) {

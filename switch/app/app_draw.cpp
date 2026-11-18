@@ -132,6 +132,7 @@ void App::draw(Canvas& c) {
     _fitCut.clear();
     _crowded.clear();
     _headings.clear();
+    _listTitle.clear();
     setCutLog(&_fitCut);
     _lettersForIcons.clear();
     if (drawOverDialogBehind(c))
@@ -1435,14 +1436,16 @@ void App::drawFooter(Canvas& c, const std::vector<Row*>& rows) {
             second += (second.empty() ? "" : Dot) + std::string(a.measuring ? "Also measuring " : "Also analyzing ") + a.title;
         c.textFit(_font, Margin, Line2, second, 14.5f, Width, t.dim);
     } else if (!rows.empty()) {
-        // On Done with nothing ticked, what compressing them came to, rather than how many are ticked.
+        // On Done with nothing ticked, what compressing them came to, rather than how many are ticked. A copy that says what compressing it
+        // freed counts, even settled as nothing to gain, as on the PC.
         int compressedCount = 0;
         i64 freedAll = 0;
         if (_view[_tab] == View::Done && ticked == 0) {
             for (auto* row : rows) {
-                if (isCompressed(*row)) {
+                i64 freed = std::max<i64>(row->freed, row->hasEstimate ? row->estimate.freedBytes : 0);
+                if (isCompressed(*row) || freed > 0) {
                     compressedCount++;
-                    freedAll += std::max<i64>(row->freed, row->hasEstimate ? row->estimate.freedBytes : 0);
+                    freedAll += freed;
                 }
             }
         }
@@ -1450,6 +1453,7 @@ void App::drawFooter(Canvas& c, const std::vector<Row*>& rows) {
             ? format("%d %s compressed", compressedCount, compressedCount == 1 ? "game" : "games") + (freedAll > 0 ? Dot + formatSize(freedAll) + " freed in all" : "")
             : format("%d of %d ticked", ticked, (int)rows.size());
         c.textFit(_font, Margin, Line1, first, 17, Width, t.text, true);
+        _listTitle = first;
         std::string second;
         Color color = t.dim;
         bool frees = _tab == TabInstalled && replacesInstalled();
