@@ -850,8 +850,11 @@ i64 TitleSet::inputBytesOf(const ItemPtr& main, const ItemPtr& update) const {
 
 NcaPtr TitleSet::openContent(const TitleItem& item, const ContentMetaRecord& record) {
     std::string name = record.id + ".nca";
-    if (const Archive::Entry* entry = item.archive->find(name))
-        return std::make_shared<NcaFile>(item.archive->open(*entry), name, _keyset, _tickets);
+    if (const Archive::Entry* entry = item.archive->find(name)) {
+        auto nca = std::make_shared<NcaFile>(item.archive->open(*entry), name, _keyset, _tickets);
+        nca->titleVersion = item.meta.version;
+        return nca;
+    }
 
     std::string compressed = record.id + ".ncz";
     const Archive::Entry* packed = item.archive->find(compressed);
@@ -860,7 +863,9 @@ NcaPtr TitleSet::openContent(const TitleItem& item, const ContentMetaRecord& rec
     auto source = std::make_shared<NczSource>(item.archive->open(*packed), compressed);
     if (source->length() != record.size)
         throw ToolError(format("%s would decompress to %lld bytes, but its content meta says %lld. The file is damaged", compressed.c_str(), (long long)source->length(), (long long)record.size));
-    return std::make_shared<NcaFile>(source, name, _keyset, _tickets);
+    auto nca = std::make_shared<NcaFile>(source, name, _keyset, _tickets);
+    nca->titleVersion = item.meta.version;
+    return nca;
 }
 
 std::string TitleSet::readTitleName(const std::vector<ContentPair>& contents) {
@@ -2778,7 +2783,7 @@ int CopyMark::compareVersions(const std::string& a, const std::string& b) {
     return 0;
 }
 
-bool updateFits(const TitleJob& job) {
+bool updateFits(const TitleJob& job, std::string* mismatch) {
     constexpr int Samples = 32;
     try {
         for (auto& content : job.contents) {
@@ -2798,8 +2803,14 @@ bool updateFits(const TitleJob& job) {
             }
         }
         return true;
-    } catch (const MismatchError&) {
-        // Anything else, such as a card that won't be read or a key that's missing, is said as it is, rather than as an update that doesn't fit.
+    } catch (const MismatchError& e) {
+        // A game or an update that's damaged (NcaFile::whyMismatch) is said as it is, as anything else is, such as a card that won't be read or
+        // a key that's missing, rather than as an update that doesn't fit.
+        std::string why = e.what();
+        if (why.find("so the game is damaged") != std::string::npos || why.find("so the update is damaged") != std::string::npos)
+            throw;
+        if (mismatch)
+            *mismatch = why;
         return false;
     }
 }

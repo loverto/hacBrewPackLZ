@@ -705,7 +705,8 @@ internal sealed class TitleSet : IDisposable
             notes.Insert(0, $"The compressed game in '{copyName}' is used in place of the original game, and its update v{update.Meta.Version} made part of it");
             return (job, null);
         }
-        catch (MismatchException)
+        // A copy or an update that's damaged says so, below, as it would anywhere else.
+        catch (MismatchException e) when (!e.Message.Contains("so the game is damaged") && !e.Message.Contains("so the update is damaged"))
         {
             // Most likely an update was made part of it already, and the new one is for parts of the original that it took the place of. With no
             // map of what that update kept, its file says; with one, only the original game can make up for it.
@@ -981,7 +982,7 @@ internal sealed class TitleSet : IDisposable
     {
         string name = record.Id + ".nca";
         if (item.Archive.Find(name) is { } entry)
-            return new NcaFile(item.Archive.Open(entry), name, _keyset, _tickets);
+            return new NcaFile(item.Archive.Open(entry), name, _keyset, _tickets) { TitleVersion = item.Meta.Version };
 
         string compressed = record.Id + ".ncz";
         if (item.Archive.Find(compressed) is not { } packed)
@@ -989,7 +990,7 @@ internal sealed class TitleSet : IDisposable
         var source = new NczSource(item.Archive.Open(packed), compressed);
         if (source.Length != record.Size)
             throw new ToolException($"{compressed} would decompress to {source.Length} bytes, but its content meta says {record.Size}. The file is damaged");
-        return new NcaFile(source, name, _keyset, _tickets);
+        return new NcaFile(source, name, _keyset, _tickets) { TitleVersion = item.Meta.Version };
     }
 
     /// <summary>What a title's called, its icon and the version people know it by, from its control NCA.</summary>

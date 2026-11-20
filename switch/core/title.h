@@ -518,8 +518,9 @@ bool staysAsItIs(const TitleJob& job, const ConvertOptions& options, bool gameKe
 /// Whether an update reads true over what it's given as its base game, by reading some of the game data it makes, spread across it, with the
 /// hash checks on. A compressed copy with an earlier update in it doesn't hold all of the original that a newer one reads, nor does a copy of a
 /// game its makers compressed, and that shows up here, before any time goes on compressing it. Anything that slips through is still caught by
-/// the same checks when it's compressed.
-bool updateFits(const TitleJob& job);
+/// the same checks when it's compressed. A game or an update that's damaged is thrown as it is; anything else that doesn't fit leaves what the
+/// check found in mismatch.
+bool updateFits(const TitleJob& job, std::string* mismatch = nullptr);
 
 /// Reads all of a title through its hash trees, and throws if any of it isn't what it should be.
 void checkTitle(const TitleJob& job, const std::string& tempDir);
