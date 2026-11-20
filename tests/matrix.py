@@ -855,29 +855,66 @@ def section_batch():
 
     # Which of the two it is, where an update laid over its game fails its hash check (NcaFile.WhyMismatch), by both engines: a game made from
     # other data, a game with a byte changed where its update reads it, an update with a byte changed in its own data, and a game cut down for
-    # another update. Only this tool's command line says what to do next. A game in a solid NSZ isn't read again to find out, as going back in
-    # one could mean decompressing it from its start, so it can say either.
+    # another update. Only this tool's command line says what to do next. A game or an update in a solid NSZ or XCZ isn't read again to find
+    # out, as going back in one could mean decompressing it from its start, so it can say either.
     shared = fresh('batch_cause')
     run([sys.executable, '-I', os.path.join(S, 'make_patch_test.py'), KEYS, TOOL, T1, shared, 'shared'])
-    for kind in ('block', 'solid'):
-        run([sys.executable, os.path.join(S, 'make_game_files.py'), KEYS, os.path.join(shared, kind), kind, other])
+    for kind in ('block', 'solid', 'xci', 'xcz', 'xcz-solid'):
+        run([sys.executable, os.path.join(S, 'make_game_files.py'), KEYS, os.path.join(shared, kind), kind, other] + ([update] if kind in ('block', 'solid') else []))
+
+    def other_game(name, *more):
+        path = os.path.join(shared, name)
+        run([TOOL, '-k', KEYS, '--exefsdir', os.path.join(T1, 'exefs'), '--romfsdir', os.path.join(d, 'dlc_romfs'), '--logodir', os.path.join(T1, 'logo'),
+             '--controldir', os.path.join(T1, 'control'), '--nocompress', '--nosignncasig2', *more, '-o', path])
+        return path
+
+    # The wrong game with an earlier update in it (--titleversion is in hex), for update_v2.nsp, and one with the shared game's title ID.
+    other_v1 = other_game('other_base_v1.nsp', '--titleversion', '10000')
+    other_shared = other_game('other_shared.nsp', '--titleid', '0100ABCD9ABC0000', '--titlename', 'Shared Pieces Test')
     wrong = 'but this update was made for a different copy of the game. This one is the original'
-    cases = (('an update on the wrong base', other, update, wrong, 'Get the update made for this one.'),
-             ('an update on the wrong base in a block NSZ', os.path.join(shared, 'block', 'other_base.nsz'), update, wrong, 'Get the update made for this one.'),
-             ('an update on the wrong base in a solid NSZ', os.path.join(shared, 'solid', 'other_base.nsz'), update, (wrong, "doesn't belong to this base game"), ''),
-             ('a game damaged where its update reads it', flipped(os.path.join(shared, 'base.nsp'), os.path.join(shared, 'bad_base.nsp'), 0.5),
-              os.path.join(shared, 'update.nsp'), "The game's data there doesn't match its own hashes, so the game is damaged", 'Dump or download the game again.'),
-             ('an update damaged in its own data', base, flipped(update, os.path.join(d, 'bad_update.nsp'), 0.5),
-              "The update's own data there doesn't match its hashes, so the update is damaged", 'Download the update again.'),
-             ('a game cut down for another update', os.path.join(shared, 'base_sparse.nsp'), os.path.join(shared, 'update_same.nsp'),
-              "The update needs a part of the original game that the cut-down game doesn't have", ''))
+    not_original = 'but this update was made for a different copy of the game. This one is v65536, not the original'
+    game_damaged = "The game's data there doesn't match its own hashes, so the game is damaged"
+    update_damaged = "The update's own data there doesn't match its hashes, so the update is damaged"
+    unsure = "doesn't belong to this base game"
+    get_update = 'Get the update made for this one.'
+    shared_base, shared_update = os.path.join(shared, 'base.nsp'), os.path.join(shared, 'update.nsp')
+    bad_base = flipped(shared_base, os.path.join(shared, 'bad_base.nsp'), 0.5)
+    bad_update = flipped(update, os.path.join(d, 'bad_update.nsp'), 0.5)
+    cases = (('an update on the wrong base', [other, update], wrong, get_update),
+             ('an update on the wrong base in a block NSZ', [os.path.join(shared, 'block', 'other_base.nsz'), update], wrong, get_update),
+             ('an update on the wrong base in a solid NSZ', [os.path.join(shared, 'solid', 'other_base.nsz'), update], (wrong, unsure), ''),
+             ('an update on the wrong base in an XCI', [os.path.join(shared, 'xci', 'out.xci'), update], wrong, get_update),
+             ('an update on the wrong base in a block XCZ', [os.path.join(shared, 'xcz', 'out.xcz'), update], wrong, get_update),
+             ('an update on the wrong base in a solid XCZ', [os.path.join(shared, 'xcz-solid', 'out.xcz'), update], (wrong, unsure), ''),
+             ('an update in a block NSZ on the wrong base', [other, os.path.join(shared, 'block', 'update.nsz')], wrong, get_update),
+             ('an update in a solid NSZ on the wrong base', [other, os.path.join(shared, 'solid', 'update.nsz')], (wrong, unsure), ''),
+             ('an update on the wrong base with an earlier update in it', [other_v1, os.path.join(d, 'update_v2.nsp')], not_original,
+              "Give the original game, or the earlier update's file too."),
+             ('an update with nothing of its own on the wrong base', [other_shared, os.path.join(shared, 'update_same.nsp')], wrong, get_update),
+             ('a game damaged where its update reads it', [bad_base, shared_update], game_damaged, 'Dump or download the game again.'),
+             ('an update damaged in its own data', [base, bad_update], update_damaged, 'Download the update again.'),
+             ('a game cut down for another update', [os.path.join(shared, 'base_sparse.nsp'), os.path.join(shared, 'update_same.nsp')],
+              "The update needs a part of the original game that the cut-down game doesn't have", ''),
+             # Two things wrong at once: it says one of them, never the cause that isn't there.
+             ('a game and its update both damaged', [bad_base, flipped(shared_update, os.path.join(shared, 'bad_update.nsp'), 0.5)],
+              (game_damaged, update_damaged), ''),
+             ('a damaged update on the wrong base', [other, bad_update], (wrong, update_damaged), ''),
+             ('a damaged game that is the wrong one too', [flipped(other, os.path.join(shared, 'bad_other.nsp'), 0.5), update], (wrong, game_damaged), ''),
+             # A game file that ends part of the way is found damaged before anything is read over it.
+             ('a game file cut short', [cut_short(shared_base, os.path.join(shared, 'cut.nsp'), 0.5), shared_update], 'has a damaged NSP entry', ''))
     for engine, tool in (('this tool', TOOL), ('the Switch engine', os.environ.get('HBPTOOL'))):
-        for i, (name, game, patch, says, next_step) in enumerate(cases):
+        for i, (name, files, says, next_step) in enumerate(cases):
             target = os.path.join(d, f'cause{i}_{engine[-6:]}')
-            rc, out = run([tool, 'convert', '-k', KEYS, game, patch, '--nspdir', target]) if tool else (1, 'no HBPTOOL')
+            rc, out = run([tool, 'convert', '-k', KEYS, *files, '--nspdir', target]) if tool else (1, 'no HBPTOOL')
             left = os.listdir(target) if os.path.isdir(target) else []
             said = any(x in out for x in (says if isinstance(says, tuple) else (says,))) and (tool != TOOL or next_step in out)
-            report(f'{name} says so and leaves no file, by {engine}', rc != 0 and said and not left, out[-300:].replace('\n', ' '))
+            report(f'{name} says so and leaves no file, by {engine}', rc != 0 and said and not left and 'Unhandled' not in out, out[-300:].replace('\n', ' '))
+        # Two games in one job, each wrong in its own way, each with its own cause.
+        target = os.path.join(d, f'cause_two_{engine[-6:]}')
+        rc, out = run([tool, 'convert', '-k', KEYS, bad_base, shared_update, other, update, '--nspdir', target]) if tool else (1, 'no HBPTOOL')
+        left = os.listdir(target) if os.path.isdir(target) else []
+        report(f'two games in one job each say their own cause, by {engine}', rc != 0 and game_damaged in out and wrong in out and not left,
+               out[-400:].replace('\n', ' '))
     # A copy this tool made, damaged where its update reads it, given with the update: the game is damaged, rather than lacking parts of the
     # original game. Trying it as stored used to read past the copy's end, which stopped this tool altogether.
     rc, out = run([TOOL, 'convert', '-k', KEYS, os.path.join(shared, 'base.nsp'), '--nspdir', os.path.join(shared, 'copy')])
@@ -1243,6 +1280,13 @@ def flipped(source, path, fraction):
     size, offset = max(struct.unpack_from('<QQ', data, 0x10 + i * 0x18)[::-1] for i in range(count))
     data[0x10 + count * 0x18 + strings + offset + int(size * fraction)] ^= 0xFF
     write(path, data)
+    return path
+
+
+def cut_short(source, path, fraction):
+    """A copy of a file that ends a fraction of the way in, as a copy that stopped part of the way does."""
+    with open(source, 'rb') as f:
+        write(path, f.read(int(os.path.getsize(source) * fraction)))
     return path
 
 
