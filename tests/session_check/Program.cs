@@ -179,7 +179,22 @@ internal static class Program
              "and check that an update is for this game's version.", "Damaged: dump or download it again."),
             ("8d5340a7ab803fef0a84f3cb8da468fb.nca section 1: hash check failed at offset 0x20c96c000. The file is damaged, or this update doesn't belong " +
              "to this base game. If the game was compressed with an earlier update in it before version 1.5, or its developer compressed it, the " +
-             "original game is needed for this update.", "Damaged, or its update is for another version: check both."),
+             "original game is needed for this update.", "Damaged, or the update is for a different copy: check both."),
+            // Which of the two it is, where an update laid over its game fails its hash check (NcaFile.WhyMismatch).
+            ("f110b369185b0cf03a501931939e5dd1.nca section 1: hash check failed at offset 0x18c000. The game's data there doesn't match its own hashes, " +
+             "so the game is damaged. Dump or download the game again.", "The game is damaged: dump or download it again."),
+            ("f110b369185b0cf03a501931939e5dd1.nca section 1: hash check failed at offset 0x1344000. The update's own data there doesn't match its " +
+             "hashes, so the update is damaged. Download the update again.", "The update is damaged: download it again."),
+            ("f110b369185b0cf03a501931939e5dd1.nca section 1: hash check failed at offset 0xd4000. The game's data there is whole, but this update was " +
+             "made for a different copy of the game. This one is v65536, not the original. Give the original game, or the earlier update's file too.",
+             "The update is for a different copy of the game: use the original game."),
+            ("f110b369185b0cf03a501931939e5dd1.nca section 1: hash check failed at offset 0xd4000. The game's data there is whole, but this update was " +
+             "made for a different copy of the game. This one is the original. Get the update made for this one.",
+             "The update is for a different copy of the game: get the update for this one."),
+            ("'update.nsp' (v65536) can't be made part of the compressed game in 'Game.nsp': f110b369185b0cf03a501931939e5dd1.nca section 1: hash check " +
+             "failed at offset 0x10000. The game's data there doesn't match its own hashes, so the game is damaged. Dump or download the game again.",
+             "The game is damaged: dump or download it again."),
+            ("Program: the update needs a part of the original game that the cut-down game doesn't have", "This update needs the original game."),
             ("Program: the update needs a part of the original game that the compressed game doesn't have", "This update needs the original game."),
             ("Program: the update needs a part of the original game that the repacked game doesn't have", "This update needs the original game."),
             ("Program: the update needs a part of the original game that the compressed copy doesn't have", "This update needs the original game."),

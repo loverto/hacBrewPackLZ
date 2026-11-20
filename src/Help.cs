@@ -74,11 +74,17 @@ internal static class Help
             : Has("isn't a readable NCA3") || Has("header_key") ? "Your keys can't open this game."
             : Has("not in your keys") || Has("not in the keyset") ? "Your keys are too old for this game."
             : Has("needs a title key") || Has("personalized ticket") ? "This game's ticket is missing."
-            // A hash check that fails where an update is laid over its game can be either, as the failure says, so this says so too.
-            : Has("doesn't belong to this base game") ? "Damaged, or its update is for another version: check both."
-            // A game compressed or repacked that doesn't have a part of the original an update reads. Before 1.5 the error said "the compressed
-            // copy", which a saved error can still say.
-            : Has("compressed game doesn't have") || Has("repacked game doesn't have") || Has("the compressed copy doesn't have") ? "This update needs the original game."
+            // Where an update laid over its game fails its hash check, which of the two it was (NcaFile.WhyMismatch). Where that can't be told,
+            // it says it could be either, as every such failure before 1.5.3 did.
+            : Has("so the game is damaged") ? "The game is damaged: dump or download it again."
+            : Has("so the update is damaged") ? "The update is damaged: download it again."
+            : Has("made for a different copy of the game") && Has("not the original") ? "The update is for a different copy of the game: use the original game."
+            : Has("made for a different copy of the game") ? "The update is for a different copy of the game: get the update for this one."
+            : Has("doesn't belong to this base game") ? "Damaged, or the update is for a different copy: check both."
+            // A game compressed, repacked or cut down that doesn't have a part of the original an update reads. Before 1.5 the error said "the
+            // compressed copy", which a saved error can still say.
+            : Has("compressed game doesn't have") || Has("repacked game doesn't have") || Has("cut-down game doesn't have") || Has("the compressed copy doesn't have")
+                ? "This update needs the original game."
             : Has("enough room") || Has("not enough space") ? "There isn't enough free space."
             : Has("enough memory") || Has("enough free memory") ? "There isn't enough memory."
             : Has("can't be found any more") ? "The PC it was on stopped sharing it."
@@ -130,6 +136,9 @@ internal static class Help
             Has("isn't a readable NCA3") || Has("header_key") ? "Your keys may not be your console's, or may be damaged: dump them again with Lockpick_RCM."
             : Has("not in the keyset") || Has("not in your keys") ? "Update the Switch's system version, then dump your keys again with Lockpick_RCM."
             : Has("needs a title key") || Has("personalized ticket") ? "Use a copy of the game that has its ticket."
+            : Has("so the game is damaged") ? "Dump or download the game again."
+            : Has("so the update is damaged") ? "Download the update again."
+            : Has("made for a different copy of the game") ? Has("not the original") ? "Give the original game, or the earlier update's file too." : "Get the update made for this one."
             : Has("doesn't belong to this base game") ? "If the game was compressed or repacked with an earlier update in it, give that update's file too, or the original game."
             : Has("BKTR") || Has("damaged") || Has("doesn't match") || Has("lies outside the file") || Has("cut short")
                 ? "Dump or download it again, and check that an update is for this game's version."

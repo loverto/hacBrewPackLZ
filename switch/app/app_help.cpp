@@ -123,20 +123,27 @@ std::string plainReason(const std::string& failure) {
         return "Your keys are too old for this game.";
     if (has("needs a title key") || has("personalized ticket"))
         return "This game's ticket is missing.";
-    // A hash check that fails where an update is laid over its game can be either, as the failure says, so this says so too.
+    // Where an update laid over its game fails its hash check, which of the two it was (NcaFile::whyMismatch). Where that can't be told, it
+    // says it could be either, as every such failure before 1.5.3 did.
+    if (has("so the game is damaged"))
+        return "The game is damaged: dump or download it again.";
+    if (has("so the update is damaged"))
+        return "The update is damaged: download it again.";
+    if (has("made for a different copy of the game"))
+        return has("not the original") ? "The update is for a different copy of the game: use the original game." : "The update is for a different copy of the game: get the update for this one.";
     if (has("doesn't belong to this base game"))
-        return "Damaged, or its update is for another version: check both.";
+        return "Damaged, or the update is for a different copy: check both.";
     // An update over a game compressed or repacked with an earlier update in it and no map, which that update's file or the original game makes
     // up for (checkUpdateFits). A saved error from before can still say it "doesn't fit it by itself".
     if (has("in it already, so it doesn't have all of the original game") || has("doesn't fit it by itself"))
         return "This update needs the earlier update, or the original game.";
     // A game compressed or repacked that doesn't have all of the original game an update needs. Saved errors from before can still say "the
     // compressed copy doesn't have", or that the update "doesn't fit the compressed copy".
-    if (has("compressed game doesn't have") || has("repacked game doesn't have") || has("game that's installed doesn't have") ||
+    if (has("compressed game doesn't have") || has("repacked game doesn't have") || has("cut-down game doesn't have") || has("game that's installed doesn't have") ||
         has("compressed copy doesn't have") || has("doesn't fit the compressed copy"))
         return "This update needs the original game.";
     if (has("can't be added to the game that's installed") || has("doesn't fit the game that's installed"))
-        return "The game is damaged, or this update is for another version.";
+        return "The game is damaged, or this update is for a different copy.";
     if (has("enough room") || has("not enough space"))
         return "There isn't enough free space.";
     if (has("enough memory") || has("enough free memory"))
@@ -164,6 +171,12 @@ std::string withNextStep(const std::string& failure) {
         next = "Update the console's system version, then dump your keys again with Lockpick_RCM.";
     else if (has("needs a title key") || has("personalized ticket"))
         next = "Use a copy of the game that has its ticket, or open this app on the system the game was bought on.";
+    else if (has("so the game is damaged"))
+        next = "Dump or download the game again.";
+    else if (has("so the update is damaged"))
+        next = "Download the update again.";
+    else if (has("made for a different copy of the game"))
+        next = has("not the original") ? "Give the original game, or the earlier update's file too." : "Get the update made for this one.";
     // "a part", as a game compressed or repacked says when it doesn't have one an update reads, in this wording or the one before 1.5. An update
     // that can't be made part of an installed game says "parts", with what to do already.
     else if (has("doesn't belong to this base game") || has("a part of the original game that the"))
@@ -753,7 +766,8 @@ void App::judgeUpdateOver(InstalledGame& game) {
 /// before version 1.5 doesn't say where that update kept the original's parts, which a newer one reads, so that update's own file has to say,
 /// and a copy of a game its makers compressed doesn't hold the original as it was stored, which takes the original.
 void App::checkUpdateFits(const TitleJob& job, bool installedOverIt) {
-    if (!job.update || updateFits(job))
+    std::string mismatch;
+    if (!job.update || updateFits(job, &mismatch))
         return;
     bool copy = false, mapped = false, compressedCopy = false;
     for (auto& content : job.contents) {
@@ -780,7 +794,11 @@ void App::checkUpdateFits(const TitleJob& job, bool installedOverIt) {
         throw ToolError(installedOverIt ? format("This update needs parts of the original game that the %s game doesn't have, so the game won't start. Remove the update, and put its file on Game files with the original game", kind)
                                         : format("The %s game that's installed doesn't have all of the original game this update needs. Put the original game on Game files with it", kind));
     }
-    throw ToolError("This update can't be added to the game that's installed: the game is damaged, or the update is for another version of it");
+    // What the check found, without the file and offset it was found at, where it says the update is for another copy (whyMismatch).
+    size_t found = mismatch.find("The game's data there");
+    if (found != std::string::npos && mismatch.find("made for a different copy of the game") != std::string::npos)
+        throw ToolError("This update can't be added to the game that's installed. " + mismatch.substr(found));
+    throw ToolError("This update can't be added to the game that's installed: the game is damaged, or the update is for a different copy of it");
 }
 
 }  // namespace hbp
