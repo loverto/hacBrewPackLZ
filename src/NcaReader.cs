@@ -462,6 +462,8 @@ internal sealed class NcaFile
         try
         {
             var pieces = logical.Pieces(at, blockSize).ToList();
+            if (pieces.Count == 0)
+                return Unsure;
             if (pieces.All(p => !p.FromOriginal))
                 return UpdateDamaged;
             if (ReadsInOrder || baseNca.ReadsInOrder)
@@ -526,12 +528,15 @@ internal sealed class NcaFile
             if (section.HasSparse && _sparse?.Holds(offset, length) != true)
                 return NeedsOriginal("cut-down");
 
-            // A copy this app made is read through its own hashes.
+            // A copy this app made is read through its own hashes. The hash levels it gives as the original's are worked out from all of its
+            // game data, which would mean reading all of it, and can't be wrong by themselves, so only what follows them is read.
             if (original is KeptOriginalSource or UncompressedRomFsSource)
             {
                 try
                 {
-                    original.Read(offset, new byte[length], 0, (int)length);
+                    long first = original is UncompressedRomFsSource copy ? Math.Max(offset, copy.LevelsSize) : offset;
+                    if (first < offset + length)
+                        original.Read(first, new byte[offset + length - first], 0, (int)(offset + length - first));
                     return null;
                 }
                 catch (MismatchException)
@@ -699,6 +704,7 @@ internal sealed class UncompressedRomFsSource : DataSource
     }
 
     public override long Length => _levelsSize + _dataSize;
+    public long LevelsSize => _levelsSize;
     public override bool ReadsAtOnce => _image.ReadsAtOnce;
 
     public override void Read(long offset, byte[] buffer, int bufferOffset, int count)

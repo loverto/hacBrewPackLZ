@@ -853,6 +853,7 @@ public:
 
     i64 length() const override { return _levelsSize + _dataSize; }
     bool readsAtOnce() const override { return _image->readsAtOnce(); }
+    i64 levelsSize() const { return _levelsSize; }
 
     void read(i64 offset, void* buffer, size_t count) override {
         u8* out = (u8*)buffer;
@@ -997,6 +998,8 @@ std::string NcaFile::whyMismatch(const NcaFsSection& section, NcaFile* baseNca, 
         return Unsure;
     try {
         auto pieces = logical.pieces(at, blockSize);
+        if (pieces.empty())
+            return Unsure;
         bool anyFromGame = false, allFromGame = true;
         for (auto& p : pieces) {
             anyFromGame |= p.fromOriginal;
@@ -1021,11 +1024,16 @@ std::string NcaFile::whyMismatch(const NcaFsSection& section, NcaFile* baseNca, 
                 if (!held || !held->holds(offset, length))
                     return needsOriginal("cut-down");
             }
-            // A copy this app made is read through its own hashes.
+            // A copy this app made is read through its own hashes. The hash levels it gives as the original's are worked out from all of its
+            // game data, which would mean reading all of it, and can't be wrong by themselves, so only what follows them is read.
             if (copy) {
                 try {
-                    Bytes bytes((size_t)length);
-                    original->read(offset, bytes.data(), bytes.size());
+                    auto* whole = dynamic_cast<UncompressedRomFsSource*>(original.get());
+                    i64 from = whole ? std::max(offset, whole->levelsSize()) : offset;
+                    if (from < offset + length) {
+                        Bytes bytes((size_t)(offset + length - from));
+                        original->read(from, bytes.data(), bytes.size());
+                    }
                     return "";
                 } catch (const MismatchError&) {
                     return GameDamaged;
