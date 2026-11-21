@@ -379,7 +379,7 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
                     drawn = BarShown(row.Key).Towards(drawn, Window);
                 g.FillRound(bar, bar.H / 2, p.Border);
                 g.FillRound(bar with { W = Math.Max(bar.H, (int)Math.Round(bar.W * drawn)) }, bar.H / 2,
-                    !shown ? p.Faint : working ? savedColor : row.BelowMinimum is not null ? p.Warn : p.Accent);
+                    !shown ? p.Faint : working ? savedColor : row.State == RowState.Ready && row.BelowMinimum is not null ? p.Warn : p.Accent);
             }
             else
             {

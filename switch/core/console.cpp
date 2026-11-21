@@ -104,15 +104,22 @@ std::string partName(const std::pair<MetaKey, Storage>& record) {
     const MetaKey& key = record.first;
     std::string what = key.type == Cnmt::MetaApplication ? format("game v%u", key.version)
                        : key.type == Cnmt::MetaPatch     ? format("update v%u", key.version)
-                       : key.type == Cnmt::MetaAddOnContent ? format("DLC %016llX v%u", (unsigned long long)key.id, key.version)
-                                                            : format("%016llX v%u", (unsigned long long)key.id, key.version);
+                                                         : format("%016llX v%u", (unsigned long long)key.id, key.version);
     return what + " on " + storageName(record.second);
 }
 
+/// The game and its update by name, and its DLC as a count, as a game can have hundreds.
 std::string partNames(const std::vector<std::pair<MetaKey, Storage>>& records) {
     std::string text;
-    for (auto& record : records)
-        text += (text.empty() ? "" : ", ") + partName(record);
+    int dlc = 0;
+    for (auto& record : records) {
+        if (record.first.type == Cnmt::MetaAddOnContent)
+            dlc++;
+        else
+            text += (text.empty() ? "" : ", ") + partName(record);
+    }
+    if (dlc > 0)
+        text += (text.empty() ? "" : ", ") + format("%d DLC", dlc);
     return text.empty() ? "nothing" : text;
 }
 

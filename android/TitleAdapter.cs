@@ -152,7 +152,7 @@ internal sealed class TitleAdapter(MainActivity screen) : BaseAdapter
         if (working)
             share = _state?.Progress is { Total: > 0 } step ? (double)step.Done / step.Total : 0;
         // On Done, what each game freed says it all, with no bar.
-        holder.Bar.Set(share, !shown ? p.Faint : working ? p.Accent : row.BelowMinimum is not null ? p.Warn : p.Accent, row.Key);
+        holder.Bar.Set(share, !shown ? p.Faint : working ? p.Accent : row.State == RowState.Ready && row.BelowMinimum is not null ? p.Warn : p.Accent, row.Key);
         holder.Bar.Visibility = (isSize || working) && share > 0 && !OnDone ? ViewStates.Visible : ViewStates.Gone;
         return holder;
     }
