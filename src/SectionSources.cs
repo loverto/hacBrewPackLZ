@@ -394,13 +394,13 @@ internal sealed class VerifiedSource(DataSource data, byte[] hashes, int blockSi
             Array.Clear(buffer, length, blockSize - length % blockSize);
         }
 
-        long failed = -1;
+        // The first block that fails, as the Switch engine finds it, so both work out the cause from the same block.
+        var failed = new bool[blocks];
         void CheckOne(int i)
         {
             Span<byte> hash = stackalloc byte[HashSize];
             SHA256.HashData(buffer.AsSpan(i * blockSize, blockSize), hash);
-            if (!hash.SequenceEqual(hashes.AsSpan((int)((firstBlock + i) * HashSize), HashSize)))
-                Volatile.Write(ref failed, firstBlock + i);
+            failed[i] = !hash.SequenceEqual(hashes.AsSpan((int)((firstBlock + i) * HashSize), HashSize));
         }
 
         if (blocks >= ParallelThreshold)
@@ -409,9 +409,12 @@ internal sealed class VerifiedSource(DataSource data, byte[] hashes, int blockSi
             for (int i = 0; i < blocks; i++)
                 CheckOne(i);
 
-        long bad = Volatile.Read(ref failed);
-        if (bad >= 0)
-            throw new MismatchException($"{what}: hash check failed at offset 0x{bad * blockSize:x}. {why?.Invoke(bad * blockSize) ?? "The file is damaged"}");
+        int first = Array.IndexOf(failed, true);
+        if (first >= 0)
+        {
+            long at = (firstBlock + first) * blockSize;
+            throw new MismatchException($"{what}: hash check failed at offset 0x{at:x}. {why?.Invoke(at) ?? "The file is damaged"}");
+        }
     }
 }
 

@@ -928,6 +928,16 @@ def section_batch():
         left = os.listdir(target) if os.path.isdir(target) else []
         report(f'two games in one job each say their own cause, by {engine}', rc != 0 and game_damaged in out and wrong in out and not left,
                out[-400:].replace('\n', ' '))
+    # An update damaged in many blocks: both engines name the first of them, so they work out the cause from the same block. The PC checks
+    # blocks side by side and used to name whichever it finished last.
+    many = flipped_blocks(update, os.path.join(d, 'bad_update_many.nsp'), 0.3, 0.8)
+    named = {}
+    for engine, tool in (('this tool', TOOL), ('the Switch engine', os.environ.get('HBPTOOL'))):
+        rc, out = run([tool, 'convert', '-k', KEYS, base, many, '--nspdir', os.path.join(d, 'many_' + engine[-6:])]) if tool else (1, '')
+        found = re.search(r'hash check failed at offset (0x[0-9a-f]+)', out)
+        named[engine] = found.group(1) if found else None
+    report('an update damaged in many blocks names the same, first, block on both engines', None not in named.values() and len(set(named.values())) == 1,
+           str(named))
     # A copy this tool made, damaged where its update reads it, given with the update: the game is damaged, rather than lacking parts of the
     # original game. Trying it as stored used to read past the copy's end, which stopped this tool altogether.
     rc, out = run([TOOL, 'convert', '-k', KEYS, os.path.join(shared, 'base.nsp'), '--nspdir', os.path.join(shared, 'copy')])
@@ -1292,6 +1302,18 @@ def flipped(source, path, fraction):
     count, strings = struct.unpack_from('<II', data, 4)
     size, offset = max(struct.unpack_from('<QQ', data, 0x10 + i * 0x18)[::-1] for i in range(count))
     data[0x10 + count * 0x18 + strings + offset + int(size * fraction)] ^= 0xFF
+    write(path, data)
+    return path
+
+
+def flipped_blocks(source, path, start, end):
+    """A copy of an NSP with a byte changed in every 16 KB block between two fractions of its largest file."""
+    data = bytearray(open(source, 'rb').read())
+    count, strings = struct.unpack_from('<II', data, 4)
+    size, offset = max(struct.unpack_from('<QQ', data, 0x10 + i * 0x18)[::-1] for i in range(count))
+    at = 0x10 + count * 0x18 + strings + offset
+    for p in range(at + int(size * start), at + int(size * end), 0x4000):
+        data[p] ^= 0xFF
     write(path, data)
     return path
 
