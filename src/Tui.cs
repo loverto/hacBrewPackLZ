@@ -956,7 +956,7 @@ internal sealed partial class Tui
                 string said = !Compressing ? "repacked" : saved > 0 ? $"compressed, {ProgressReporter.Format(saved)} saved" : "compressed";
                 double done = Saving(row.InputBytes, row.OutputBytes);
                 return new Cells(mark, Sgr.Accent, row.Name, nameStyle, said, Sgr.Good, row.Detail, now, ProgressReporter.Format(row.OutputBytes), Sgr.Good,
-                    Percent(row.InputBytes, row.OutputBytes), Sgr.GoodStrong, done, Sgr.Saving(done));
+                    Percent(row.InputBytes, row.OutputBytes), Sgr.GoodStrong, done, Sgr.Accent);
             }
         }
         // On Done, each game says what's become of it: that it saves nothing worth it goes without saying there, as that's why it's on Done,
@@ -990,7 +990,7 @@ internal sealed partial class Tui
         string shareStyle = !on ? Sgr.Faint : grows ? Sgr.WarnStrong : Sgr.GoodStrong;
         double saving = Saving(estimate.InputBytes, estimate.MostBytes);
         return new Cells(mark, Sgr.Accent, row.Name, nameStyle, reason, reason == TitleRow.SmallerAgain ? Sgr.Dim : Sgr.Warn, row.Detail, now, after, on ? "" : Sgr.Dim,
-            Percent(estimate.InputBytes, estimate.MostBytes), shareStyle, saving, on ? Sgr.Saving(saving) : Sgr.Faint);
+            Percent(estimate.InputBytes, estimate.MostBytes), shareStyle, saving, !on ? Sgr.Faint : row.BelowMinimum is not null ? Sgr.Warn : Sgr.Accent);
     }
 
     /// <summary>A file that can't be used, which can be read below the list and in full with I, and taken off the list.</summary>
@@ -1104,7 +1104,7 @@ internal sealed partial class Tui
             // What they're sure to save goes under the column that says so.
             long after = toDo.Sum(r => r.SureAfterBytes!.Value);
             var lines = Flow(width, MeasureRoom(c, width), compress, Words($"{ProgressReporter.Format(before)} to {ProgressReporter.Format(after)}"));
-            Measure(lines[0], c, Saving(before, after), after <= before ? Sgr.GoodStrong : Sgr.WarnStrong, Sgr.Good);
+            Measure(lines[0], c, Saving(before, after), after <= before ? Sgr.GoodStrong : Sgr.WarnStrong, Sgr.Accent);
             return Done(lines);
         }
         if (SendNext(s))
@@ -1255,7 +1255,7 @@ internal sealed partial class Tui
                 return new Cells("×", Sgr.Bad, row.Name, nameStyle, "damaged", Sgr.Bad, "", now, "", "", "", "", null, "");
             case RowState.Done:
                 return new Cells("■", Sgr.Good, row.Name, nameStyle, job.Running ? "done" : "", Sgr.Good, row.Detail, now, ProgressReporter.Format(row.OutputBytes), "",
-                    Percent(row.InputBytes, row.OutputBytes), job.Repacking ? Sgr.Dim : Sgr.GoodStrong, Saving(row.InputBytes, row.OutputBytes), Sgr.Good);
+                    Percent(row.InputBytes, row.OutputBytes), job.Repacking ? Sgr.Dim : Sgr.GoodStrong, Saving(row.InputBytes, row.OutputBytes), Sgr.Accent);
             case RowState.Failed:
                 return new Cells("×", Sgr.Bad, row.Name, nameStyle, "couldn't be done", Sgr.Bad, "", now, "", "", "", "", null, "");
         }

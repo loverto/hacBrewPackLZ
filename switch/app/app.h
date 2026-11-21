@@ -1330,10 +1330,9 @@ private:
     void drawTile(Canvas& c, const std::shared_ptr<Image>& icon, Color tile, const std::string& name, int x, int y, int size, int radius);
     void drawSpinner(Canvas& c, float cx, float cy, float radius);
     void drawBar(Canvas& c, Rect r, double fraction, Color fill);
-    /// What compressing a game saves, as a share of what it is now, from the left on a quiet track, in one green that's stronger the more it
-    /// saves (shareColor, given what it comes to). Faint for a game that isn't ticked.
-    void drawShareBar(Canvas& c, Rect r, double share, bool faint = false);
-    Color shareColor(double share) const;
+    /// What compressing a game saves, as a share of what it is now, filled from the left on a quiet track. It's in the app's own colour unless a
+    /// row of a list gives one: amber when the game isn't worth it, red when it grows, grey when it isn't ticked.
+    void drawShareBar(Canvas& c, Rect r, double share, std::optional<Color> color = std::nullopt);
     /// Details or Look inside still reading something, which keeps a spinner turning.
     bool insideLoadingLocked() const;
 

@@ -228,7 +228,7 @@ public sealed class GameActivity : Activity
         {
             double saved = 1 - comesTo;
             var bar = new ShareBar(this);
-            bar.Set(saved, Look.SavingColor(saved));
+            bar.Set(saved, p.Accent);
             card.AddView(bar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, Look.Dp(6)) { TopMargin = Look.Dp(10) });
         }
         _content.AddView(card, Look.Fill(0, Look.Dp(18)));

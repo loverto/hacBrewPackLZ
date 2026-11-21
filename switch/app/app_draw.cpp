@@ -373,31 +373,16 @@ void App::drawBar(Canvas& c, Rect r, double fraction, Color fill) {
     }
 }
 
-/// One green, stronger the more a game saves: brighter on the dark theme and deeper on the light one, so either way the games that save most
-/// stand out most from the track, and the order reads by lightness alone, for everyone.
-Color App::shareColor(double share) const {
-    static const Color QuietDark{39, 116, 72}, StrongDark{52, 199, 120};
-    static const Color QuietLight{132, 194, 150}, StrongLight{24, 150, 82};
-    // Most games come to between 40% and 90% of their size: a saving of 10% or less is the quietest, and one of 60% or more the strongest.
-    double saved = 1 - std::min(std::max(share, 0.0), 1.0);
-    double strength = std::min(std::max((saved - 0.10) / 0.50, 0.0), 1.0);
-    int alpha = (int)(strength * 255 + 0.5);
-    return _dark ? mixColor(QuietDark, StrongDark, alpha) : mixColor(QuietLight, StrongLight, alpha);
-}
-
-void App::drawShareBar(Canvas& c, Rect r, double share, bool faint) {
+void App::drawShareBar(Canvas& c, Rect r, double share, std::optional<Color> color) {
     const Theme& t = _dark ? DarkTheme : LightTheme;
     c.fillRound(r, r.h / 2, t.raised);
-    // What it saves is the coloured part, so the games that gain most stand out most, in green.
+    // The coloured part is what it saves, so the length says how much. The colour only says whether it's worth it, as the figure beside it does.
     double saved = 1 - std::min(std::max(share, 0.0), 1.0);
     if (saved <= 0)
         return;
-    Color color = shareColor(share);
-    if (faint)
-        color = color.withAlpha(120);
     Rect part = r;
     part.w = std::min(r.w, std::max(r.h, (int)(r.w * saved + 0.5)));
-    c.fillRound(part, r.h / 2, color);
+    c.fillRound(part, r.h / 2, color.value_or(t.accent));
 }
 
 // -------------------------------------------------------------------------------------------------------------------
@@ -777,7 +762,7 @@ void App::drawRow(Canvas& c, const Row& row, int y) {
             c.textRight(_font, AfterRight, number, shown.now, 16.5f, main);
             c.textRight(_font, SavedRight, number, formatSize(freed), 16.5f, t.accent, true);
             c.textRight(_font, BarRight, mid - 4, format("\xE2\x88\x92%.0f%%", (1 - kept) * 100), 16.5f, main);
-            drawShareBar(c, Rect{BarX, (int)(mid + 6), BarRight - BarX, 6}, kept, false);
+            drawShareBar(c, Rect{BarX, (int)(mid + 6), BarRight - BarX, 6}, kept);
         } else {
             c.textRight(_font, NowRight, number, compressed ? "Not known" : shown.now, 16.5f, compressed ? t.dim : main);
             c.textRight(_font, AfterRight, number, shown.now, 16.5f, main);
@@ -809,7 +794,7 @@ void App::drawRow(Canvas& c, const Row& row, int y) {
             row.barShown += (target - row.barShown) * _glideStep;
             _dirty = true;
         }
-        drawShareBar(c, Rect{BarX, (int)(mid + 6), BarRight - BarX, 6}, row.barShown, !row.ticked);
+        drawShareBar(c, Rect{BarX, (int)(mid + 6), BarRight - BarX, 6}, row.barShown, strong);
     } else if (!shown.after.empty() && !shown.nothing) {
         c.textRight(_font, AfterRight, number, shown.after, 16.5f, t.faint);
         c.textRight(_font, SavedRight, number, shown.saved, 16.5f, t.faint);

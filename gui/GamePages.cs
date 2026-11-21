@@ -238,7 +238,7 @@ internal sealed class DetailsPage : Page
             double saved = 1 - comesTo;
             var track = new Rect(x, fy + S(6), inner, S(6));
             g.FillRound(track, track.H / 2f, p.Border);
-            g.FillRound(track with { W = Math.Max(track.H, (int)Math.Round(track.W * Math.Min(saved, 1))) }, track.H / 2f, SavingColor.For(saved));
+            g.FillRound(track with { W = Math.Max(track.H, (int)Math.Round(track.W * Math.Min(saved, 1))) }, track.H / 2f, p.Accent);
         }
         g.ResetClip();
 

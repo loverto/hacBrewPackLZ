@@ -91,7 +91,7 @@ internal sealed partial class Tui
             int bar = Math.Min(16, inner / 6);
             int at = width - Margin - bar;
             if (said.Used + percent.Length + 4 < at)
-                said.To(at - percent.Length - 1).Add(percent, Sgr.GoodStrong).To(at).AddBar(bar, saved, Sgr.Saving(saved));
+                said.To(at - percent.Length - 1).Add(percent, Sgr.GoodStrong).To(at).AddBar(bar, saved, Sgr.Accent);
         }
         rows.Add(said.ToString());
         rows.Add("");

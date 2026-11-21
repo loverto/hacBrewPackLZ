@@ -89,16 +89,6 @@ internal static class Look
 
     public static int Dp(float value) => (int)Math.Round(value * _density);
 
-    /// <summary>What a game saves, on its bar: one green, stronger the more it saves, as on the Switch and in the Windows app. A saving of 10% or
-    /// less is the quietest, one of 60% or more the strongest, brighter on dark and deeper on light.</summary>
-    public static Color SavingColor(double saved)
-    {
-        double strength = Math.Clamp((saved - 0.10) / 0.50, 0, 1);
-        var (quiet, strong) = P == Dark ? (Hex(0x277448), Hex(0x34C778)) : (Hex(0x84C296), Hex(0x189652));
-        byte Mix(byte a, byte b) => (byte)Math.Round(a + (b - a) * strength);
-        return new Color(Mix(quiet.R, strong.R), Mix(quiet.G, strong.G), Mix(quiet.B, strong.B));
-    }
-
     public static TextView Text(Context context, string text, float sp, Color color, bool bold = false)
     {
         var view = new TextView(context) { Text = text };

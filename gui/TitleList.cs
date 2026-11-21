@@ -370,8 +370,8 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
             {
                 g.Text(saved, numbers with { X = columnSaved, Y = r.Y + S(8), W = S(ColumnSaved), H = S(22) }, Fonts.Strong, shown ? savedColor : p.Faint, TextFlags.Line | TextFlags.Right);
                 var bar = new Rect(columnSaved + S(ColumnSaved) - S(56), r.Y + S(33), S(56), S(4));
-                // How far the game being done has got, or what a game saves, coloured from the left on a quiet track, as on the Switch: one
-                // green, stronger the more it saves. What it saves glides to a new figure.
+                // How far the game being done has got, or what a game saves, filled from the left on a quiet track as on the Switch: in the app's
+                // own colour, or amber when it isn't worth it. What it saves glides to a new figure.
                 double drawn = Math.Min(share, 1);
                 if (working)
                     _barsShown.Remove(row.Key);
@@ -379,7 +379,7 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
                     drawn = BarShown(row.Key).Towards(drawn, Window);
                 g.FillRound(bar, bar.H / 2, p.Border);
                 g.FillRound(bar with { W = Math.Max(bar.H, (int)Math.Round(bar.W * drawn)) }, bar.H / 2,
-                    !shown ? p.Faint : working ? savedColor : SavingColor.For(drawn));
+                    !shown ? p.Faint : working ? savedColor : row.BelowMinimum is not null ? p.Warn : p.Accent);
             }
             else
             {
