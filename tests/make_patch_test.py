@@ -8,7 +8,9 @@ A fourth, shared, is a game of its own (0100ABCD9ABC0000, "Shared Pieces Test") 
 whose update holds data/incompressible.bin twice more, read from the base each time, as updates often read the same part of the original game
 from more than one place. Its blocks come from wherever the base holds them, not only from the same place. It also writes update_mixed.nsp,
 the same update with the first block it reads from the base half from there and half from its own data, as real updates' tables often split
-a block, and update_mixed_bad.nsp, with a byte of that half of its own changed. A fifth, repeats (0100ABCD9ABE0000,
+a block, and update_mixed_bad.nsp, with a byte of that half of its own changed. update_mixed_alone.nsp reads only that half block from the
+base, so there's no block made only of the base's data to compare, and update_gap.nsp's table leaves out its first run, so the start of the
+section isn't covered. A fifth, repeats (0100ABCD9ABE0000,
 "Repeats Test"), is the same with a game that also holds some of its own data again, which compressing finds as it reads. A sixth, copies
 (0100ABCD9AC00000, "File Copies Test"), holds copies of its own files, which the estimate sees from the file table: a whole copy under another
 name, and a pack with the same name and the same parts in another order. It also has files the estimate mustn't take for copies: versions of a
@@ -176,10 +178,12 @@ def romfs_files(section, fs):
     return files
 
 
-def patch_section(new, old, file_offset, new_fs, moved=(), split=None):
+def patch_section(new, old, file_offset, new_fs, moved=(), split=None, gap=False):
     """Takes every 16 KiB block of the new section that the old one holds from there, the rest from the update's own data. moved says where
     else the old one may hold a block: (start, end, how far from there) for each file of the new one. With split, the first block of game
-    data it takes from the old one comes half from there and half from its own data, with a byte of that half changed if split is 'bad'."""
+    data it takes from the old one comes half from there and half from its own data, with a byte of that half changed if split is 'bad', and
+    nothing else from the old one if it's 'alone'. With gap, the table leaves out its first run."""
+    alone = split == 'alone'
     known = {}
     for offset in range(0, len(old) - CHUNK + 1, CHUNK):
         known.setdefault(old[offset:offset + CHUNK], offset)
@@ -196,6 +200,8 @@ def patch_section(new, old, file_offset, new_fs, moved=(), split=None):
             if start <= virtual < end and virtual + shift >= 0 and old[virtual + shift:virtual + shift + CHUNK] == chunk:
                 source = virtual + shift
                 break
+        if alone and source is not None and not (split and virtual >= data_start):
+            source = None
         if source is None:
             pieces = [(virtual, len(own), 1)]
             own += chunk
@@ -219,6 +225,8 @@ def patch_section(new, old, file_offset, new_fs, moved=(), split=None):
 
     last_runs.clear()
     last_runs.extend(runs)
+    if gap:
+        runs = runs[1:]
     indirect, indirect_header = bktr([struct.pack('<qqi', *r) for r in runs], 0x14, len(new))
 
     regions = max(len(own) // 0x100000, 1)
@@ -533,9 +541,10 @@ for name, program in (('update_v2.nsp', patch_program), ('update_same_v2.nsp', s
     ]))
 
 if VARIANT == 'shared':
-    for name, split in (('update_mixed.nsp', 'whole'), ('update_mixed_bad.nsp', 'bad')):
+    for name, split, gap in (('update_mixed.nsp', 'whole', False), ('update_mixed_bad.nsp', 'bad', False), ('update_mixed_alone.nsp', 'alone', False),
+                             ('update_gap.nsp', None, True)):
         mixed_program = make_nca(0, title_id, {0: sections[0], 1: patch_section(romfs_plain, base_program.sections[1][1], 0xC00 + len(exefs_plain),
-                                                                                  romfs_fs, moved, split)}, rights_id)
+                                                                                  romfs_fs, moved, split, gap)}, rights_id)
         mixed_meta = meta_nca(title_id + 0x800, f'Patch_{title_id + 0x800:016x}.cnmt',
                               cnmt(title_id + 0x800, 65536, 0x81, extended, [record(mixed_program, 1), record(new_control_raw, 3)]))
         open(os.path.join(OUT, name), 'wb').write(write_pfs0([

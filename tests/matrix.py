@@ -877,6 +877,7 @@ def section_batch():
     wrong = 'but this update was made for a different copy of the game. This one is the original'
     ends_early = 'past where it ends, so the update was made for a different copy of the game. This one is the original'
     mixed, mixed_bad = os.path.join(shared, 'update_mixed.nsp'), os.path.join(shared, 'update_mixed_bad.nsp')
+    mixed_alone, update_gap = os.path.join(shared, 'update_mixed_alone.nsp'), os.path.join(shared, 'update_gap.nsp')
     not_original = 'but this update was made for a different copy of the game. This one is v65536, not the original'
     game_damaged = "The game's data there doesn't match its own hashes, so the game is damaged"
     update_damaged = "The update's own data there doesn't match its hashes, so the update is damaged"
@@ -900,6 +901,10 @@ def section_batch():
              # A block that's part the game's data and part the update's own is settled by blocks of only the game's data.
              ("an update damaged in a block that's part the game's data", [shared_base, mixed_bad], update_damaged, 'Download the update again.'),
              ("an update with a block that's part the game's data, on the wrong game", [other_shared_big, mixed], wrong, get_update),
+             # With no block of only the game's data to compare, it can't tell.
+             ("an update whose only block from the game is part the game's data, on the wrong game", [other_shared_big, mixed_alone], unsure, ''),
+             # A table that leaves out the start of the section stops the update's own read there, before any hash check.
+             ("an update whose table leaves out the start of the section", [shared_base, update_gap], "isn't covered by the update's table", ''),
              ('a game damaged where its update reads it', [bad_base, shared_update], game_damaged, 'Dump or download the game again.'),
              ('an update damaged in its own data', [base, bad_update], update_damaged, 'Download the update again.'),
              ('a game cut down for another update', [os.path.join(shared, 'base_sparse.nsp'), os.path.join(shared, 'update_same.nsp')],
@@ -918,10 +923,12 @@ def section_batch():
             left = os.listdir(target) if os.path.isdir(target) else []
             said = any(x in out for x in (says if isinstance(says, tuple) else (says,))) and (tool != TOOL or next_step in out)
             report(f'{name} says so and leaves no file, by {engine}', rc != 0 and said and not left and 'Unhandled' not in out, out[-300:].replace('\n', ' '))
-        target = os.path.join(d, f'cause_mixed_{engine[-6:]}')
-        rc, out = run([tool, 'convert', '-k', KEYS, shared_base, mixed, '--nspdir', target]) if tool else (1, 'no HBPTOOL')
-        left = os.listdir(target) if os.path.isdir(target) else []
-        report(f"an update with a block that's part the game's data converts with its game, by {engine}", rc == 0 and len(left) == 1, out[-300:].replace('\n', ' '))
+        for which, update_file in (('', mixed), (', and nothing else of it', mixed_alone)):
+            target = os.path.join(d, f'cause_mixed{len(which)}_{engine[-6:]}')
+            rc, out = run([tool, 'convert', '-k', KEYS, shared_base, update_file, '--nspdir', target]) if tool else (1, 'no HBPTOOL')
+            left = os.listdir(target) if os.path.isdir(target) else []
+            report(f"an update with a block that's part the game's data{which} converts with its game, by {engine}", rc == 0 and len(left) == 1,
+                   out[-300:].replace('\n', ' '))
         # Two games in one job, each wrong in its own way, each with its own cause.
         target = os.path.join(d, f'cause_two_{engine[-6:]}')
         rc, out = run([tool, 'convert', '-k', KEYS, bad_base, shared_update, other, update, '--nspdir', target]) if tool else (1, 'no HBPTOOL')
@@ -938,6 +945,32 @@ def section_batch():
         named[engine] = found.group(1) if found else None
     report('an update damaged in many blocks names the same, first, block on both engines', None not in named.values() and len(set(named.values())) == 1,
            str(named))
+    # The PC stand-in for the console running out of memory, or its card turning down reads, while working out the cause: it says it could be
+    # either, rather than the memory or the card for the game's own error. The card turns down every read from the Nth on, and the first N
+    # where the update's own read gets through is where it turns down the cause check's.
+    hbptool = os.environ.get('HBPTOOL')
+
+    def by_console(name, env):
+        target = os.path.join(d, 'console_' + name)
+        rc, out = run([hbptool, 'convert', '-k', KEYS, other_shared_big, shared_update, '--nspdir', target], env=env) if hbptool else (1, 'no HBPTOOL')
+        return rc, out, os.listdir(target) if os.path.isdir(target) else []
+
+    rc, out, left = by_console('memory', {'HBP_TEST_CAUSE_NO_MEMORY': '1'})
+    report('memory running out while working out the cause says it could be either, by the Switch engine', rc != 0 and unsure in out and not left,
+           out[-300:].replace('\n', ' '))
+
+    def refused_from(n):
+        rc, out, left = by_console(f'refused{n}', {'HBP_TEST_REFUSE_READS': f'{os.path.basename(other_shared_big)}|{n}'})
+        return ('refused' if '2001-0106' in out else 'unsure' if unsure in out else 'cause' if wrong in out else 'other'), left, out
+
+    first, last = 0, 1 << 17
+    while last - first > 1:
+        middle = (first + last) // 2
+        first, last = (middle, last) if refused_from(middle)[0] == 'refused' else (first, middle)
+    kind, left, out = refused_from(last)
+    report(f'the card turning down a read while working out the cause says it could be either, by the Switch engine ({last} reads first)',
+           kind == 'unsure' and not left, out[-300:].replace('\n', ' '))
+    report('and with the card answering, it says the cause', refused_from(1 << 17)[0] == 'cause')
     # A copy this tool made, damaged where its update reads it, given with the update: the game is damaged, rather than lacking parts of the
     # original game. Trying it as stored used to read past the copy's end, which stopped this tool altogether.
     rc, out = run([TOOL, 'convert', '-k', KEYS, os.path.join(shared, 'base.nsp'), '--nspdir', os.path.join(shared, 'copy')])
