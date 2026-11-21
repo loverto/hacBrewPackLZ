@@ -53,6 +53,27 @@ static bool refusedForTest(const std::string& path) {
     return fs::exists(toPath(path), error);
 }
 
+/// For the tests: the card turning down reads of a file partway through. HBP_TEST_REFUSE_READS is the end of its path, '|', and how many
+/// reads of it go through first; every read after those is turned down, as a card that stops answering does.
+static bool readRefusedForTest(const std::string& path) {
+    static std::mutex lock;
+    static std::string counting;
+    static long left = 0;
+    const char* test = getenv("HBP_TEST_REFUSE_READS");
+    if (!test || !*test)
+        return false;
+    std::string asked = test;
+    size_t bar = asked.rfind('|');
+    if (bar == std::string::npos || bar == 0 || path.size() < bar || path.compare(path.size() - bar, bar, asked, 0, bar) != 0)
+        return false;
+    std::lock_guard<std::mutex> hold(lock);
+    if (counting != asked) {
+        counting = asked;
+        left = atol(asked.c_str() + bar + 1);
+    }
+    return left-- <= 0;
+}
+
 struct File::Impl {
     std::shared_ptr<remote::RemoteFile> remote;
     std::mutex lock;
@@ -136,6 +157,8 @@ void File::read(i64 offset, void* buffer, size_t count) {
     }
     if (count == 0)
         return;
+    if (readRefusedForTest(_impl->path))
+        throw ToolError(format("Couldn't read '%s' (2001-0106)", _impl->path.c_str()));
     std::lock_guard<std::mutex> guard(_impl->lock);
     seekTo(_impl->file, offset);
     if (fread(buffer, 1, count, _impl->file) != count)

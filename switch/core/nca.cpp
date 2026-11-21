@@ -1,6 +1,7 @@
 #include "nca.h"
 
 #include <algorithm>
+#include <cstdlib>
 
 #include "lz4.h"
 #include "ncaout.h"
@@ -1079,6 +1080,9 @@ std::string NcaFile::whyMismatch(const NcaFsSection& section, NcaFile* baseNca, 
             }
             if (!ownOpened) {
                 ownOpened = true;
+                // For the tests: memory running out here, where the game's own hashes are loaded, the most this asks for at once.
+                if (const char* test = getenv("HBP_TEST_CAUSE_NO_MEMORY"); test && *test)
+                    throw std::bad_alloc();
                 try {
                     own = std::dynamic_pointer_cast<VerifiedSource>(baseNca->openIntegrityData(*baseSection, original, baseNca->name(), nullptr, true));
                 } catch (const MismatchError&) {
