@@ -862,16 +862,21 @@ def section_batch():
     for kind in ('block', 'solid', 'xci', 'xcz', 'xcz-solid'):
         run([sys.executable, os.path.join(S, 'make_game_files.py'), KEYS, os.path.join(shared, kind), kind, other] + ([update] if kind in ('block', 'solid') else []))
 
-    def other_game(name, *more):
+    def other_game(name, romfs, *more):
         path = os.path.join(shared, name)
-        run([TOOL, '-k', KEYS, '--exefsdir', os.path.join(T1, 'exefs'), '--romfsdir', os.path.join(d, 'dlc_romfs'), '--logodir', os.path.join(T1, 'logo'),
+        run([TOOL, '-k', KEYS, '--exefsdir', os.path.join(T1, 'exefs'), '--romfsdir', romfs, '--logodir', os.path.join(T1, 'logo'),
              '--controldir', os.path.join(T1, 'control'), '--nocompress', '--nosignncasig2', *more, '-o', path])
         return path
 
-    # The wrong game with an earlier update in it (--titleversion is in hex), for update_v2.nsp, and one with the shared game's title ID.
-    other_v1 = other_game('other_base_v1.nsp', '--titleversion', '10000')
-    other_shared = other_game('other_shared.nsp', '--titleid', '0100ABCD9ABC0000', '--titlename', 'Shared Pieces Test')
+    # The wrong game with an earlier update in it (--titleversion is in hex), for update_v2.nsp, and two with the shared game's title ID: one
+    # smaller than the game its update was made for, and one as big as it.
+    other_v1 = other_game('other_base_v1.nsp', os.path.join(d, 'dlc_romfs'), '--titleversion', '10000')
+    shared_id = ('--titleid', '0100ABCD9ABC0000', '--titlename', 'Shared Pieces Test')
+    other_shared = other_game('other_shared.nsp', os.path.join(d, 'dlc_romfs'), *shared_id)
+    other_shared_big = other_game('other_shared_big.nsp', os.path.join(shared, 'romfs_new'), *shared_id)
     wrong = 'but this update was made for a different copy of the game. This one is the original'
+    ends_early = 'past where it ends, so the update was made for a different copy of the game. This one is the original'
+    mixed, mixed_bad = os.path.join(shared, 'update_mixed.nsp'), os.path.join(shared, 'update_mixed_bad.nsp')
     not_original = 'but this update was made for a different copy of the game. This one is v65536, not the original'
     game_damaged = "The game's data there doesn't match its own hashes, so the game is damaged"
     update_damaged = "The update's own data there doesn't match its hashes, so the update is damaged"
@@ -891,6 +896,10 @@ def section_batch():
              ('an update on the wrong base with an earlier update in it', [other_v1, os.path.join(d, 'update_v2.nsp')], not_original,
               "Give the original game, or the earlier update's file too."),
              ('an update with nothing of its own on the wrong base', [other_shared, os.path.join(shared, 'update_same.nsp')], wrong, get_update),
+             ('an update on a wrong game smaller than its own', [other_shared, shared_update], ends_early, get_update),
+             # A block that's part the game's data and part the update's own is settled by blocks of only the game's data.
+             ("an update damaged in a block that's part the game's data", [shared_base, mixed_bad], update_damaged, 'Download the update again.'),
+             ("an update with a block that's part the game's data, on the wrong game", [other_shared_big, mixed], wrong, get_update),
              ('a game damaged where its update reads it', [bad_base, shared_update], game_damaged, 'Dump or download the game again.'),
              ('an update damaged in its own data', [base, bad_update], update_damaged, 'Download the update again.'),
              ('a game cut down for another update', [os.path.join(shared, 'base_sparse.nsp'), os.path.join(shared, 'update_same.nsp')],
@@ -909,6 +918,10 @@ def section_batch():
             left = os.listdir(target) if os.path.isdir(target) else []
             said = any(x in out for x in (says if isinstance(says, tuple) else (says,))) and (tool != TOOL or next_step in out)
             report(f'{name} says so and leaves no file, by {engine}', rc != 0 and said and not left and 'Unhandled' not in out, out[-300:].replace('\n', ' '))
+        target = os.path.join(d, f'cause_mixed_{engine[-6:]}')
+        rc, out = run([tool, 'convert', '-k', KEYS, shared_base, mixed, '--nspdir', target]) if tool else (1, 'no HBPTOOL')
+        left = os.listdir(target) if os.path.isdir(target) else []
+        report(f"an update with a block that's part the game's data converts with its game, by {engine}", rc == 0 and len(left) == 1, out[-300:].replace('\n', ' '))
         # Two games in one job, each wrong in its own way, each with its own cause.
         target = os.path.join(d, f'cause_two_{engine[-6:]}')
         rc, out = run([tool, 'convert', '-k', KEYS, bad_base, shared_update, other, update, '--nspdir', target]) if tool else (1, 'no HBPTOOL')
