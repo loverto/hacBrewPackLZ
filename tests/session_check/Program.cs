@@ -191,6 +191,10 @@ internal static class Program
             ("f110b369185b0cf03a501931939e5dd1.nca section 1: hash check failed at offset 0xd4000. The game's data there is whole, but this update was " +
              "made for a different copy of the game. This one is the original. Get the update made for this one.",
              "The update is for a different copy of the game: get the update for this one."),
+            // A game smaller than the one the update was made for.
+            ("f110b369185b0cf03a501931939e5dd1.nca section 1: this update reads the game's data up to 0x2eec30, past where it ends, so the update " +
+             "was made for a different copy of the game. This one is v65536, not the original. Give the original game, or the earlier update's file too.",
+             "The update is for a different copy of the game: use the original game."),
             ("'update.nsp' (v65536) can't be made part of the compressed game in 'Game.nsp': f110b369185b0cf03a501931939e5dd1.nca section 1: hash check " +
              "failed at offset 0x10000. The game's data there doesn't match its own hashes, so the game is damaged. Dump or download the game again.",
              "The game is damaged: dump or download it again."),

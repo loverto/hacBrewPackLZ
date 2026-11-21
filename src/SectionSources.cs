@@ -122,13 +122,16 @@ internal sealed class IndirectSource : DataSource
     private readonly bool[] _fromPatch;
     private readonly long _end;
     private readonly string _name;
+    private readonly Func<long, string>? _pastEnd;
     private int _cursor;
 
-    public IndirectSource(DataSource? original, DataSource patch, byte[] table, ReadOnlySpan<byte> treeHeader, string name)
+    /// <param name="pastEnd">What it means where the update reads past the end of the base game's data, given how far it reads.</param>
+    public IndirectSource(DataSource? original, DataSource patch, byte[] table, ReadOnlySpan<byte> treeHeader, string name, Func<long, string>? pastEnd = null)
     {
         _original = original;
         _patch = patch;
         _name = name;
+        _pastEnd = pastEnd;
 
         int count = BucketTree.ReadHeader(treeHeader, name);
         _virtual = new long[count];
@@ -188,9 +191,21 @@ internal sealed class IndirectSource : DataSource
             if (_fromPatch[entry])
                 _patch.Read(source, buffer, bufferOffset, n);
             else if (_original is not null)
-                _original.Read(source, buffer, bufferOffset, n);
+            {
+                try
+                {
+                    _original.Read(source, buffer, bufferOffset, n);
+                }
+                // A smaller game than the one the update was made for.
+                catch (ArgumentOutOfRangeException) when (_pastEnd is not null && source + n > _original.Length)
+                {
+                    throw new MismatchException(_pastEnd(source + n));
+                }
+            }
             else
+            {
                 throw new ToolException($"{_name} needs its base game, which wasn't provided");
+            }
 
             offset += n;
             bufferOffset += n;

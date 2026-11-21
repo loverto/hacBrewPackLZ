@@ -3206,6 +3206,10 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             {"f110b369185b0cf03a501931939e5dd1.nca section 1: hash check failed at offset 0xd4000. The game's data there is whole, but this update was "
              "made for a different copy of the game. This one is the original. Get the update made for this one.",
              "The update is for a different copy of the game: get the update for this one."},
+            // A game smaller than the one the update was made for.
+            {"f110b369185b0cf03a501931939e5dd1.nca section 1: this update reads the game's data up to 0x2eec30, past where it ends, so the update "
+             "was made for a different copy of the game. This one is v65536, not the original",
+             "The update is for a different copy of the game: use the original game."},
             {"This update can't be added to the game that's installed. The game's data there is whole, but this update was made for a different copy "
              "of the game. This one is the original", "The update is for a different copy of the game: get the update for this one."},
             {"Program: the update needs a part of the original game that the cut-down game doesn't have", "This update needs the original game."},

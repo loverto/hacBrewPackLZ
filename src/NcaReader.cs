@@ -284,7 +284,11 @@ internal sealed class NcaFile
                     original = baseNca.OpenPhysical(baseSection);
             }
         }
-        return new IndirectSource(original, physical, table, section.IndirectHeader, Name);
+        if (original is null || baseNca is null)
+            return new IndirectSource(original, physical, table, section.IndirectHeader, Name);
+        string what = $"{Name} section {section.Index}";
+        uint version = baseNca.TitleVersion;
+        return new IndirectSource(original, physical, table, section.IndirectHeader, Name, at => EndsEarly(what, version, at));
     }
 
     /// <summary>
@@ -447,6 +451,11 @@ internal sealed class NcaFile
 
     private static string NeedsOriginal(string kind) => $"The update needs a part of the original game that the {kind} game doesn't have";
 
+    /// <summary>An update that reads past the end of its game's data, as one made for a bigger copy of the game does.</summary>
+    private static string EndsEarly(string what, uint version, long at) =>
+        $"{what}: this update reads the game's data up to 0x{at:x}, past where it ends, so the update was made for a different copy of the game. "
+        + (version > 0 ? $"This one is v{version}, not the original" : "This one is the original");
+
     /// <summary>
     /// What a block of an update's section that failed its hash check comes from, found by reading it again in its parts. The game's parts
     /// have to be in the game file and pass the game's own hashes, or it's the game; a block with none of them is the update's. A block made
@@ -506,8 +515,8 @@ internal sealed class NcaFile
             }
             return samples > 0 ? UpdateDamaged : Unsure;
         }
-        // A read outside the game's section, too, which the Switch says as a ToolError.
-        catch (Exception e) when (e is ToolException or IOException or UnauthorizedAccessException or ArgumentOutOfRangeException)
+        // A read outside the game's section, too, which the Switch says as a ToolError, and running out of memory, which only stops this.
+        catch (Exception e) when (e is ToolException or IOException or UnauthorizedAccessException or ArgumentOutOfRangeException or OutOfMemoryException)
         {
             return Unsure;
         }
@@ -527,6 +536,9 @@ internal sealed class NcaFile
                 return NeedsOriginal(kept.Kind);
             if (section.HasSparse && _sparse?.Holds(offset, length) != true)
                 return NeedsOriginal("cut-down");
+            // A smaller game than the one the update was made for. A copy this app made gives zeros there, as the original's padding has.
+            if (original is not KeptOriginalSource and not UncompressedRomFsSource && offset + length > original.Length)
+                return NotForIt;
 
             // A copy this app made is read through its own hashes. The hash levels it gives as the original's are worked out from all of its
             // game data, which would mean reading all of it, and can't be wrong by themselves, so only what follows them is read.

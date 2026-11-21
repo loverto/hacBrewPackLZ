@@ -308,8 +308,10 @@ private:
 /// An update's view of a section: every range comes either from the base game's section or from the update.
 class IndirectSource : public DataSource {
 public:
-    IndirectSource(SourcePtr original, SourcePtr patch, const Bytes& table, const u8* treeHeader, std::string name)
-        : _original(std::move(original)), _patch(std::move(patch)), _name(std::move(name)) {
+    /// pastEnd: what it means where the update reads past the end of the base game's data, given how far it reads.
+    IndirectSource(SourcePtr original, SourcePtr patch, const Bytes& table, const u8* treeHeader, std::string name,
+                   std::function<std::string(i64)> pastEnd = nullptr)
+        : _original(std::move(original)), _patch(std::move(patch)), _name(std::move(name)), _pastEnd(std::move(pastEnd)) {
         int count = BucketTree::readHeader(treeHeader, _name);
         _virtual.resize((size_t)count);
         _physical.resize((size_t)count);
@@ -337,10 +339,20 @@ public:
             i64 source = _physical[entry] + (offset - _virtual[entry]);
             if (_fromPatch[entry])
                 _patch->read(source, out, n);
-            else if (_original)
-                _original->read(source, out, n);
-            else
+            else if (_original) {
+                try {
+                    _original->read(source, out, n);
+                } catch (const MismatchError&) {
+                    throw;
+                } catch (const ToolError&) {
+                    // A smaller game than the one the update was made for.
+                    if (_pastEnd && source + (i64)n > _original->length())
+                        throw MismatchError(_pastEnd(source + (i64)n));
+                    throw;
+                }
+            } else {
                 throw ToolError(_name + " needs its base game, which wasn't provided");
+            }
 
             offset += (i64)n;
             out += n;
@@ -387,6 +399,7 @@ private:
     std::vector<char> _fromPatch;
     i64 _end = 0;
     std::string _name;
+    std::function<std::string(i64)> _pastEnd;
     std::atomic<int> _cursor{0};
 };
 
@@ -634,6 +647,13 @@ const char* const Unsure = "The file is damaged, or this update doesn't belong t
 
 std::string needsOriginal(const std::string& kind) { return "The update needs a part of the original game that the " + kind + " game doesn't have"; }
 
+/// An update that reads past the end of its game's data, as one made for a bigger copy of the game does.
+std::string endsEarly(const std::string& what, u32 version, i64 at) {
+    return format("%s: this update reads the game's data up to 0x%llx, past where it ends, so the update was made for a different copy of the game. ",
+                  what.c_str(), (long long)at) +
+           (version > 0 ? format("This one is v%u, not the original", version) : std::string("This one is the original"));
+}
+
 }  // namespace
 
 // -------------------------------------------------------------------------------------------------------------------
@@ -790,7 +810,12 @@ SourcePtr NcaFile::openLogical(const NcaFsSection& section, NcaFile* baseNca) {
                 original = baseNca->openPhysical(baseSection);
         }
     }
-    return std::make_shared<IndirectSource>(original, physical, table, section.indirectHeader(), _name);
+    if (!original || !baseNca)
+        return std::make_shared<IndirectSource>(original, physical, table, section.indirectHeader(), _name);
+    std::string what = format("%s section %d", _name.c_str(), section.index);
+    u32 version = baseNca->titleVersion;
+    return std::make_shared<IndirectSource>(original, physical, table, section.indirectHeader(), _name,
+                                            [what, version](i64 at) { return endsEarly(what, version, at); });
 }
 
 bool NcaFile::fits(const NcaFsSection& section, const std::shared_ptr<DataSource>& logical) {
@@ -1015,6 +1040,16 @@ std::string NcaFile::whyMismatch(const NcaFsSection& section, NcaFile* baseNca, 
         SourcePtr sparse = baseSection->hasSparse() ? baseNca->openSparse(*baseSection) : nullptr;
         std::shared_ptr<VerifiedSource> own;
         bool ownOpened = false;
+        // What a game file that's whole but isn't what the update was made for means.
+        auto notForIt = [&]() -> std::string {
+            if (kept)
+                return needsOriginal(kept->kind());
+            if (copy)
+                return needsOriginal("compressed");
+            return baseNca->titleVersion > 0
+                       ? format("The game's data there is whole, but this update was made for a different copy of the game. This one is v%u, not the original", baseNca->titleVersion)
+                       : std::string("The game's data there is whole, but this update was made for a different copy of the game. This one is the original");
+        };
         // Why a stretch the update reads from the game is wrong, or nothing if the game file has it and it passes the game's hashes.
         auto check = [&](i64 offset, i64 length) -> std::string {
             if (kept && !kept->holds(offset, length))
@@ -1024,6 +1059,9 @@ std::string NcaFile::whyMismatch(const NcaFsSection& section, NcaFile* baseNca, 
                 if (!held || !held->holds(offset, length))
                     return needsOriginal("cut-down");
             }
+            // A smaller game than the one the update was made for. A copy this app made gives zeros there, as the original's padding has.
+            if (!copy && offset + length > original->length())
+                return notForIt();
             // A copy this app made is read through its own hashes. The hash levels it gives as the original's are worked out from all of its
             // game data, which would mean reading all of it, and can't be wrong by themselves, so only what follows them is read.
             if (copy) {
@@ -1057,16 +1095,6 @@ std::string NcaFile::whyMismatch(const NcaFsSection& section, NcaFile* baseNca, 
                     return GameDamaged;
             }
             return "";
-        };
-        // What a game file that's whole but isn't what the update was made for means.
-        auto notForIt = [&]() -> std::string {
-            if (kept)
-                return needsOriginal(kept->kind());
-            if (copy)
-                return needsOriginal("compressed");
-            return baseNca->titleVersion > 0
-                       ? format("The game's data there is whole, but this update was made for a different copy of the game. This one is v%u, not the original", baseNca->titleVersion)
-                       : std::string("The game's data there is whole, but this update was made for a different copy of the game. This one is the original");
         };
 
         for (auto& p : pieces) {
@@ -1112,6 +1140,9 @@ std::string NcaFile::whyMismatch(const NcaFsSection& section, NcaFile* baseNca, 
         }
         return samples > 0 ? UpdateDamaged : Unsure;
     } catch (const ToolError&) {
+        return Unsure;
+    } catch (const std::bad_alloc&) {
+        // Running out of memory only stops this, not the game's own error.
         return Unsure;
     }
 }
