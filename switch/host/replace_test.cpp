@@ -26,6 +26,8 @@ void report(const std::string& name, bool ok, const std::string& detail = "") {
         g_failures++;
         printf("FAIL  %s  %s\n", name.c_str(), detail.c_str());
     }
+    // Windows' C library takes _IOLBF as full buffering, so without this a long run says nothing until it ends, and check.py stops it.
+    fflush(stdout);
 }
 
 struct Loaded {

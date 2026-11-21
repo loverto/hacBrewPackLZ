@@ -22,7 +22,7 @@ quick is for after each change. It runs only what it's given, and builds only wh
     --matrix a,b         matrix sections
     --look, --home, --gui    look_check, console_screen, gui_shots
     --power [N]          replace_test cutting the power: at every Nth step while the game is copied (16 if no N, as full does) and at
-                         every step of the last 80, the swap; --power 1 cuts at every step, which takes about four times as long
+                         every step of the last 80, the swap (about 27 minutes); --power 1 cuts at every step, which should take over an hour
     --pc                 app_test installing from a PC, with send running on this PC (HBP_TEST_ONLY_PC)
     --chain              update_chain.py on the games in local.json's update_chain
     --reports            report_test.py, the report service's own tests and problems_test.py (which opens windows for a moment)
@@ -72,7 +72,7 @@ MATRIX_GROUPS = [
     ['l2'],
 ]
 SKIPPABLE = ['demo', 'real', 'check', 'session', 'matrix', 'look', 'home', 'gui', 'nro', 'power', 'pc', 'chain', 'reports', 'drop']
-# replace_test's power cuts during the copying, every so many steps: every step takes about four times as long, for the same swap.
+# replace_test's power cuts during the copying, every so many steps (107 cuts, about 27 minutes): every step should take over an hour.
 POWER_STRIDE = 16
 # What tests read of make_patch_test.py's variants: programs for replace_test --once, and dlcs for the checkers' DLC checks.
 TEST_FILES = {'programs': ['programs.nsp'], 'dlcs': ['base.nsp', 'update.nsp', 'dlc.nsp', 'dlc_small.nsp', 'dlc_small2.nsp', 'dlc_big.nsp', 'merged.nsp']}
