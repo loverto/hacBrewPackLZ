@@ -50,6 +50,10 @@ struct InstalledGame {
     /// As stored with the game, a 256x256 JPEG.
     Bytes icon;
     std::vector<InstalledMeta> metas;
+    /// Parts the console lists for the game with nothing installed behind them, as for a game the system has archived. The console said for sure
+    /// that each isn't on its own storage or the SD card; game-card parts and parts it wouldn't answer about are never here. Swapping in a copy
+    /// leaves these out.
+    std::vector<std::pair<MetaKey, Storage>> emptyRecords;
     /// Why this game can't be touched just now, if it can't.
     std::string blocked;
     /// An official update newer than a copy this tool rebuilt went in over it, which stops it starting until compressing makes the two one.

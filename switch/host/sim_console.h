@@ -36,6 +36,10 @@ public:
     /// Reads of written contents come back with a wrong byte.
     void setCardCorrupts(bool corrupts) { _cardCorrupts = corrupts; }
     void setFree(Storage storage, i64 bytes) { _free[storage == Storage::Sd ? 1 : 0] = bytes; }
+    /// Whether this part is there goes unanswered, as when the console turns the question down.
+    void refuseToSay(const MetaKey& key) { _unanswered.push_back(key); }
+    /// What the system's Archive Software leaves: the game's list, and nothing it lists.
+    void archive(u64 applicationId);
     /// What the home menu would show for a game.
     void setAppearance(u64 applicationId, std::string name, Bytes icon) { _appearance[applicationId] = {std::move(name), std::move(icon)}; }
 
@@ -115,6 +119,7 @@ private:
     i64 _free[2] = {-1, -1};
     int _nextPlaceholder = 1;
     std::vector<Bytes> _tickets;
+    std::vector<MetaKey> _unanswered;
     std::map<u64, std::pair<std::string, Bytes>> _appearance;
 };
 

@@ -268,10 +268,26 @@ InstalledGame SimConsole::describe(u64 applicationId) {
     if (applicationId == runsThrough)
         game.blocked = "hacBrewPackLZ is open through this game: open it from another one";
     for (auto& record : records(applicationId)) {
-        Bytes blob = readAll(metaPath(record.second, record.first));
         InstalledMeta meta;
         meta.key = record.first;
         meta.storage = record.second;
+        // As the console has it: where its list says first, then the SD card, then its own storage. A game card's part with the card out is
+        // listed without its contents, a part not there at all is noted as such, and one it won't say anything about is neither.
+        if (std::any_of(_unanswered.begin(), _unanswered.end(), [&](const MetaKey& key) { return key == record.first; }))
+            continue;
+        std::vector<Storage> places{record.second};
+        if (record.second != Storage::GameCard)
+            places.insert(places.end(), {Storage::Sd, Storage::Nand});
+        auto there = std::find_if(places.begin(), places.end(), [&](Storage storage) { return sys::exists(metaPath(storage, record.first)); });
+        if (there == places.end()) {
+            if (record.second == Storage::GameCard)
+                game.metas.push_back(meta);
+            else
+                game.emptyRecords.push_back(record);
+            continue;
+        }
+        meta.storage = *there;
+        Bytes blob = readAll(metaPath(meta.storage, record.first));
         int extended = rd16(blob.data());
         int count = rd16(blob.data() + 2);
         if (meta.key.type == Cnmt::MetaApplication)
@@ -465,9 +481,29 @@ std::string SimConsole::checkConsistent(const Keyset&) {
         }
         if (!hasBase)
             problem = format("%016llx has no base game", (unsigned long long)application);
+        // The console's list of a game that's there names nothing that isn't, which would leave it looking archived, and nothing twice.
+        for (auto& empty : game.emptyRecords)
+            problem = format("%016llx lists %016llx v%u with nothing installed behind it", (unsigned long long)application, (unsigned long long)empty.first.id, empty.first.version);
+        auto list = records(application);
+        for (size_t i = 0; i < list.size(); i++) {
+            for (size_t j = i + 1; j < list.size(); j++) {
+                if (list[i].first == list[j].first && list[i].second == list[j].second)
+                    problem = format("%016llx lists %016llx v%u twice", (unsigned long long)application, (unsigned long long)list[i].first.id, list[i].first.version);
+            }
+        }
     }
     _powerCutAt = saved;
     return problem;
+}
+
+void SimConsole::archive(u64 applicationId) {
+    for (auto& meta : describe(applicationId).metas) {
+        if (meta.storage == Storage::GameCard)
+            continue;
+        for (auto& content : meta.contents)
+            sys::removeFile(contentPath(meta.storage, content.id));
+        sys::removeFile(metaPath(meta.storage, meta.key));
+    }
 }
 
 std::vector<std::string> SimConsole::strayFiles() {

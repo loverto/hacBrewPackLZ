@@ -99,6 +99,23 @@ Bytes installMetaFrom(const ContentMeta& rebuilt, const NcaInfo& metaNca) {
 
 namespace {
 
+/// A part of a game in the console's list, as the log names it.
+std::string partName(const std::pair<MetaKey, Storage>& record) {
+    const MetaKey& key = record.first;
+    std::string what = key.type == Cnmt::MetaApplication ? format("game v%u", key.version)
+                       : key.type == Cnmt::MetaPatch     ? format("update v%u", key.version)
+                       : key.type == Cnmt::MetaAddOnContent ? format("DLC %016llX v%u", (unsigned long long)key.id, key.version)
+                                                            : format("%016llX v%u", (unsigned long long)key.id, key.version);
+    return what + " on " + storageName(record.second);
+}
+
+std::string partNames(const std::vector<std::pair<MetaKey, Storage>>& records) {
+    std::string text;
+    for (auto& record : records)
+        text += (text.empty() ? "" : ", ") + partName(record);
+    return text.empty() ? "nothing" : text;
+}
+
 struct Journal {
     enum class Phase { Writing, Switching };
 
@@ -799,11 +816,18 @@ ReplaceResult replaceTitle(ConsoleApi& console, const std::string& journalFolder
     swapping.report(0);
     journal.newKey = output.key;
     journal.installMeta = output.installMeta;
+    std::vector<std::pair<MetaKey, Storage>> leftOut;
     for (auto& record : console.records(game.applicationId)) {
         bool replaced = std::any_of(journal.oldMetas.begin(), journal.oldMetas.end(), [&](const InstalledMeta& m) { return m.key == record.first; });
-        if (!replaced)
+        // A part listed with nothing installed behind it, as an archived game's are, would keep the game looking archived beside the new copy.
+        bool empty = std::any_of(game.emptyRecords.begin(), game.emptyRecords.end(), [&](const std::pair<MetaKey, Storage>& e) { return e.first == record.first && e.second == record.second; });
+        if (empty)
+            leftOut.push_back(record);
+        else if (!replaced)
             journal.newRecords.push_back(record);
     }
+    if (!leftOut.empty())
+        sink().message("Left out what the console listed for this game with nothing installed behind it: " + partNames(leftOut));
     journal.newRecords.insert(journal.newRecords.begin(), {journal.newKey, journal.storage});
     journal.phase = Journal::Phase::Switching;
     saveJournal(journalFolder, journal);
@@ -884,6 +908,17 @@ static void letItStart(ConsoleApi& console, u64 applicationId) {
         console.setLaunchVersion(applicationId, newest);
     } catch (const ToolError& e) {
         sink().warning(std::string("Couldn't tell the console which version to start: ") + e.what());
+    }
+    // What the console now lists and the version it starts the game from, as the console itself reports them, so a report shows what it was
+    // left with.
+    try {
+        std::string line = "The console now lists for this game: " + partNames(console.records(applicationId));
+        auto figures = console.versionFigures({applicationId});
+        if (!figures.empty())
+            line += format(". It starts it from v%u", figures[0].launchRequired);
+        sink().message(line);
+    } catch (const ToolError& e) {
+        sink().message(std::string("Couldn't read back what the console lists for this game: ") + e.what());
     }
 }
 

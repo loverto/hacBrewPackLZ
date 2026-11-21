@@ -1,6 +1,7 @@
 // Replaces installed games on the pretend console, and pulls the plug at every step along the way.
 //   replace_test -k keys folder base.nsp update.nsp [dlc.nsp...]
 //   replace_test -k keys folder --once file.nsp [more.nsp...]   one replace, no power cuts: for a game that's too big or slow to cut at every step
+//   replace_test -k keys folder --archived base.nsp update.nsp dlc.nsp   installing over an archived game only, which the first form does last
 //
 // Whatever happens, and whenever the power goes, the game has to stay playable: every content its records list has to be there and
 // be right, nothing may be left lying around after the next start, and the job has to go through when tried again.
@@ -70,6 +71,190 @@ i64 replaceAll(SimConsole& console, const Keyset& keyset, const std::string& jou
     }
 }
 
+/// As the app installs game files (App::compressFiles): the game with its newest update, then each DLC, with what's installed read afresh for each.
+void installFiles(SimConsole& console, const Keyset& keyset, const std::string& journal, const std::vector<std::string>& files, ConvertOptions options,
+                  Storage to = Storage::Sd) {
+    options.keepCompressed = true;
+    TitleSet set(keyset);
+    for (auto& file : files)
+        set.add(std::make_shared<FileArchive>(file));
+    set.group(true);
+    if (!set.problems.empty())
+        throw ToolError(set.problems[0].message);
+    std::vector<const TitleJob*> jobs;
+    for (auto& job : set.jobs) {
+        if (job.isBaseGame())
+            jobs.push_back(&job);
+    }
+    for (auto& job : set.jobs) {
+        if (!job.isBaseGame())
+            jobs.push_back(&job);
+    }
+    for (const TitleJob* job : jobs) {
+        u64 application = job->isBaseGame() ? job->main->meta.titleId : job->main->meta.linkedId();
+        InstalledGame game = console.describe(application);
+        game.applicationId = application;
+        Replacer(console, journal).run(game, *job, options, keyset, to);
+    }
+}
+
+std::string listed(const std::vector<std::pair<MetaKey, Storage>>& records) {
+    std::string text;
+    for (auto& record : records)
+        text += format("%s%016llx v%u type %d on %d", text.empty() ? "" : ", ", (unsigned long long)record.first.id, record.first.version, record.first.type, (int)record.second);
+    return text;
+}
+
+/// A game the system has archived keeps its list, with nothing installed behind it. A game file installed over it leaves the list with only what's
+/// there, as a fresh install would: what was archived, left in it, keeps the game looking archived on the home menu, and it won't start.
+/// Fails on 1.5.2, which kept the whole archived list beside the new copy. inputs: base, update, DLC.
+void archivedCases(const std::string& folder, const std::vector<std::string>& inputs, const Keyset& keyset, const ConvertOptions& options) {
+    constexpr int ExtraDlc = 50;
+    const std::string journal = folder + "/journal";
+    std::vector<std::string> all(inputs.begin(), inputs.begin() + 3);
+    auto archived = [&](const std::string& name, Storage storage) {
+        std::string path = folder + "/" + name;
+        sys::removeTree(path);
+        sys::removeTree(journal);
+        sys::removeTree(options.tempDir);
+        auto console = std::make_unique<SimConsole>(path, keyset);
+        console->install(all, storage);
+        u64 app = console->listApplications().at(0);
+        console->archive(app);
+        // Fifty more DLC, archived with it, which a big game can have.
+        auto list = console->records(app);
+        for (int i = 0; i < ExtraDlc; i++)
+            list.emplace_back(MetaKey{(app & ~0xFFFull) + 0x1100 + (u64)i, 0, Cnmt::MetaAddOnContent, 0}, storage);
+        console->setRecords(app, list);
+        return console;
+    };
+    auto only = [](const std::vector<std::pair<MetaKey, Storage>>& records, u8 type, Storage storage) {
+        return records.size() == 1 && records[0].first.type == type && records[0].second == storage;
+    };
+
+    {
+        auto console = archived("archived", Storage::Sd);
+        u64 app = console->listApplications().at(0);
+        report("archived, the game's list still names its game, update and 51 DLC", console->records(app).size() == 3 + ExtraDlc && console->describe(app).metas.empty(),
+               listed(console->records(app)));
+        installFiles(*console, keyset, journal, {inputs[0]}, options);
+        auto records = console->records(app);
+        report("the base game installed over it: the list holds the new copy alone", only(records, Cnmt::MetaApplication, Storage::Sd) && records[0].first.version == 0, listed(records));
+        std::string problem = console->checkConsistent(keyset);
+        report("and the game is whole, with nothing listed twice or with nothing behind it", problem.empty(), problem);
+        auto stray = console->strayFiles();
+        report("and nothing lying around", stray.empty(), stray.empty() ? "" : stray[0]);
+    }
+    {
+        auto console = archived("archived_update", Storage::Sd);
+        u64 app = console->listApplications().at(0);
+        installFiles(*console, keyset, journal, {inputs[0], inputs[1]}, options);
+        auto records = console->records(app);
+        report("the game and its update installed over it: the list holds the new copy alone, at the update's version",
+               only(records, Cnmt::MetaApplication, Storage::Sd) && records[0].first.version > 0, listed(records));
+        std::string problem = console->checkConsistent(keyset);
+        report("and the game is whole", problem.empty(), problem);
+    }
+    {
+        auto console = archived("archived_nand", Storage::Nand);
+        u64 app = console->listApplications().at(0);
+        installFiles(*console, keyset, journal, {inputs[0]}, options, Storage::Sd);
+        auto records = console->records(app);
+        report("archived on the console's own storage and installed to the SD card: the list holds the SD card's copy alone",
+               only(records, Cnmt::MetaApplication, Storage::Sd), listed(records));
+    }
+    {
+        // A game card that isn't in: what the console lists of it stays, as it always has.
+        auto console = archived("archived_card", Storage::Sd);
+        u64 app = console->listApplications().at(0);
+        auto list = console->records(app);
+        list.emplace_back(MetaKey{app, 0, Cnmt::MetaApplication, 0}, Storage::GameCard);
+        console->setRecords(app, list);
+        installFiles(*console, keyset, journal, {inputs[0]}, options);
+        auto records = console->records(app);
+        bool card = std::any_of(records.begin(), records.end(), [](const std::pair<MetaKey, Storage>& r) { return r.second == Storage::GameCard; });
+        report("a game card's part in the list stays, beside the new copy, and nothing archived does", card && records.size() == 2, listed(records));
+    }
+    {
+        // The console not saying whether a part is there isn't it saying it isn't.
+        auto console = archived("archived_unanswered", Storage::Sd);
+        u64 app = console->listApplications().at(0);
+        MetaKey dlc;
+        for (auto& record : console->records(app))
+            dlc = record.first.type == Cnmt::MetaAddOnContent ? record.first : dlc;
+        console->refuseToSay(dlc);
+        installFiles(*console, keyset, journal, {inputs[0]}, options);
+        auto records = console->records(app);
+        bool kept = std::any_of(records.begin(), records.end(), [&](const std::pair<MetaKey, Storage>& r) { return r.first == dlc; });
+        report("a part the console won't say anything about stays in the list, and nothing else archived does", kept && records.size() == 2, listed(records));
+    }
+    {
+        // Not archived, but an update listed with nothing behind it, as another installer can leave: compressing the game takes it out of the list.
+        std::string path = folder + "/empty_update";
+        sys::removeTree(path);
+        sys::removeTree(journal);
+        auto console = std::make_unique<SimConsole>(path, keyset);
+        console->install({inputs[0], inputs[1]}, Storage::Sd);
+        u64 app = console->listApplications().at(0);
+        // Only what's the update's alone goes: it can share a part with its game.
+        auto metas = console->describe(app).metas;
+        for (auto& meta : metas) {
+            if (meta.key.type != Cnmt::MetaPatch)
+                continue;
+            for (auto& content : meta.contents) {
+                bool shared = std::any_of(metas.begin(), metas.end(), [&](const InstalledMeta& other) {
+                    return other.key.type != Cnmt::MetaPatch && std::any_of(other.contents.begin(), other.contents.end(), [&](const InstalledContent& c) { return c.id == content.id; });
+                });
+                if (!shared)
+                    console->deleteContent(meta.storage, content.id);
+            }
+            console->removeMeta(meta.storage, meta.key);
+        }
+        report("an update listed with nothing behind it is seen as that", console->describe(app).emptyRecords.size() == 1 && console->describe(app).metas.size() == 1);
+        replaceAll(*console, keyset, journal, app, options);
+        auto records = console->records(app);
+        report("an update listed with nothing behind it goes from the list when the game is compressed", only(records, Cnmt::MetaApplication, Storage::Sd), listed(records));
+        std::string problem = console->checkConsistent(keyset);
+        report("and the game is whole", problem.empty(), problem);
+    }
+
+    // The power goes at every step of the swap, and at a few while the copy is written: after the next start the game is either still archived
+    // as it was, or installed with the new copy alone in its list.
+    int steps = 0;
+    std::vector<std::pair<MetaKey, Storage>> before;
+    {
+        auto console = archived("archived_cut", Storage::Sd);
+        u64 app = console->listApplications().at(0);
+        before = console->records(app);
+        int start = console->calls();
+        installFiles(*console, keyset, journal, {inputs[0]}, options);
+        steps = console->calls() - start;
+    }
+    int cuts = 0;
+    for (int cut = 1; cut <= steps; cut = cut < steps - 40 ? std::min(cut + std::max(steps / 8, 1), steps - 40) : cut + 1) {
+        auto console = archived("archived_cut", Storage::Sd);
+        u64 app = console->listApplications().at(0);
+        console->losePowerAt(cut);
+        try {
+            installFiles(*console, keyset, journal, {inputs[0]}, options);
+        } catch (const PowerCut&) {
+        }
+        console->losePowerAt(0);
+        auto restarted = std::make_unique<SimConsole>(folder + "/archived_cut", keyset);
+        Replacer(*restarted, journal).recover();
+        sys::removeTree(options.tempDir);
+        auto records = restarted->records(app);
+        bool asItWas = listed(records) == listed(before) && restarted->describe(app).metas.empty();
+        bool installed = only(records, Cnmt::MetaApplication, Storage::Sd) && restarted->checkConsistent(keyset).empty();
+        report(format("power cut at step %d of installing over an archived game: archived as it was, or installed with the new copy alone", cut), asItWas || installed,
+               listed(records));
+        auto stray = restarted->strayFiles();
+        report(format("power cut at step %d of installing over an archived game: nothing left lying around", cut), stray.empty(), stray.empty() ? "" : stray[0]);
+        cuts++;
+    }
+    printf("  power cut at %d steps of installing over an archived game (%d steps)\n", cuts, steps);
+}
+
 }  // namespace
 
 void setTestEnv(const char* name, const std::string& value) {
@@ -85,13 +270,15 @@ int main(int argc, char** argv) {
     std::string keys, folder, highRequired;
     std::vector<std::string> inputs;
     int stride = 1;
-    bool once = false;
+    bool once = false, archivedOnly = false;
     for (int i = 1; i < argc; i++) {
         std::string arg = argv[i];
         if (arg == "-k")
             keys = argv[++i];
         else if (arg == "--once")
             once = true;
+        else if (arg == "--archived")
+            archivedOnly = true;
         else if (arg == "--stride")
             stride = atoi(argv[++i]);
         // The base game made again to ask for system version 23.0.0, as newer games do.
@@ -119,6 +306,17 @@ int main(int argc, char** argv) {
         console->install(inputs, Storage::Sd);
         return console;
     };
+
+    // Just installing over an archived game, which the power-cut run does at its end too.
+    if (archivedOnly) {
+        if (inputs.size() < 3) {
+            printf("--archived takes a base game, its update and a DLC\n");
+            return 2;
+        }
+        archivedCases(folder, inputs, keyset, options);
+        printf("%d passed, %d failed\n", g_passes, g_failures);
+        return g_failures > 0 ? 1 : 0;
+    }
 
     // One replace and the checks that come with it, for a game too big to cut the power at every step.
     if (once) {
@@ -458,6 +656,9 @@ int main(int argc, char** argv) {
             report("and it's whole", problem.empty(), problem);
         }
     }
+
+    if (inputs.size() >= 3)
+        archivedCases(folder, inputs, keyset, options);
 
     printf("%d passed, %d failed\n", g_passes, g_failures);
     return g_failures > 0 ? 1 : 0;

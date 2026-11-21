@@ -398,9 +398,15 @@ public:
             if (meta.storage == Storage::GameCard) {
                 readContents(meta);
                 game.metas.push_back(meta);
-            } else if (readContents(meta)) {
-                game.metas.push_back(meta);
+                continue;
             }
+            // A part that isn't there, as with an archived game, is noted so that swapping in a copy can leave it out. A part the console won't
+            // answer about isn't counted as missing.
+            Found found = readContents(meta);
+            if (found == Found::Yes)
+                game.metas.push_back(meta);
+            else if (found == Found::No)
+                game.emptyRecords.push_back(record);
         }
 
         u64 self = 0, running = 0, process = 0;
@@ -561,8 +567,11 @@ public:
     }
 
     void setRecords(u64 applicationId, const std::vector<std::pair<MetaKey, Storage>>& list) override {
-        // It isn't there the first time a game gets installed, and that's fine.
-        nsextDeleteRecords(&_manager, applicationId);
+        // There's no list the first time a game is installed, which gives 2016-0002 and is fine. Any other error goes in the log, since the
+        // list pushed next is then added to the old one.
+        Result deleted = nsextDeleteRecords(&_manager, applicationId);
+        if (R_FAILED(deleted) && codeOf(deleted) != "2016-0002")
+            sink().message(format("The console didn't take away its old list for this game (%s)", codeOf(deleted).c_str()));
         if (list.empty())
             return;
         std::vector<NsextRecord> records;
@@ -777,17 +786,25 @@ private:
         }
     }
 
-    /// False if it isn't actually on this console, as with a game the system has archived.
-    bool readContents(InstalledMeta& meta) {
+    enum class Found { Yes, No, CantTell };
+
+    /// Yes when its contents were read. No when every storage it could be on says it isn't there, as with a game the system has archived.
+    /// CantTell when one of them wouldn't say.
+    Found readContents(InstalledMeta& meta) {
         NcmContentMetaKey key = toNcm(meta.key);
         Storage order[] = {meta.storage, Storage::Sd, Storage::Nand};
+        bool unsure = false;
         for (Storage storage : order) {
             // What's on a game card is only read from the card's own records, while it's in.
             if (meta.storage == Storage::GameCard ? storage != Storage::GameCard || !openCard() : storage != Storage::Sd && storage != Storage::Nand)
                 continue;
             auto& side = storage == Storage::GameCard ? _card : _sides[indexOf(storage)];
             bool has = false;
-            if (!side.databaseOpen || R_FAILED(ncmContentMetaDatabaseHas(&side.database, &has, &key)) || !has)
+            if (!side.databaseOpen || R_FAILED(ncmContentMetaDatabaseHas(&side.database, &has, &key))) {
+                unsure = true;
+                continue;
+            }
+            if (!has)
                 continue;
             // Only a base game's say anything the app goes by.
             u8 attributes = 0;
@@ -818,9 +835,9 @@ private:
                 start += written;
             }
             meta.storage = storage;
-            return true;
+            return Found::Yes;
         }
-        return false;
+        return unsure ? Found::CantTell : Found::No;
     }
 
     std::unique_ptr<FirmwareView> mount(Storage storage, const ContentId& id, u64 programId, FsFileSystemType type) {
