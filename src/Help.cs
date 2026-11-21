@@ -77,7 +77,8 @@ internal static class Help
             // Where an update laid over its game fails its hash check, which of the two it was (NcaFile.WhyMismatch). Where that can't be told,
             // it says it could be either, as every such failure before 1.5.3 did.
             : Has("so the game is damaged") ? "The game is damaged: dump or download it again."
-            : Has("so the update is damaged") ? "The update is damaged: download it again."
+            // An update whose table leaves part of its section out stops there, before any hash check: the update is damaged too.
+            : Has("so the update is damaged") || Has("isn't covered by the update's table") ? "The update is damaged: download it again."
             : Has("made for a different copy of the game") && Has("not the original") ? "The update is for a different copy of the game: use the original game."
             : Has("made for a different copy of the game") ? "The update is for a different copy of the game: get the update for this one."
             : Has("doesn't belong to this base game") ? "Damaged, or the update is for a different copy: check both."
@@ -137,7 +138,7 @@ internal static class Help
             : Has("not in the keyset") || Has("not in your keys") ? "Update the Switch's system version, then dump your keys again with Lockpick_RCM."
             : Has("needs a title key") || Has("personalized ticket") ? "Use a copy of the game that has its ticket."
             : Has("so the game is damaged") ? "Dump or download the game again."
-            : Has("so the update is damaged") ? "Download the update again."
+            : Has("so the update is damaged") || Has("isn't covered by the update's table") ? "Download the update again."
             : Has("made for a different copy of the game") ? Has("not the original") ? "Give the original game, or the earlier update's file too." : "Get the update made for this one."
             : Has("doesn't belong to this base game") ? "If the game was compressed or repacked with an earlier update in it, give that update's file too, or the original game."
             : Has("BKTR") || Has("damaged") || Has("doesn't match") || Has("lies outside the file") || Has("cut short")

@@ -903,8 +903,9 @@ def section_batch():
              ("an update with a block that's part the game's data, on the wrong game", [other_shared_big, mixed], wrong, get_update),
              # With no block of only the game's data to compare, it can't tell.
              ("an update whose only block from the game is part the game's data, on the wrong game", [other_shared_big, mixed_alone], unsure, ''),
-             # A table that leaves out the start of the section stops the update's own read there, before any hash check.
-             ("an update whose table leaves out the start of the section", [shared_base, update_gap], "isn't covered by the update's table", ''),
+             # A table that leaves out the start of the section stops the update's own read there, before any hash check, and the update
+             # is damaged.
+             ("an update whose table leaves out the start of the section", [shared_base, update_gap], "isn't covered by the update's table", 'Download the update again.'),
              ('a game damaged where its update reads it', [bad_base, shared_update], game_damaged, 'Dump or download the game again.'),
              ('an update damaged in its own data', [base, bad_update], update_damaged, 'Download the update again.'),
              ('a game cut down for another update', [os.path.join(shared, 'base_sparse.nsp'), os.path.join(shared, 'update_same.nsp')],

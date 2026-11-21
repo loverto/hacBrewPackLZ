@@ -3200,6 +3200,8 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
              "so the game is damaged. Dump or download the game again.", "The game is damaged: dump or download it again."},
             {"f110b369185b0cf03a501931939e5dd1.nca section 1: hash check failed at offset 0x1344000. The update's own data there doesn't match its "
              "hashes, so the update is damaged. Download the update again.", "The update is damaged: download it again."},
+            // An update whose table leaves part of its section out.
+            {"f110b369185b0cf03a501931939e5dd1.nca: offset 0x0 isn't covered by the update's table", "The update is damaged: download it again."},
             {"f110b369185b0cf03a501931939e5dd1.nca section 1: hash check failed at offset 0xd4000. The game's data there is whole, but this update was "
              "made for a different copy of the game. This one is v65536, not the original. Give the original game, or the earlier update's file too.",
              "The update is for a different copy of the game: use the original game."},

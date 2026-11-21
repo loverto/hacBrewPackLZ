@@ -127,7 +127,8 @@ std::string plainReason(const std::string& failure) {
     // says it could be either, as every such failure before 1.5.3 did.
     if (has("so the game is damaged"))
         return "The game is damaged: dump or download it again.";
-    if (has("so the update is damaged"))
+    // An update whose table leaves part of its section out stops there, before any hash check: the update is damaged too.
+    if (has("so the update is damaged") || has("isn't covered by the update's table"))
         return "The update is damaged: download it again.";
     if (has("made for a different copy of the game"))
         return has("not the original") ? "The update is for a different copy of the game: use the original game." : "The update is for a different copy of the game: get the update for this one.";
@@ -173,7 +174,7 @@ std::string withNextStep(const std::string& failure) {
         next = "Use a copy of the game that has its ticket, or open this app on the system the game was bought on.";
     else if (has("so the game is damaged"))
         next = "Dump or download the game again.";
-    else if (has("so the update is damaged"))
+    else if (has("so the update is damaged") || has("isn't covered by the update's table"))
         next = "Download the update again.";
     else if (has("made for a different copy of the game"))
         next = has("not the original") ? "Give the original game, or the earlier update's file too." : "Get the update made for this one.";
