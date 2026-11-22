@@ -36,6 +36,33 @@ int runCheck(const std::string& keys, const std::string& folder, const std::stri
 
 namespace {
 
+/// A game file whose every read is counted, for what a job asks of it.
+class CountingArchive : public Archive {
+public:
+    explicit CountingArchive(const std::string& path) : _inner(std::make_shared<FileArchive>(path)) {
+        _entries = _inner->entries();
+        _path = _inner->path();
+        _length = _inner->length();
+    }
+    SourcePtr open(const Entry& entry) override { return std::make_shared<Counted>(_inner->open(entry), bytes); }
+
+    std::shared_ptr<std::atomic<i64>> bytes = std::make_shared<std::atomic<i64>>(0);
+
+private:
+    struct Counted : DataSource {
+        Counted(SourcePtr inner, std::shared_ptr<std::atomic<i64>> tally) : inner(std::move(inner)), tally(std::move(tally)) {}
+        i64 length() const override { return inner->length(); }
+        void read(i64 offset, void* buffer, size_t count) override {
+            *tally += (i64)count;
+            inner->read(offset, buffer, count);
+        }
+        bool readsAtOnce() const override { return inner->readsAtOnce(); }
+        SourcePtr inner;
+        std::shared_ptr<std::atomic<i64>> tally;
+    };
+    std::shared_ptr<FileArchive> _inner;
+};
+
 /// Plenty of made-up games with made-up answers, for looking at how the screens fill up.
 class DemoConsole : public ConsoleApi {
 public:
@@ -891,7 +918,64 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         report(when + ": no journal left", !sys::exists(root + "/data/journal/journal.txt"));
     };
 
+    // A compressed copy whose data is used again far behind where it's stored, as a big game's is, installed the way a PC's copy is: kept as
+    // it's stored. The check before it's written reads each stored piece once. In the game data's order, every repeat sent the hash check
+    // back one 4 MB window and then forward again, and a 12 GB game asked for 44 GB over the USB cable.
+    auto checkedOnce = [&] {
+        std::string work = root + "/checked_once";
+        sys::removeTree(work);
+        sys::makeDirectories(work);
+        std::string folder;
+        {
+            TitleSet set(keyset);
+            set.add(std::make_shared<FileArchive>(nsps[0]));
+            set.group();
+            folder = extractTitle(set.jobs.at(0), set, work + "/extracted").path;
+        }
+        sys::removeTree(folder + "/romfs");
+        sys::makeDirectories(folder + "/romfs");
+        // 8 MB that doesn't compress, then 8 MB more in which every other 128 KB is a piece of the first 8 MB again, each from further on.
+        constexpr size_t First = 8 << 20, Piece = 128 << 10;
+        Bytes data(2 * First);
+        u64 state = 0x9E3779B97F4A7C15ull;
+        for (size_t at = 0; at + 8 <= data.size(); at += 8) {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            memcpy(&data[at], &state, 8);
+        }
+        for (size_t i = 0; i < First / (2 * Piece); i++)
+            memcpy(&data[First + i * 2 * Piece], &data[i * 2 * Piece], Piece);
+        {
+            sys::File out(folder + "/romfs/data.bin", sys::File::Mode::Create);
+            out.write(0, data.data(), data.size());
+        }
+        std::string copy = work + "/copy.nsp";
+        {
+            ExtractedGame game = ExtractedGame::open(folder);
+            NspOutput nsp(copy, game.contentCount(), 0, true);
+            TitleConverter(ConvertOptions(), keyset).build(game, nsp);
+        }
+        auto counted = std::make_shared<CountingArchive>(copy);
+        {
+            TitleSet set(keyset);
+            set.add(counted);
+            set.group();
+            ConvertOptions options;
+            options.keepCompressed = true;
+            NspOutput nsp(work + "/installed.nsp", (int)set.jobs.at(0).contents.size(), 0, true);
+            TitleConverter(options, keyset).run(set.jobs.at(0), nsp);
+        }
+        i64 size = sys::fileSize(copy);
+        // Once for the check and once for writing it, and the headers and tables: under three times the file.
+        report("checking a compressed copy before it's kept as it is reads each stored piece once, not again for every repeat far behind",
+               size > 0 && *counted->bytes < 3 * size,
+               format("%lld bytes asked of a %lld-byte file", (long long)counted->bytes->load(), (long long)size));
+        sys::removeTree(work);
+    };
+
     auto pcInstall = [&] {
+        checkedOnce();
         const char* share = getenv("HBP_TEST_PC_SHARE");
         if (getenv("HBP_TEST_PC") && *getenv("HBP_TEST_PC") && share && *share) {
             wipeData(root);

@@ -252,6 +252,11 @@ public:
     std::vector<Entry> files;
 };
 
+/// Reads all of a RomFS image as a check: its hashes, and every compressed block decoded, showing the label as it goes. A compressed image is
+/// read in the order its pieces are stored, each piece once, however many places in the image use it. Read in the image's own order, every
+/// repeat would send the hash check back one 4 MB window and then forward again, and a big game's check would read 32 GB instead of 12.
+void checkImage(const SourcePtr& image, const char* label);
+
 /// Names inside a title are untrusted: they must never be able to write outside the chosen folder.
 namespace LocalNames {
 void checkEntryName(const std::string& name, const std::string& what);

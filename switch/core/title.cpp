@@ -1480,16 +1480,7 @@ NcaSection TitleConverter::passThrough(const SectionSource& source) {
     if (section.fsType() == NcaFsSection::FsPartition) {
         owner.openPfs0(section, nullptr);
     } else if (_options.checkResult) {
-        SourcePtr image = owner.openRomFsImage(section, nullptr);
-        Progress progress("Checking its other parts", image->length());
-        Bytes buffer(1 << 20);
-        for (i64 done = 0; done < image->length();) {
-            size_t n = (size_t)std::min<i64>((i64)buffer.size(), image->length() - done);
-            image->read(done, buffer.data(), n);
-            done += (i64)n;
-            progress.report(done, done);
-        }
-        progress.done();
+        checkImage(owner.openRomFsImage(section, nullptr), "Checking its other parts");
     }
 
     NcaSection out;

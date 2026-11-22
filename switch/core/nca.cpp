@@ -573,6 +573,58 @@ public:
 
     i64 length() const override { return _end; }
 
+    /// Reads each stored piece once, in the order they're stored. A block the image uses again starts where one already decoded does, so it's
+    /// skipped. Of a stretch kept uncompressed, only what lies past the furthest point read so far is read.
+    void checkStored(const char* label) {
+        std::vector<size_t> order;
+        for (size_t i = 0; i < _types.size(); i++) {
+            if (_types[i] == 0 || _types[i] == 3)
+                order.push_back(i);
+            else if (_types[i] != 1)
+                throw ToolError(format("%s uses compression type %d, which isn't supported", _name.c_str(), _types[i]));
+        }
+        std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return _physical[a] < _physical[b]; });
+        auto virtualSizeOf = [&](size_t entry) { return (entry + 1 < _virtual.size() ? _virtual[entry + 1] : _end) - _virtual[entry]; };
+        auto storedSizeOf = [&](size_t entry) { return _types[entry] == 3 ? (i64)_physicalSize[entry] : virtualSizeOf(entry); };
+
+        i64 total = 0, furthest = 0;
+        for (size_t entry : order) {
+            i64 end = _physical[entry] + storedSizeOf(entry);
+            total += std::max<i64>(end - std::max(_physical[entry], furthest), 0);
+            furthest = std::max(furthest, end);
+        }
+        Progress progress(label, total);
+        Bytes buffer;
+        i64 done = 0;
+        // The block last decoded: where it's stored, and how large it is stored and plain. One the same in all three is the same block again.
+        i64 lastStart = -1, lastStored = -1, lastPlain = -1;
+        furthest = 0;
+        for (size_t entry : order) {
+            i64 start = _physical[entry], end = start + storedSizeOf(entry);
+            if (_types[entry] == 3) {
+                if (start == lastStart && storedSizeOf(entry) == lastStored && virtualSizeOf(entry) == lastPlain)
+                    continue;
+                if (virtualSizeOf(entry) > INT32_MAX)
+                    throw ToolError(_name + " has a compressed block far too large");
+                loadBlock((int)entry, (int)virtualSizeOf(entry));
+                lastStart = start;
+                lastStored = storedSizeOf(entry);
+                lastPlain = virtualSizeOf(entry);
+            } else {
+                buffer.resize(1 << 20);
+                for (i64 at = std::max(start, furthest); at < end;) {
+                    size_t n = (size_t)std::min<i64>((i64)buffer.size(), end - at);
+                    _data->read(at, buffer.data(), n);
+                    at += (i64)n;
+                }
+            }
+            done += std::max<i64>(end - std::max(start, furthest), 0);
+            furthest = std::max(furthest, end);
+            progress.report(done, done);
+        }
+        progress.done();
+    }
+
     void read(i64 offset, void* buffer, size_t count) override {
         u8* out = (u8*)buffer;
         while (count > 0) {
@@ -1470,6 +1522,22 @@ RomFsArchive RomFsArchive::open(const SourcePtr& image, const std::string& what)
         }
     }
     return archive;
+}
+
+void checkImage(const SourcePtr& image, const char* label) {
+    if (auto* compressed = dynamic_cast<CompressedImageSource*>(image.get())) {
+        compressed->checkStored(label);
+        return;
+    }
+    Progress progress(label, image->length());
+    Bytes buffer(1 << 20);
+    for (i64 done = 0; done < image->length();) {
+        size_t n = (size_t)std::min<i64>((i64)buffer.size(), image->length() - done);
+        image->read(done, buffer.data(), n);
+        done += (i64)n;
+        progress.report(done, done);
+    }
+    progress.done();
 }
 
 namespace LocalNames {
