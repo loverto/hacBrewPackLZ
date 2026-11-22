@@ -386,6 +386,8 @@ private:
     void makeRoomFor(i64 end);
     bool _setsAside = false;
     i64 _setAside = 0;
+    /// How far the room for it has been looked at.
+    i64 _roomFor = 0;
     i64 _unflushed = 0;
     bool _replace = false;
     bool _finished = false;

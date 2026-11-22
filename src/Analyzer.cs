@@ -155,8 +155,21 @@ internal static class SavingRule
 /// <summary>Refuses before anything gets written, rather than running out of room part way through.</summary>
 internal static class RoomCheck
 {
-    /// <summary>Space on top of the data itself that's kept free while working.</summary>
-    private const long RoomToSpare = 64L << 20;
+    /// <summary>Space on top of the data itself that's kept free while working, as writing keeps it (RoomKeepingStream). The same in both engines.</summary>
+    public const long RoomToSpare = 64L << 20;
+
+    /// <summary>What's free in a folder while a file of this length is written there, or -1 when the system can't say.</summary>
+    public static long FreeWhileWriting(string folder, long fileLength)
+    {
+        // For the tests: a disk with this much free before the file, so it goes down as the file is written.
+        if (long.TryParse(Environment.GetEnvironmentVariable("HACBREWPACKLZ_TEST_FREE_WHILE_WRITING"), out long test))
+            return Math.Max(test - fileLength, 0);
+        return FreeSpace(folder, out _);
+    }
+
+    /// <summary>What's said when a copy that came to more than expected would leave less than RoomToSpare, as on the Switch (noRoomToKeep).</summary>
+    public static string NoRoomToKeep(string folder) =>
+        $"There isn't enough room on '{folder}': the new copy came to more than expected, and {ProgressReporter.Format(RoomToSpare)} has to stay free there. Nothing was changed";
 
     /// <summary>An NSP can't be split, so this is the end of it on a disk that can't hold 4 GB in one file.</summary>
     private const long Fat32Limit = 0xFFFFFFFFL;

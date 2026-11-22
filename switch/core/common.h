@@ -133,6 +133,19 @@ bool fromHex(const std::string& text, Bytes& out);
 std::string formatSize(i64 bytes);
 std::string formatElapsed(double seconds);
 
+/// What's always left free on the storage being written to. The system needs some for itself, and a tester whose card was filled to the last
+/// byte has had a console that crashes at start-up since.
+constexpr i64 RoomToKeep = 64LL << 20;
+
+/// How much room something growing should hold next. It holds `held` now, has to reach `end`, and its storage has `free` more. It takes a
+/// `step` more while that still leaves RoomToKeep, then only what it needs, and gives -1 when even that would leave less.
+i64 roomToHold(i64 held, i64 end, i64 step, i64 free);
+
+/// What's said when a copy that came to more than expected would leave less than RoomToKeep on `where`.
+std::string noRoomToKeep(const char* where);
+/// What's said when the system won't say how much is free on `where` while a copy grows, with the code it gave.
+std::string roomNotKnown(const char* where, const std::string& code);
+
 bool endsWithNoCase(const std::string& text, const char* suffix);
 bool equalsNoCase(const std::string& a, const std::string& b);
 bool containsNoCase(const std::string& text, const std::string& part);

@@ -652,16 +652,18 @@ void renameFile(const std::string& from, const std::string& to) {
         fail(rc, format("Couldn't rename '%s' (%s)", from.c_str(), codeOf(rc).c_str()));
 }
 
-i64 freeSpace(const std::string& path) {
+i64 knownFreeSpace(const std::string& path) {
     if (remote::isRemote(path))
-        return 0;
+        return -1;
     if (!onCard(path)) {
         struct statvfs info;
-        return statvfs(path.c_str(), &info) == 0 ? (i64)info.f_bavail * (i64)info.f_frsize : 0;
+        return statvfs(path.c_str(), &info) == 0 ? (i64)info.f_bavail * (i64)info.f_frsize : -1;
     }
     s64 free = 0;
-    return R_SUCCEEDED(askCard(path, "free space of", [&] { return fsFsGetFreeSpace(sdCard(), FsPath("/"), &free); })) ? free : 0;
+    return R_SUCCEEDED(askCard(path, "free space of", [&] { return fsFsGetFreeSpace(sdCard(), FsPath("/"), &free); })) ? free : -1;
 }
+
+i64 freeSpace(const std::string& path) { return std::max<i64>(knownFreeSpace(path), 0); }
 
 i64 totalSpace(const std::string& path) {
     if (!onCard(path)) {

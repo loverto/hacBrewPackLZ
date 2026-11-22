@@ -147,6 +147,8 @@ std::string plainReason(const std::string& failure) {
         return "The game is damaged, or this update is for a different copy.";
     if (has("enough room") || has("not enough space"))
         return "There isn't enough free space.";
+    if (has("Couldn't tell how much room is left"))
+        return "The console didn't say how much room is left. Try again.";
     if (has("enough memory") || has("enough free memory"))
         return "There isn't enough memory.";
     if (has("can't be found any more"))

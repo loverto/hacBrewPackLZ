@@ -480,9 +480,11 @@ public:
     InstallOutput(ConsoleApi& console, Journal& journal, std::string journalFolder, const char* readBackAs = "Checking every byte of the new copy") : _console(console), _journal(journal), _journalFolder(std::move(journalFolder)), _readBackAs(readBackAs) {}
 
     NcaStream& beginNca(const char*, i64 size, const char*) override {
+        // RoomToKeep stays free besides. One whose size isn't known yet is held to that as it grows (roomToHold).
         i64 free = _console.freeBytes(_journal.storage);
-        if (free < size)
-            throw ToolError(format("There isn't enough room on %s: this needs %s more, and %s is free", storageName(_journal.storage), formatSize(size).c_str(), formatSize(free).c_str()));
+        if (size >= 0 && free < size + RoomToKeep)
+            throw ToolError(format("There isn't enough room on %s: this needs %s more plus %s kept free, and %s is free", storageName(_journal.storage),
+                                   formatSize(size).c_str(), formatSize(RoomToKeep).c_str(), formatSize(free).c_str()));
         _writer = std::make_unique<AlignedWriter>(_console.createContent(_journal.storage, size));
         // Written down before it's made, so that a power cut in between leaves nothing on the card the journal doesn't know of. Clearing up
         // passes over one that was never made.

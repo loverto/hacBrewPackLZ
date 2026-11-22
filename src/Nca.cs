@@ -328,7 +328,7 @@ internal sealed class NcaBuilder : IByteSink
     private const int PieceSize = 1 << 20;
 
     private readonly NcaWriter _writer;
-    private readonly FileStream _output;
+    private readonly Stream _output;
     private readonly byte[] _chunk = new byte[ChunkSize];
     private readonly NcaPlace?[] _places = new NcaPlace?[4];
     private readonly List<(int size, byte[] digest)> _written = [];
@@ -339,7 +339,7 @@ internal sealed class NcaBuilder : IByteSink
 
     public long Start { get; }
 
-    public NcaBuilder(NcaWriter writer, FileStream output)
+    public NcaBuilder(NcaWriter writer, Stream output)
     {
         _writer = writer;
         _output = output;

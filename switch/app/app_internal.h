@@ -11,8 +11,8 @@ namespace app {
 
 const int MinSavingChoices[] = {0, 5, 10, 15, 20, 25, 30, 40, 50};
 
-/// Space on top of the data itself that's kept free while working.
-constexpr i64 RoomToSpare = 64LL << 20;
+/// Space on top of the data itself that's kept free while working, as writing keeps it (roomToHold).
+constexpr i64 RoomToSpare = RoomToKeep;
 
 /// A title that wouldn't shrink by even this much is already as small as it gets.
 constexpr double NothingToGain = 0.005;

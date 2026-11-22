@@ -2,17 +2,22 @@
 //   replace_test -k keys folder base.nsp update.nsp [dlc.nsp...]
 //   replace_test -k keys folder --once file.nsp [more.nsp...]   one replace, no power cuts: for a game that's too big or slow to cut at every step
 //   replace_test -k keys folder --archived base.nsp update.nsp dlc.nsp   installing over an archived game only, which the first form does last
+//   replace_test -k keys folder --room base.nsp update.nsp dlc.nsp       the card never filled past what has to stay free, which it does last too
 //
 // Whatever happens, and whenever the power goes, the game has to stay playable: every content its records list has to be there and
 // be right, nothing may be left lying around after the next start, and the job has to go through when tried again.
 #include <algorithm>
+#include <climits>
 #include <cstdio>
+#include <functional>
 #include <set>
 
 #include "../core/console.h"
 #include "sim_console.h"
 
 using namespace hbp;
+
+void setTestEnv(const char* name, const std::string& value);
 
 namespace {
 
@@ -255,6 +260,207 @@ void archivedCases(const std::string& folder, const std::vector<std::string>& in
     printf("  power cut at %d steps of installing over an archived game (%d steps)\n", cuts, steps);
 }
 
+/// Writing never leaves less than RoomToKeep free, however much more a copy comes to than expected, and where it stops the game stays as it was.
+/// A tester's console filled to 0 bytes by 1.5.2 has crashed at start-up since. inputs: base, update, DLC.
+void roomCases(const std::string& folder, const std::vector<std::string>& inputs, const Keyset& keyset, const ConvertOptions& options) {
+    const std::string journal = folder + "/journal";
+    std::vector<std::string> all(inputs.begin(), inputs.begin() + 3);
+    auto fresh = [&](const std::string& name, const std::vector<std::string>& installed) {
+        std::string path = folder + "/" + name;
+        sys::removeTree(path);
+        sys::removeTree(journal);
+        sys::removeTree(options.tempDir);
+        auto console = std::make_unique<SimConsole>(path, keyset);
+        console->install(installed, Storage::Sd);
+        return console;
+    };
+    auto failure = [&](const std::function<void()>& job) {
+        try {
+            job();
+        } catch (const ToolError& e) {
+            return std::string(e.what());
+        }
+        return std::string();
+    };
+    auto kept = [](SimConsole& console) { return console.lowestFree(Storage::Sd) >= RoomToKeep; };
+    auto said = [](SimConsole& console) { return format("lowest free %lld", (long long)console.lowestFree(Storage::Sd)); };
+
+    // The rule itself.
+    constexpr i64 Mb = 1 << 20, Step = 1LL << 30;
+    report("a copy that needs 10 MB more with 10 MB and RoomToKeep less a byte free stops", roomToHold(0, 10 * Mb, Step, 10 * Mb + RoomToKeep - 1) < 0);
+    report("with exactly 10 MB and RoomToKeep free it goes on, holding only what it needs", roomToHold(0, 10 * Mb, Step, 10 * Mb + RoomToKeep) == 10 * Mb);
+    report("with a byte more it goes on too", roomToHold(0, 10 * Mb, Step, 10 * Mb + RoomToKeep + 1) == 10 * Mb);
+    report("with room for a whole step and RoomToKeep, it takes a step", roomToHold(Step, Step + 1, Step, Step + RoomToKeep) == 2 * Step);
+    report("what's held already counts as its own", roomToHold(5 * Mb, 10 * Mb, Step, 5 * Mb + RoomToKeep) == 10 * Mb);
+    report("a copy of unknown size can start with nothing held at exactly RoomToKeep free", roomToHold(0, 0, Step, RoomToKeep) == 0);
+    report("and can't start with less", roomToHold(0, 0, Step, RoomToKeep - 1) < 0);
+
+    // What compressing the installed game and its DLC comes to, and what installing them from files takes, with all the room there is.
+    i64 gameNew = 0, dlcInstalled = 0, baseInstalled = 0;
+    {
+        auto console = fresh("room_measure", all);
+        u64 app = console->listApplications().at(0);
+        console->setFree(Storage::Sd, -1);
+        Replacer replacer(*console, journal);
+        replacer.checkConsole(Storage::Sd, options, keyset);
+        Loaded loaded = loadGame(*console, keyset, app);
+        for (auto& job : loaded.set->jobs) {
+            if (job.isBaseGame())
+                gameNew = replacer.run(loaded.game, job, options, keyset).after;
+        }
+        auto installed = fresh("room_measure_base", {});
+        installFiles(*installed, keyset, journal, {inputs[0]}, options);
+        baseInstalled = installed->describe(installed->listApplications().at(0)).totalBytes();
+        auto withDlc = fresh("room_measure_dlc", {});
+        installFiles(*withDlc, keyset, journal, {inputs[2]}, options);
+        for (u64 a : withDlc->listApplications())
+            dlcInstalled += withDlc->describe(a).totalBytes();
+        printf("  the game made again comes to %lld bytes, installed from its file %lld, its DLC %lld\n", (long long)gameNew, (long long)baseInstalled, (long long)dlcInstalled);
+    }
+
+    // Compressing in place with less than RoomToKeep, exactly RoomToKeep, and half the copy more than that: each stops, says there isn't room
+    // rather than blaming the firmware, and leaves the game as it was. With twice the copy more, it goes through.
+    for (int which = 0; which < 4; which++) {
+        i64 free = which == 0 ? RoomToKeep - Mb : which == 1 ? RoomToKeep : which == 2 ? RoomToKeep + gameNew / 2 : RoomToKeep + 2 * gameNew + 16 * Mb;
+        const char* what = which == 0 ? "under 64 MB free" : which == 1 ? "exactly 64 MB free" : which == 2 ? "64 MB and half the copy free" : "64 MB and twice the copy free";
+        auto console = fresh("room_inplace", all);
+        u64 app = console->listApplications().at(0);
+        i64 before = console->describe(app).totalBytes();
+        console->setFree(Storage::Sd, free);
+        std::string error = failure([&] { replaceAll(*console, keyset, journal, app, options); });
+        if (which < 3) {
+            report(format("compressing with %s stops and says there isn't enough room", what), error.find("enough room") != std::string::npos && error.find("sigpatches") == std::string::npos,
+                   error);
+            report(format("with %s, the game is as it was", what), console->checkConsistent(keyset).empty() && console->describe(app).totalBytes() == before,
+                   console->checkConsistent(keyset));
+        } else {
+            report(format("compressing with %s goes through", what), error.empty() && console->checkConsistent(keyset).empty(), error);
+        }
+        // Under 64 MB to begin with, nothing at all is taken.
+        bool untouched = which == 0 ? console->lowestFree(Storage::Sd) == free : kept(*console);
+        report(format(which == 0 ? "with %s, nothing was taken" : "with %s, the card never had less than 64 MB free", what), untouched, said(*console));
+        auto stray = console->strayFiles();
+        report(format("with %s, nothing is left lying around", what), stray.empty(), stray.empty() ? "" : stray[0]);
+    }
+
+    // Nothing checked before it starts, as with an estimate far too low: installing the game from its file with a quarter of it free besides.
+    {
+        auto console = fresh("room_low_estimate", {});
+        console->setFree(Storage::Sd, RoomToKeep + baseInstalled / 4);
+        std::string error = failure([&] { installFiles(*console, keyset, journal, {inputs[0]}, options); });
+        report("installing with far less room than it takes stops and says so", error.find("enough room") != std::string::npos, error);
+        report("and nothing is installed", console->listApplications().empty());
+        report("and the card never had less than 64 MB free", kept(*console), said(*console));
+        report("and nothing is left lying around", console->strayFiles().empty());
+    }
+
+    // A batch: the game goes in, then its DLC finds the room used.
+    {
+        auto console = fresh("room_batch", {});
+        console->setFree(Storage::Sd, RoomToKeep + baseInstalled + dlcInstalled / 2);
+        std::string error = failure([&] { installFiles(*console, keyset, journal, {inputs[0], inputs[2]}, options); });
+        u64 app = console->listApplications().empty() ? 0 : console->listApplications().at(0);
+        auto records = app ? console->records(app) : std::vector<std::pair<MetaKey, Storage>>();
+        bool gameOnly = records.size() == 1 && records[0].first.type == Cnmt::MetaApplication;
+        report("a DLC after its game finds the room used, stops and says so", error.find("enough room") != std::string::npos, error);
+        report("and the game installed before it stays", gameOnly && console->checkConsistent(keyset).empty(), listed(records));
+        report("and the card never had less than 64 MB free in the batch", kept(*console), said(*console));
+        report("and nothing is left lying around in the batch", console->strayFiles().empty());
+    }
+
+    // Something tiny, a DLC alone, with 64 MB free and a little: refused before any of it is written.
+    {
+        auto console = fresh("room_tiny", {});
+        console->setFree(Storage::Sd, RoomToKeep + dlcInstalled / 2);
+        std::string error = failure([&] { installFiles(*console, keyset, journal, {inputs[2]}, options); });
+        report("a DLC alone, without 64 MB free besides it, is refused", error.find("enough room") != std::string::npos, error);
+        report("and the card never had less than 64 MB free for it", kept(*console), said(*console));
+        report("and nothing is left of it", console->listApplications().empty() && console->strayFiles().empty());
+    }
+
+    // The console not saying what's free while a copy grows: it stops there, and the game is as it was.
+    {
+        // How many times it asks, so that it's turned down the last time, part way through what it writes.
+        auto counting = fresh("room_unanswered_count", {inputs[0]});
+        counting->refuseFreeFrom(INT_MAX);
+        installFiles(*counting, keyset, journal, {inputs[0], inputs[1]}, options);
+        int asked = counting->freeAsked();
+        auto console = fresh("room_unanswered", {inputs[0]});
+        u64 app = console->listApplications().at(0);
+        console->refuseFreeFrom(std::max(asked, 1));
+        std::string error = failure([&] { installFiles(*console, keyset, journal, {inputs[0], inputs[1]}, options); });
+        auto records = console->records(app);
+        report(format("the console not saying what's free (the %dth time it's asked) stops it and says so", asked), error.find("Couldn't tell how much room is left") != std::string::npos,
+               error);
+        report("and the game is as it was", records.size() == 1 && records[0].first.version == 0 && console->checkConsistent(keyset).empty(), listed(records));
+        report("and nothing is left lying around after it", console->strayFiles().empty());
+    }
+
+    // An NSP saved on the card: the same.
+    {
+        std::string out = folder + "/room_nsp";
+        auto save = [&](i64 free) {
+            sys::removeTree(out);
+            sys::makeDirectories(out);
+            setTestEnv("HBP_TEST_FREE_SPACE", free < 0 ? "" : format("%lld", (long long)free));
+            TitleSet set(keyset);
+            set.add(std::make_shared<FileArchive>(inputs[0]));
+            set.group();
+            const TitleJob& job = set.jobs.at(0);
+            i64 written = 0;
+            std::string error = failure([&] {
+                NspOutput nsp(out + "/game.nsp", (int)job.contents.size(), job.inputBytes);
+                TitleConverter(options, keyset).run(job, nsp);
+                written = nsp.outputBytes();
+            });
+            setTestEnv("HBP_TEST_FREE_SPACE", "");
+            return std::make_pair(error, written);
+        };
+        i64 size = save(-1).second;
+        auto [error, written] = save(RoomToKeep + size / 2);
+        report("an NSP saved where there's room for half of it and 64 MB stops and says so", error.find("enough room") != std::string::npos, error);
+        report("and leaves nothing behind", sys::list(out).empty());
+        std::tie(error, written) = save(RoomToKeep + size + 16 * Mb);
+        report("with room for all of it and 64 MB, it's saved", error.empty() && sys::exists(out + "/game.nsp"), error);
+        sys::removeTree(out);
+    }
+
+    // The power going at every step while it stops, and at some before: after the next start, the game is as it was.
+    int steps = 0;
+    i64 free = RoomToKeep + gameNew / 2;
+    {
+        auto console = fresh("room_cut", all);
+        u64 app = console->listApplications().at(0);
+        console->setFree(Storage::Sd, free);
+        int start = console->calls();
+        failure([&] { replaceAll(*console, keyset, journal, app, options); });
+        steps = console->calls() - start;
+    }
+    int cuts = 0;
+    for (int cut = 1; cut <= steps; cut = cut < steps - 40 ? std::min(cut + std::max(steps / 8, 1), steps - 40) : cut + 1) {
+        auto console = fresh("room_cut", all);
+        u64 app = console->listApplications().at(0);
+        i64 before = console->describe(app).totalBytes();
+        console->setFree(Storage::Sd, free);
+        console->losePowerAt(cut);
+        try {
+            replaceAll(*console, keyset, journal, app, options);
+        } catch (const PowerCut&) {
+        } catch (const ToolError&) {
+        }
+        console->losePowerAt(0);
+        auto restarted = std::make_unique<SimConsole>(folder + "/room_cut", keyset);
+        Replacer(*restarted, journal).recover();
+        sys::removeTree(options.tempDir);
+        std::string problem = restarted->checkConsistent(keyset);
+        report(format("power cut at step %d while it stops for room: the game is as it was", cut), problem.empty() && restarted->describe(app).totalBytes() == before, problem);
+        auto stray = restarted->strayFiles();
+        report(format("power cut at step %d while it stops for room: nothing left lying around", cut), stray.empty(), stray.empty() ? "" : stray[0]);
+        cuts++;
+    }
+    printf("  power cut at %d steps of stopping for room (%d steps)\n", cuts, steps);
+}
+
 }  // namespace
 
 void setTestEnv(const char* name, const std::string& value) {
@@ -270,7 +476,7 @@ int main(int argc, char** argv) {
     std::string keys, folder, highRequired;
     std::vector<std::string> inputs;
     int stride = 1;
-    bool once = false, archivedOnly = false;
+    bool once = false, archivedOnly = false, roomOnly = false;
     for (int i = 1; i < argc; i++) {
         std::string arg = argv[i];
         if (arg == "-k")
@@ -279,6 +485,8 @@ int main(int argc, char** argv) {
             once = true;
         else if (arg == "--archived")
             archivedOnly = true;
+        else if (arg == "--room")
+            roomOnly = true;
         else if (arg == "--stride")
             stride = atoi(argv[++i]);
         // The base game made again to ask for system version 23.0.0, as newer games do.
@@ -307,13 +515,16 @@ int main(int argc, char** argv) {
         return console;
     };
 
-    // Just installing over an archived game, which the power-cut run does at its end too.
-    if (archivedOnly) {
+    // Just installing over an archived game, or keeping room on the card, which the power-cut run does at its end too.
+    if (archivedOnly || roomOnly) {
         if (inputs.size() < 3) {
-            printf("--archived takes a base game, its update and a DLC\n");
+            printf("--archived and --room take a base game, its update and a DLC\n");
             return 2;
         }
-        archivedCases(folder, inputs, keyset, options);
+        if (archivedOnly)
+            archivedCases(folder, inputs, keyset, options);
+        else
+            roomCases(folder, inputs, keyset, options);
         printf("%d passed, %d failed\n", g_passes, g_failures);
         return g_failures > 0 ? 1 : 0;
     }
@@ -657,8 +868,10 @@ int main(int argc, char** argv) {
         }
     }
 
-    if (inputs.size() >= 3)
+    if (inputs.size() >= 3) {
         archivedCases(folder, inputs, keyset, options);
+        roomCases(folder, inputs, keyset, options);
+    }
 
     printf("%d passed, %d failed\n", g_passes, g_failures);
     return g_failures > 0 ? 1 : 0;

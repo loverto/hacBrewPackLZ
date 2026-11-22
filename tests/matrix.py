@@ -1236,6 +1236,15 @@ def section_batch():
     rc, out, alone = made('room_alone', '--nocompress', inputs=(base, update), env={'HACBREWPACKLZ_TEST_FREE_SPACE': str(free)})
     report('dlcs: and the game alone fits', rc == 0 and len(alone) == 1, out[-300:])
 
+    # A disk that fills while the file is written, as when a copy comes to more than its estimate: it stops with 64 MB still free, says so and
+    # leaves no part file behind. The free figure goes down as the file grows.
+    game = needs(base, update)
+    rc, out, left = made('room_while', '--nocompress', inputs=(base, update), env={'HACBREWPACKLZ_TEST_FREE_WHILE_WRITING': str((64 << 20) + game // 2)})
+    report("dlcs: a disk filling while the file is written stops it with 64 MB still free, says so, and leaves nothing behind",
+           rc != 0 and "There isn't enough room on" in out and 'has to stay free there' in out and not left, f'{left} {out[-300:]}')
+    rc, out, left = made('room_while_fits', '--nocompress', inputs=(base, update), env={'HACBREWPACKLZ_TEST_FREE_WHILE_WRITING': str((64 << 20) + game + (16 << 20))})
+    report('dlcs: with room for all of it and 64 MB, it is written', rc == 0 and len(left) == 1, out[-300:])
+
     # A damaged DLC stops the game's file too, and the error under the game names the DLC.
     bad = os.path.join(d, 'damaged', 'dlc.nsp')
     os.makedirs(os.path.dirname(bad))

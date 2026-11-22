@@ -31,6 +31,10 @@ void writeAll(const std::string& path, const void* data, size_t size) {
 
 std::string keyName(const MetaKey& key) { return format("%016llx_%u_%d", (unsigned long long)key.id, key.version, key.type); }
 
+/// Holds room the way the console's own (NxWriter) does: all of it for a known size, and for one that isn't known yet, steps of this as it
+/// grows, as roomToHold allows.
+constexpr i64 GrowBy = 1LL << 30;
+
 class SimWriter : public ContentWriter {
 public:
     SimWriter(SimConsole& console, Storage storage, std::string token, i64 size) : _console(console), _storage(storage), _token(std::move(token)), _size(size) {}
@@ -38,14 +42,22 @@ public:
     /// A step of its own, as on a console, so the power can go between the journal knowing of it and its being made.
     void create() override {
         _console.tick();
+        i64 held = _size >= 0 ? _size : roomToHold(0, 0, GrowBy, _console.freeForWriter(_storage));
+        if (held < 0)
+            throw ToolError(noRoomToKeep(storageName(_storage)));
+        if (_size >= 0 && held > _console.freeBytes(_storage))
+            throw ToolError("Couldn't get room for a new copy (2005-0007)");
         _file.reset(new sys::File(_console.placeholderPath(_storage, _token), sys::File::Mode::Create));
+        hold(held);
     }
 
     ~SimWriter() override {
         if (_file) {
             _file.reset();
-            if (!_console.powerLost())
+            if (!_console.powerLost()) {
                 sys::removeFile(_console.placeholderPath(_storage, _token));
+                hold(0);
+            }
         }
     }
 
@@ -54,11 +66,14 @@ public:
     void write(i64 offset, const void* data, size_t size) override {
         _console.tick();
         i64 end = offset + (i64)size;
-        i64 free = _console.freeFor(_storage);
-        if (free >= 0 && end > free)
-            throw ToolError("There isn't enough room to write the new copy");
-        if (_size >= 0 && end > _size)
-            throw ToolError("Internal error: more was written than the placeholder was made for");
+        if (end > _room) {
+            if (_size >= 0)
+                throw ToolError("Internal error: more was written than the placeholder was made for");
+            i64 wanted = roomToHold(_room, end, GrowBy, _console.freeForWriter(_storage));
+            if (wanted < 0)
+                throw ToolError(noRoomToKeep(storageName(_storage)));
+            hold(wanted);
+        }
         _file->write(offset, data, size);
         _end = std::max(_end, end);
         _writes.emplace_back(offset, end);
@@ -68,6 +83,7 @@ public:
         _console.tick();
         _file->setSize(size);
         _size = size;
+        hold(size);
     }
 
     void holdAs(const ContentId& temporary) override {
@@ -99,10 +115,17 @@ public:
     }
 
 private:
+    /// What the placeholder takes on the storage from now on.
+    void hold(i64 bytes) {
+        _console.take(_storage, bytes - _room);
+        _room = bytes;
+    }
+
     SimConsole& _console;
     Storage _storage;
     std::string _token;
     i64 _size;
+    i64 _room = 0;
     std::unique_ptr<sys::File> _file;
     i64 _end = 0;
     std::vector<std::pair<i64, i64>> _writes;
@@ -333,8 +356,27 @@ void SimConsole::addTitleKeys(TicketStore& store, const Keyset&) {
 
 i64 SimConsole::freeBytes(Storage storage) {
     tick();
-    i64 set = _free[storage == Storage::Sd ? 1 : 0];
-    return set >= 0 ? set : SimTotal;
+    int i = storage == Storage::Sd ? 1 : 0;
+    return (_free[i] >= 0 ? _free[i] : SimTotal) - _used[i];
+}
+
+void SimConsole::setFree(Storage storage, i64 bytes) {
+    int i = storage == Storage::Sd ? 1 : 0;
+    _free[i] = bytes;
+    _used[i] = 0;
+    _lowest[i] = bytes >= 0 ? bytes : SimTotal;
+}
+
+void SimConsole::take(Storage storage, i64 bytes) {
+    int i = storage == Storage::Sd ? 1 : 0;
+    _used[i] += bytes;
+    _lowest[i] = std::min(_lowest[i], (_free[i] >= 0 ? _free[i] : SimTotal) - _used[i]);
+}
+
+i64 SimConsole::freeForWriter(Storage storage) {
+    if (_refuseFreeFrom > 0 && ++_freeAsked >= _refuseFreeFrom)
+        throw ToolError(roomNotKnown(storageName(storage), "2002-3005"));
+    return freeBytes(storage);
 }
 
 i64 SimConsole::totalBytes(Storage) { return SimTotal; }
@@ -346,7 +388,10 @@ std::unique_ptr<ContentWriter> SimConsole::createContent(Storage storage, i64 si
 
 void SimConsole::deletePlaceholder(Storage storage, const std::string& token) {
     tick();
-    sys::removeFile(placeholderPath(storage, token));
+    std::string path = placeholderPath(storage, token);
+    i64 size = sys::exists(path) ? sys::File(path, sys::File::Mode::Read).size() : 0;
+    if (sys::removeFile(path))
+        take(storage, -size);
 }
 
 bool SimConsole::hasContent(Storage storage, const ContentId& id) {
@@ -356,7 +401,10 @@ bool SimConsole::hasContent(Storage storage, const ContentId& id) {
 
 void SimConsole::deleteContent(Storage storage, const ContentId& id) {
     tick();
-    sys::removeFile(contentPath(storage, id));
+    std::string path = contentPath(storage, id);
+    i64 size = sys::exists(path) ? sys::File(path, sys::File::Mode::Read).size() : 0;
+    if (sys::removeFile(path))
+        take(storage, -size);
 }
 
 void SimConsole::setMeta(Storage storage, const MetaKey& key, const Bytes& installMeta) {

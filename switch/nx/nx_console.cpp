@@ -175,7 +175,8 @@ private:
 
 class NxWriter : public ContentWriter {
 public:
-    NxWriter(DirectReader& reader, NcmContentStorage* storage, i64 size) : _reader(reader), _storage(storage), _exact(size >= 0), _size(size >= 0 ? size : GrowBy) {
+    NxWriter(DirectReader& reader, NcmContentStorage* storage, Storage where, i64 size)
+        : _reader(reader), _storage(storage), _where(where), _exact(size >= 0), _size(size >= 0 ? size : GrowBy) {
         check(ncmContentStorageGeneratePlaceHolderId(_storage, &_placeholder), "Couldn't get room for a new copy");
     }
 
@@ -183,6 +184,12 @@ public:
         // The content ID that goes with a placeholder only says which folder to make sure of, and the real one isn't known yet.
         NcmContentId unknown;
         memcpy(unknown.c, _placeholder.uuid.uuid, sizeof(unknown.c));
+        // A copy whose size isn't known yet starts with a big step, as long as that leaves RoomToKeep.
+        if (!_exact) {
+            _size = roomToHold(0, 0, GrowBy, freeNow());
+            if (_size < 0)
+                throw ToolError(noRoomToKeep(storageName(_where)));
+        }
         Result rc = ncmContentStorageCreatePlaceHolder(_storage, &unknown, &_placeholder, _size);
         if (R_FAILED(rc) && !_exact) {
             _size = 0;
@@ -255,10 +262,22 @@ private:
     static constexpr i64 GrowBy = 1LL << 30;
     static constexpr i64 FlushEvery = 256LL << 20;
 
+    /// What's free on the storage, besides what the placeholder already holds. If the console won't say, the job stops rather than risk taking
+    /// the last of it.
+    i64 freeNow() {
+        s64 free = 0;
+        Result rc = ncmContentStorageGetFreeSpaceSize(_storage, &free);
+        if (R_FAILED(rc))
+            throw ToolError(roomNotKnown(storageName(_where), codeOf(rc)));
+        return free;
+    }
+
     void grow(i64 end) {
         if (_exact)
             throw ToolError("Internal error: more was written than the placeholder was made for");
-        i64 wanted = std::max(end, _size + GrowBy);
+        i64 wanted = roomToHold(_size, end, GrowBy, freeNow());
+        if (wanted < 0)
+            throw ToolError(noRoomToKeep(storageName(_where)));
         flushWrites();
         Result rc = ncmContentStorageSetPlaceHolderSize(_storage, &_placeholder, wanted);
         if (R_FAILED(rc) && wanted > end) {
@@ -293,6 +312,7 @@ private:
 
     DirectReader& _reader;
     NcmContentStorage* _storage;
+    Storage _where;
     NcmPlaceHolderId _placeholder;
     bool _exact;
     i64 _size;
@@ -475,7 +495,7 @@ public:
         return side.storageOpen && R_SUCCEEDED(ncmContentStorageGetTotalSpaceSize(&side.storage, &size)) ? size : 0;
     }
 
-    std::unique_ptr<ContentWriter> createContent(Storage storage, i64 size) override { return std::make_unique<NxWriter>(*_reader, contentStorage(storage), size); }
+    std::unique_ptr<ContentWriter> createContent(Storage storage, i64 size) override { return std::make_unique<NxWriter>(*_reader, contentStorage(storage), storage, size); }
 
     void deletePlaceholder(Storage storage, const std::string& token) override {
         Bytes bytes;

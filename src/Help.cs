@@ -87,6 +87,7 @@ internal static class Help
             : Has("compressed game doesn't have") || Has("repacked game doesn't have") || Has("cut-down game doesn't have") || Has("the compressed copy doesn't have")
                 ? "This update needs the original game."
             : Has("enough room") || Has("not enough space") ? "There isn't enough free space."
+            : Has("Couldn't tell how much room is left") ? "The console didn't say how much room is left. Try again."
             : Has("enough memory") || Has("enough free memory") ? "There isn't enough memory."
             : Has("can't be found any more") ? "The PC it was on stopped sharing it."
             // The system's own code, where the words don't say.

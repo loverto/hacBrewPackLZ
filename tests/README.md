@@ -29,7 +29,7 @@ python tools\check.py setup
 - `full` builds the Windows programs as they ship, the Switch app and its PC build. Then it runs:
   - app_test demo, real and check seeds 1 to 4;
   - `replace_test --once` on a game with two programs;
-  - `replace_test` cutting the power while it replaces the first three checker inputs, at every 16th step while the game is copied and at every step of the swap (`--power`, or `--power 1` for every step). The run ends by installing over a game the system archived, which `replace_test --archived` runs on its own;
+  - `replace_test` cutting the power while it replaces the first three checker inputs, at every 16th step while the game is copied and at every step of the swap (`--power`, or `--power 1` for every step). The run ends by installing over a game the system archived and by keeping 64 MB free on the card however much a copy comes to, which `replace_test --archived` and `--room` run on their own;
   - app_test installing from a PC, with `hacbrewpacklz send` running on this PC (`--pc`);
   - session_check plain, versions and seeds 1 to 4;
   - every matrix section;

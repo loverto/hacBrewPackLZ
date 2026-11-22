@@ -318,13 +318,26 @@ void renameFile(const std::string& from, const std::string& to) {
         throw ToolError(format("Couldn't rename '%s'", from.c_str()));
 }
 
-i64 freeSpace(const std::string& path) {
+i64 knownFreeSpace(const std::string& path) {
     if (remote::isRemote(path))
-        return 0;
+        return -1;
+    // For the tests: a disk with this much free, less what the files in that folder take, so it goes down as one is written.
+    if (const char* test = getenv("HBP_TEST_FREE_SPACE"); test && *test) {
+        fs::path folder = fs::is_directory(toPath(path)) ? toPath(path) : toPath(path).parent_path();
+        i64 used = 0;
+        std::error_code error;
+        for (auto& entry : fs::directory_iterator(folder, error)) {
+            if (entry.is_regular_file(error))
+                used += (i64)entry.file_size(error);
+        }
+        return std::max<i64>(strtoll(test, nullptr, 10) - used, 0);
+    }
     std::error_code error;
     auto info = fs::space(toPath(path), error);
-    return error ? 0 : (i64)info.available;
+    return error ? -1 : (i64)info.available;
 }
+
+i64 freeSpace(const std::string& path) { return std::max<i64>(knownFreeSpace(path), 0); }
 
 i64 totalSpace(const std::string& path) {
     std::error_code error;
