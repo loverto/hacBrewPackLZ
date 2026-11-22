@@ -2,6 +2,14 @@
 
 Newest first. Each release's page on [GitLab](https://gitlab.com/ismaellozanoperezserrano/hacbrewpacklz/-/releases) has its downloads.
 
+## 1.5.3, 2026-11-23
+
+- Writing never fills the SD card or a disk: it stops with 64 MB still free, and the game stays as it was.
+- When a game and its update don't read back right together, the app says which it is and what to do: the game is damaged, the update is, or the update is for a different copy of the game.
+- Switch: installing a compressed copy from a PC reads the file only once, checking it as it's written, so big games install much faster.
+- Switch: installing over a game the system archived leaves the console's list of what's installed right.
+- Windows app, home screen and Android: a compressed copy's row counts its DLC in how much smaller it is, as Details and the Switch do. The bar for what a game saves is in the app's own colour again.
+
 ## 1.5.2, 2026-11-18
 
 - Every compressed game is analyzed for what compressing it again would save, whoever made it. This app's copies made at the chosen level or higher are done without being read.
