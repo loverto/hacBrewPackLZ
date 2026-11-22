@@ -317,7 +317,7 @@ internal static class Analyzer
         // it unpacks. Its mark says which version made it, which the log and Details say.
         bool was = WasCompressed(job), ours = was && IsMadeByThisTool(job);
         var before = ours ? CopyMark.In(job) : null;
-        long freed = ours ? Math.Max(0, (before?.OriginalBytes ?? UnpackedBytes(job, options)) - job.InputBytes) : 0;
+        long freed = Freed(job, options);
         string? madeBy = ours ? before?.MadeBy ?? "" : null;
         if (asItIs || IsAlreadyCompressed(job, options))
         {
@@ -386,6 +386,15 @@ internal static class Analyzer
     public static bool CompressedAsItIs(TitleJob job) => job.Update is null && !job.DlcNotInFile && WasCompressed(job);
 
     /// <summary>What a game's contents come to unpacked, worked out from what they say, without the content meta, as a content meta counts them.</summary>
+    /// <summary>What compressing freed, for this tool's copy: the size its mark says it had before, or for a part with no mark, such as a DLC,
+    /// the size it unpacks to, less its size now. Zero for anything else. A game's row adds up its own figure and its DLC's, as analyzing does.</summary>
+    public static long Freed(TitleJob job, Options options)
+    {
+        if (!WasCompressed(job) || !IsMadeByThisTool(job))
+            return 0;
+        return Math.Max(0, (CopyMark.In(job)?.OriginalBytes ?? UnpackedBytes(job, options)) - job.InputBytes);
+    }
+
     public static long UnpackedBytes(TitleJob job, Options options)
     {
         var plain = options.Clone();

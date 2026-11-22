@@ -842,6 +842,27 @@ internal static class Program
                 && keptAnswer.Length >= 11 && keptAnswer[10] == "0" && keptAnswer[3] == dlcData.ToString(),
                 $"{Told(heldForDlc)}, the DLC's game data {dlcData}; answer {string.Join(' ', keptAnswer)}");
 
+            // This tool's copy holding its game and a DLC that compressing made smaller: its row says how much smaller the two are together, as
+            // Details and the Switch do. It used to count only the game, because only the game's copy mark says what it came to before.
+            string bothDir = Path.Combine(folder, "copy with a DLC made smaller");
+            Ui.Sink = new QuietSink();
+            using (var set = TitleSet.Load([files[0], Path.Combine(inputs, "dlc.nsp")], s_keyset!))
+            {
+                var game = set.Jobs.First(j => j.IsBaseGame);
+                new TitleConverter(Options.Parse(["--nspdir", bothDir]), s_keyset!).Run(game, set, set.Jobs.Where(j => !j.IsBaseGame).ToList());
+            }
+            long gameFreed, dlcFreed;
+            using (var set = TitleSet.Load(Directory.GetFiles(bothDir), s_keyset!))
+            {
+                gameFreed = Analyzer.Freed(set.Jobs.First(j => j.IsBaseGame), new Options());
+                dlcFreed = Analyzer.Freed(set.Jobs.First(j => !j.IsBaseGame), new Options());
+            }
+            var bothRow = AnalyzedRow(bothDir);
+            Report("this tool's copy holding a DLC compressing made smaller says on its row how much smaller both are, as Details and the Switch do",
+                gameFreed > 0 && dlcFreed > 0 && bothRow is { IsCompressed: true } && bothRow.Smaller == gameFreed + dlcFreed
+                && bothRow.Detail.Contains($"compressed, {ProgressReporter.Format(gameFreed + dlcFreed)} smaller"),
+                $"{Told(bothRow)}; row says {bothRow?.Smaller}, the game {gameFreed} and its DLC {dlcFreed}");
+
             // Turned off, Game and DLC in one file lets the copy be done, as its DLC would get a file of its own, and turned on again it's to do.
             File.WriteAllLines(own, ["welcomed=1", $"--keyset={keys}", "--noautoupdate=1", $"--nspdir={Path.Combine(folder, "flip")}"]);
             var flip = new Session();

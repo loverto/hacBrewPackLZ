@@ -1861,6 +1861,16 @@ internal sealed class Session : IUiSink, IDisposable
             }
         }
 
+        // What each of this tool's copies freed, worked out the same way analyzing does it. This runs before taking the lock, because a DLC's
+        // figure means reading its tables.
+        var freedOptions = current?.Clone() ?? new Options();
+        var freedOf = set.Jobs.ToDictionary(j => j, j =>
+        {
+            // A part that can't be read gives nothing here; analyzing it says what's wrong.
+            try { return Analyzer.Freed(j, freedOptions); }
+            catch (Exception e) when (e is ToolException or IOException) { return 0L; }
+        });
+
         lock (_gate)
         {
             var previous = _rows.ToDictionary(r => r.Key);
@@ -1892,8 +1902,8 @@ internal sealed class Session : IUiSink, IDisposable
                 bool byMakers = !compressed && jobs.Any(Analyzer.ByMakers);
                 bool theirs = byMakers && CompressingLocked();
                 bool picked = paths.Any(f => _picked.Contains(Path.GetFullPath(f)));
-                // A copy made since 1.5 says what the game came to before, so how much smaller it is.
-                long smaller = compressed ? jobs.Sum(j => CopyMark.In(j) is { } mark ? Math.Max(0, mark.OriginalBytes - j.InputBytes) : 0) : 0;
+                // A copy made since 1.5 says what the game came to before, which gives how much smaller it is; its DLC count what they unpack to.
+                long smaller = compressed ? jobs.Sum(j => freedOf[j]) : 0;
                 // A copy without DLC of its game that's here is to do: its file is made again with them.
                 bool copy = main.IsBaseGame && main.DlcNotInFile;
                 string what = !main.IsBaseGame ? "" : compressed || main.IsOwnOutput || copy
