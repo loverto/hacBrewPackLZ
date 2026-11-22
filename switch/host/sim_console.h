@@ -4,6 +4,7 @@
 #pragma once
 
 #include <atomic>
+#include <mutex>
 
 #include <map>
 
@@ -129,6 +130,7 @@ private:
     bool _cardCorrupts = false;
     i64 _free[2] = {-1, -1};
     std::atomic<i64> _used[2]{};
+    std::mutex _takeLock;
     i64 _lowest[2] = {INT64_MAX, INT64_MAX};
     int _freeAsked = 0;
     int _refuseFreeFrom = 0;

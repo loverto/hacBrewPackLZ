@@ -369,6 +369,8 @@ void SimConsole::setFree(Storage storage, i64 bytes) {
 
 void SimConsole::take(Storage storage, i64 bytes) {
     int i = storage == Storage::Sd ? 1 : 0;
+    // Copies can be written on more than one thread, and the lowest figure has to see every one of them.
+    std::lock_guard<std::mutex> hold(_takeLock);
     _used[i] += bytes;
     _lowest[i] = std::min(_lowest[i], (_free[i] >= 0 ? _free[i] : SimTotal) - _used[i]);
 }

@@ -265,11 +265,18 @@ private:
     /// What's free on the storage, besides what the placeholder already holds. If the console won't say, the job stops rather than risk taking
     /// the last of it.
     i64 freeNow() {
+        // A turned-down answer can be passing, so it's asked a few times over a moment before the job stops.
+        constexpr int Tries = 4;
         s64 free = 0;
-        Result rc = ncmContentStorageGetFreeSpaceSize(_storage, &free);
-        if (R_FAILED(rc))
-            throw ToolError(roomNotKnown(storageName(_where), codeOf(rc)));
-        return free;
+        Result rc = 0;
+        for (int attempt = 1; attempt <= Tries; attempt++) {
+            rc = ncmContentStorageGetFreeSpaceSize(_storage, &free);
+            if (R_SUCCEEDED(rc))
+                return free;
+            if (attempt < Tries)
+                svcSleepThread(50'000'000LL * attempt);
+        }
+        throw ToolError(roomNotKnown(storageName(_where), codeOf(rc)));
     }
 
     void grow(i64 end) {

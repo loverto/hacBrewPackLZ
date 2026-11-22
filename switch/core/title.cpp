@@ -935,12 +935,15 @@ void NspOutput::makeRoomFor(i64 end) {
     // has its own disk to look after, and where the system won't say what's free, writing goes on as before.
     i64 held = _setsAside ? _setAside : _position;
     i64 free = sys::knownFreeSpace(_partPath);
+    bool onCard = _path.rfind("sdmc:", 0) == 0;
+    size_t slash = _path.find_last_of('/');
+    std::string where = onCard ? "the SD card" : "'" + _path.substr(0, slash == std::string::npos ? 0 : slash) + "'";
+    // The card not saying is no reason to risk its last byte.
+    if (free < 0 && onCard)
+        throw ToolError(roomNotKnown(where.c_str(), "no answer"));
     i64 wanted = free < 0 ? std::max(end, held + SetAsideStep) : roomToHold(held, end, SetAsideStep, free);
-    if (wanted < 0) {
-        size_t slash = _path.find_last_of('/');
-        std::string where = _path.rfind("sdmc:", 0) == 0 ? "the SD card" : "'" + _path.substr(0, slash == std::string::npos ? 0 : slash) + "'";
+    if (wanted < 0)
         throw ToolError(noRoomToKeep(where.c_str()));
-    }
     if (_setsAside) {
         // Near the end of what's free, it can still fit if it doesn't ask for more than it needs.
         if (_file.reserve(wanted) || (wanted > end && _file.reserve(wanted = end)))
