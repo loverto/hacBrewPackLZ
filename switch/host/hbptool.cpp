@@ -9,6 +9,7 @@
 //   hbptool fuzz     folder rounds    (damaged copies, which must be refused or decoded without crashing)
 //   hbptool rsa      modulus exponent input oaep?   (hex, to check RSA against another implementation)
 //   hbptool listing  -k keys [whole] folders...     (how long it takes to find out what's in a folder: all of it or just what a list needs)
+//   hbptool keptcheck -k keys files...              (game data installing keeps as it's stored, read through its check, writing nothing)
 #include <algorithm>
 #include <cstdio>
 #include <map>
@@ -438,6 +439,46 @@ int whereIs(Args args) {
     return 0;
 }
 
+/// The game data that installing a file keeps as it's stored, already compressed, read through the check that runs while it's written. It
+/// writes nothing: it's for trying that check on real games.
+int keptCheck(const Args& args) {
+    Keyset keyset;
+    keyset.load(args.keys);
+    int failures = 0;
+    for (auto& path : args.inputs) {
+        TitleSet set(keyset);
+        set.add(std::make_shared<FileArchive>(path));
+        set.group();
+        for (auto& job : set.jobs) {
+            for (auto& content : job.contents) {
+                for (int i : content.sectionsInFileOrder()) {
+                    SectionSource source = {};
+                    if (!content.sectionAt(i, source))
+                        continue;
+                    const NcaFsSection& section = *source.section;
+                    NcaContentType type = source.owner->contentType();
+                    bool gameData = type == NcaContentType::Program || type == NcaContentType::Data || type == NcaContentType::PublicData;
+                    if (!gameData || section.fsType() != NcaFsSection::FsRomFs || !section.hasCompression() || section.hasIndirect() ||
+                        section.encryption() == NcaFsSection::EncryptCtrEx)
+                        continue;
+                    double started = sys::now();
+                    try {
+                        SourcePtr checked = source.owner->openChecked(section);
+                        Bytes buffer(1 << 20);
+                        for (i64 at = 0; at < checked->length(); at += (i64)buffer.size())
+                            checked->read(at, buffer.data(), (size_t)std::min<i64>((i64)buffer.size(), checked->length() - at));
+                        printf("%s section %d: %lld bytes checked in %.1f s\n", source.owner->name().c_str(), i, (long long)checked->length(), sys::now() - started);
+                    } catch (const ToolError& e) {
+                        printf("%s section %d: FAILED: %s\n", source.owner->name().c_str(), i, e.what());
+                        failures++;
+                    }
+                }
+            }
+        }
+    }
+    return failures > 0 ? 1 : 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -477,6 +518,8 @@ int main(int argc, char** argv) {
             return runBuilds(mode.c_str(), parse(argc, argv));
         if (mode == "where")
             return whereIs(parse(argc, argv));
+        if (mode == "keptcheck")
+            return keptCheck(parse(argc, argv));
         if (mode == "listing") {
             Args args = parse(argc, argv);
             bool whole = !args.inputs.empty() && args.inputs[0] == "whole";

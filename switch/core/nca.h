@@ -165,6 +165,9 @@ public:
 
     /// The section's bytes after decryption, with no other layers applied.
     SourcePtr openPhysical(const NcaFsSection& section);
+    /// The same bytes, with a RomFS's game data checked against its hashes as it's read, so writing the section unchanged checks it in that
+    /// same read. Its hash levels are checked when it's opened. Not for an update's section, which is rebuilt rather than kept.
+    SourcePtr openChecked(const NcaFsSection& section);
     /// The section as the hash tree sees it: an update's section is rebuilt from its base and its own data.
     SourcePtr openLogical(const NcaFsSection& section, NcaFile* baseNca);
     /// The plain RomFS image of a section, with decompression and normally hash checking applied. Verify is false only for
@@ -251,11 +254,6 @@ public:
     std::vector<std::string> directories;
     std::vector<Entry> files;
 };
-
-/// Reads all of a RomFS image as a check: its hashes, and every compressed block decoded, showing the label as it goes. A compressed image is
-/// read in the order its pieces are stored, each piece once, however many places in the image use it. Read in the image's own order, every
-/// repeat would send the hash check back one 4 MB window and then forward again, and a big game's check would read 32 GB instead of 12.
-void checkImage(const SourcePtr& image, const char* label);
 
 /// Names inside a title are untrusted: they must never be able to write outside the chosen folder.
 namespace LocalNames {

@@ -36,31 +36,44 @@ int runCheck(const std::string& keys, const std::string& folder, const std::stri
 
 namespace {
 
-/// A game file whose every read is counted, for what a job asks of it.
+/// A game file that counts every read made of it, for what a job asks of it, and separately counts what's read of one stretch of one file
+/// inside it.
 class CountingArchive : public Archive {
 public:
-    explicit CountingArchive(const std::string& path) : _inner(std::make_shared<FileArchive>(path)) {
+    CountingArchive(const std::string& path, std::string watchEntry = "", i64 watchStart = 0, i64 watchEnd = 0)
+        : _inner(std::make_shared<FileArchive>(path)), _watchEntry(std::move(watchEntry)), _watchStart(watchStart), _watchEnd(watchEnd) {
         _entries = _inner->entries();
         _path = _inner->path();
         _length = _inner->length();
     }
-    SourcePtr open(const Entry& entry) override { return std::make_shared<Counted>(_inner->open(entry), bytes); }
+    SourcePtr open(const Entry& entry) override {
+        bool watch = !_watchEntry.empty() && entry.name == _watchEntry;
+        return std::make_shared<Counted>(_inner->open(entry), bytes, watched, watch ? _watchStart : 0, watch ? _watchEnd : 0);
+    }
 
     std::shared_ptr<std::atomic<i64>> bytes = std::make_shared<std::atomic<i64>>(0);
+    std::shared_ptr<std::atomic<i64>> watched = std::make_shared<std::atomic<i64>>(0);
 
 private:
     struct Counted : DataSource {
-        Counted(SourcePtr inner, std::shared_ptr<std::atomic<i64>> tally) : inner(std::move(inner)), tally(std::move(tally)) {}
+        Counted(SourcePtr inner, std::shared_ptr<std::atomic<i64>> tally, std::shared_ptr<std::atomic<i64>> watched, i64 start, i64 end)
+            : inner(std::move(inner)), tally(std::move(tally)), watched(std::move(watched)), start(start), end(end) {}
         i64 length() const override { return inner->length(); }
         void read(i64 offset, void* buffer, size_t count) override {
             *tally += (i64)count;
+            i64 from = std::max(offset, start), to = std::min(offset + (i64)count, end);
+            if (to > from)
+                *watched += to - from;
             inner->read(offset, buffer, count);
         }
         bool readsAtOnce() const override { return inner->readsAtOnce(); }
         SourcePtr inner;
-        std::shared_ptr<std::atomic<i64>> tally;
+        std::shared_ptr<std::atomic<i64>> tally, watched;
+        i64 start, end;
     };
     std::shared_ptr<FileArchive> _inner;
+    std::string _watchEntry;
+    i64 _watchStart, _watchEnd;
 };
 
 /// Plenty of made-up games with made-up answers, for looking at how the screens fill up.
@@ -919,8 +932,8 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
     };
 
     // A compressed copy whose data is used again far behind where it's stored, as a big game's is, installed the way a PC's copy is: kept as
-    // it's stored. The check before it's written reads each stored piece once. In the game data's order, every repeat sent the hash check
-    // back one 4 MB window and then forward again, and a 12 GB game asked for 44 GB over the USB cable.
+    // it's stored. Its game data is read once and checked as it's written. When it was checked first, in the game data's order, every repeat
+    // sent the hash check back one 4 MB window and then forward again, and a 12 GB game asked for 44 GB over the USB cable.
     auto checkedOnce = [&] {
         std::string work = root + "/checked_once";
         sys::removeTree(work);
@@ -956,7 +969,30 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             NspOutput nsp(copy, game.contentCount(), 0, true);
             TitleConverter(ConvertOptions(), keyset).build(game, nsp);
         }
-        auto counted = std::make_shared<CountingArchive>(copy);
+        // Where the game data is in the copy: which file in it, and where its section starts and ends in that file.
+        std::string dataNca;
+        i64 sectionStart = 0, sectionSize = 0, dataMiddle = 0;
+        {
+            TitleSet set(keyset);
+            auto archive = std::make_shared<FileArchive>(copy);
+            set.add(archive);
+            set.group();
+            for (auto& content : set.jobs.at(0).contents) {
+                for (int i : content.sectionsInFileOrder()) {
+                    SectionSource source = {};
+                    if (content.type != Cnmt::ContentTypeProgram || !content.sectionAt(i, source) || source.section->fsType() != NcaFsSection::FsRomFs)
+                        continue;
+                    const Archive::Entry* entry = archive->find(source.owner->name());
+                    if (!entry)
+                        continue;
+                    dataNca = entry->name;
+                    sectionStart = source.section->offset;
+                    sectionSize = source.section->size;
+                    dataMiddle = entry->offset + sectionStart + source.section->dataLevelOffset() + source.section->dataLevelSize() / 2;
+                }
+            }
+        }
+        auto counted = std::make_shared<CountingArchive>(copy, dataNca, sectionStart, sectionStart + sectionSize);
         {
             TitleSet set(keyset);
             set.add(counted);
@@ -966,11 +1002,42 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             NspOutput nsp(work + "/installed.nsp", (int)set.jobs.at(0).contents.size(), 0, true);
             TitleConverter(options, keyset).run(set.jobs.at(0), nsp);
         }
-        i64 size = sys::fileSize(copy);
-        // Once for the check and once for writing it, and the headers and tables: under three times the file.
-        report("checking a compressed copy before it's kept as it is reads each stored piece once, not again for every repeat far behind",
-               size > 0 && *counted->bytes < 3 * size,
-               format("%lld bytes asked of a %lld-byte file", (long long)counted->bytes->load(), (long long)size));
+        // Checked as it's written, in the one read. Its hash levels are read again when it's opened, which comes to little.
+        report("a compressed copy's game data kept as it is is read once, checked as it's written",
+               sectionSize > 0 && *counted->watched < sectionSize * 5 / 4,
+               format("%lld bytes asked of a %lld-byte section", (long long)counted->watched->load(), (long long)sectionSize));
+
+        // The same copy with a byte of its game data changed, installed as a PC's copy is: the job stops on it, and what was written of it
+        // goes, so the console is as it was.
+        std::string damaged = work + "/damaged.nsp";
+        {
+            Bytes bytes = readWhole(copy);
+            report("the damaged copy has a byte of its game data changed", dataMiddle > 0 && dataMiddle < (i64)bytes.size(), format("at %lld", (long long)dataMiddle));
+            if (dataMiddle > 0 && dataMiddle < (i64)bytes.size())
+                bytes[(size_t)dataMiddle] ^= 0x5A;
+            sys::File out(damaged, sys::File::Mode::Create);
+            out.write(0, bytes.data(), bytes.size());
+        }
+        SimConsole console(work + "/console", keyset);
+        std::string error;
+        try {
+            TitleSet set(keyset);
+            set.add(std::make_shared<FileArchive>(damaged));
+            set.group(true);
+            ConvertOptions options;
+            options.keepCompressed = true;
+            const TitleJob& job = set.jobs.at(0);
+            InstalledGame game = console.describe(job.main->meta.titleId);
+            game.applicationId = job.main->meta.titleId;
+            Replacer(console, work + "/journal").run(game, job, options, keyset, Storage::Sd);
+        } catch (const ToolError& e) {
+            error = e.what();
+        }
+        report("one with damaged game data stops as it's written, saying it's damaged", error.find("damaged") != std::string::npos, error);
+        std::string problem = console.checkConsistent(keyset);
+        auto stray = console.strayFiles();
+        report("and leaves nothing of it on the console", problem.empty() && stray.empty() && console.listApplications().empty(),
+               problem + (stray.empty() ? "" : "; " + stray[0]) + format("; %d games", (int)console.listApplications().size()));
         sys::removeTree(work);
     };
 

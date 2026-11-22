@@ -1477,18 +1477,17 @@ void TitleConverter::build(const ExtractedGame& game, TitleOutput& output) {
 NcaSection TitleConverter::passThrough(const SectionSource& source) {
     NcaFile& owner = *source.owner;
     const NcaFsSection& section = *source.section;
-    if (section.fsType() == NcaFsSection::FsPartition) {
+    if (section.fsType() == NcaFsSection::FsPartition)
         owner.openPfs0(section, nullptr);
-    } else if (_options.checkResult) {
-        checkImage(owner.openRomFsImage(section, nullptr), "Checking its other parts");
-    }
 
     NcaSection out;
     out.fsHeader = section.header;
     bool keepEncrypted = section.encryption() != NcaFsSection::EncryptNone;
     if (!keepEncrypted)
         out.fsHeader[4] = NcaFsSection::EncryptNone;
-    out.data = owner.openPhysical(section);
+    // Game data is checked against its hashes as it's written, in the one read that writing it takes. If it turns out damaged, the job stops
+    // and what was written of it is removed. The card is written that much for nothing, but no install has to read the whole file first.
+    out.data = _options.checkResult && section.fsType() == NcaFsSection::FsRomFs ? owner.openChecked(section) : owner.openPhysical(section);
     out.encrypted = keepEncrypted;
     out.upperIv = section.upperIv();
     return out;
