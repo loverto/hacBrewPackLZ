@@ -4720,7 +4720,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
                 person.waitUntilIdle();
                 auto s = app.snapshot();
                 report("bring back: turned down at the second game, it says the first is back", s.resultsTitle == "Not all of them came back" &&
-                       s.resultsDetail.find(format("1 of %d games are back", (int)before.size())) == 0 && s.resultsAdvice.find("Restart the console") == 0,
+                       s.resultsDetail.find(format("1 of %d games is back", (int)before.size())) == 0 && s.resultsAdvice.find("Restart the console") == 0,
                        s.resultsTitle + ": " + s.resultsDetail + " " + s.resultsAdvice);
                 report("and only that one is", console->listApplications().size() == 1);
                 person.shot("bring_back_refused");
@@ -4737,6 +4737,20 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             person.press(ButtonA);
             person.waitUntilIdle();
             report("and then every game is back as it was", recordsOf(*console) == before);
+        }
+
+        // What's installed can't be read, as with an SD card the system turns down: putting back half of a game's parts would leave it broken
+        // and off the list of missing games for good, so nothing is offered.
+        {
+            auto console = freshConsole();
+            loseTheList(*console);
+            console->partsRefused = true;
+            HostPlatform platform(root, keys, console.get());
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            report("bring back: with what's installed unreadable, nothing is offered", !askedToBringBack(person, app), app.snapshot().dialog);
+            report("and nothing changes", console->listApplications().empty());
         }
 
         // A power cut while a game was being swapped, and the list lost too: what the journal says is finished first, and the rest come back.
@@ -4804,6 +4818,10 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             u64 first = 0x0100000000100000ULL;
             console->setMeta(Storage::Nand, MetaKey{first + 0x800, 0, Cnmt::MetaPatch, 0}, blob(first));
             console->setMeta(Storage::Sd, MetaKey{first + 0x800, 131072, 0x83, 0}, blob(first));
+            // An update and a DLC left behind by something else without their game, which the home menu couldn't start.
+            u64 leftOver = 0x0100000000F00000ULL;
+            console->setMeta(Storage::Sd, MetaKey{leftOver + 0x800, 65536, Cnmt::MetaPatch, 0}, blob(leftOver));
+            console->setMeta(Storage::Sd, MetaKey{leftOver + 0x1001, 0, Cnmt::MetaAddOnContent, 0}, blob(leftOver));
 
             auto missing = missingFromHomeMenu(*console);
             size_t records = 0;
@@ -4813,7 +4831,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
                 ordered = ordered && !game.records.empty() && game.records[0].first.type == Cnmt::MetaApplication && game.records[1].first.type == Cnmt::MetaPatch &&
                           game.records[1].first.version == 65536;
             }
-            report("bring back at its most: 300 games found", missing.size() == Games, format("%d", (int)missing.size()));
+            report("bring back at its most: 300 games found, and not an update and DLC left without their game", missing.size() == Games, format("%d", (int)missing.size()));
             report("each with its game first, then its newest update, then its DLC, and nothing the home menu doesn't list",
                    ordered && records == (size_t)(Games * 2 + dlc), format("%d records for %d DLC", (int)records, dlc));
 

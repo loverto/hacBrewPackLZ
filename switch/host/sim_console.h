@@ -63,6 +63,8 @@ public:
 
     std::vector<u64> listApplications() override;
     std::vector<InstalledPart> installedParts() override;
+    /// What's installed can't be read, as with an SD card whose content list the system turns down.
+    bool partsRefused = false;
     /// The home menu's list turns down being changed from the Nth time on, as a damaged one does. Zero means it never does.
     void refuseRecordsFrom(int asked) {
         _recordsAsked = 0;

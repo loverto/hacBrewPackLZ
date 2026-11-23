@@ -2238,7 +2238,7 @@ void App::bringBack(const std::vector<MissingGame>& games) {
         finishJob("Finished", total == 1 ? std::string("The game is back on the home menu.") : format("All %d games are back on the home menu.", total), "");
     else
         finishJob(back == 0 ? "Not brought back" : "Not all of them came back",
-                  format("%d of %d games are back on the home menu. The console turned down the next one.", back, total),
+                  format("%d of %d games %s back on the home menu. The console turned down the next one.", back, total, back == 1 ? "is" : "are"),
                   "Restart the console, then open the app again to bring back the rest. The Log says what the console answered.");
 }
 

@@ -286,6 +286,8 @@ std::vector<u64> SimConsole::listApplications() {
 
 std::vector<InstalledPart> SimConsole::installedParts() {
     tick();
+    if (partsRefused)
+        throw ToolError("Couldn't read what's installed on the SD card (2005-0002)");
     std::vector<InstalledPart> parts;
     for (Storage storage : {Storage::Nand, Storage::Sd}) {
         for (auto& entry : sys::list(storageFolder(storage) + "/metas")) {

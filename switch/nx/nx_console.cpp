@@ -483,10 +483,9 @@ public:
                     break;
                 keys.resize((size_t)total);
             }
-            if (R_FAILED(rc)) {
-                sink().message(format("Couldn't read what's installed on %s (%s)", storageName(storage), codeOf(rc).c_str()));
-                continue;
-            }
+            // Half of what's installed would put games back with half their parts, so nothing is put back without all of it.
+            if (R_FAILED(rc))
+                throw ToolError(format("Couldn't read what's installed on %s (%s)", storageName(storage), codeOf(rc).c_str()));
             for (s32 i = 0; i < written && i < (s32)keys.size(); i++) {
                 const NcmApplicationContentMetaKey& found = keys[(size_t)i];
                 InstalledPart part;

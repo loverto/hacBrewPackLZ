@@ -1684,6 +1684,7 @@ void App::askToBringBack() {
                 _jobTitle = "Bringing games back";
                 _jobDetail.clear();
                 _jobIcon = nullptr;
+                _jobTile = Color{};
             }
             _screen = Screen::Job;
             runInBackground(JobKind::Fixing, [this, games] { bringBack(games); });

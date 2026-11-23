@@ -117,8 +117,8 @@ public:
 
     /// The games on the home menu's list, which is the console's own record of what's installed.
     virtual std::vector<u64> listApplications() = 0;
-    /// Everything installed on the console's own storage and the SD card, from the content list each keeps beside the home menu's. A
-    /// storage whose list can't be read adds nothing.
+    /// Everything installed on the console's own storage and the SD card, from the content list each keeps beside the home menu's. Throws if
+    /// either list is there but can't be read.
     virtual std::vector<InstalledPart> installedParts() { return {}; }
     /// The games on the game card that's in, as the system has them while it's in: each can be read like an installed game, through its
     /// records on Storage::GameCard, and installed from there, but nothing on the card can be changed. None without a card.
@@ -219,6 +219,7 @@ struct MissingGame {
 };
 
 /// The games installed on the console or the SD card that aren't on the home menu's list, as when that list was damaged and made afresh.
+/// Only games installed themselves count: an update or DLC left behind without its game isn't something the home menu could start.
 std::vector<MissingGame> missingFromHomeMenu(ConsoleApi& console);
 
 }  // namespace hbp

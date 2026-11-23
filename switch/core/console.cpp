@@ -1017,7 +1017,7 @@ std::vector<MissingGame> missingFromHomeMenu(ConsoleApi& console) {
     std::map<u64, std::vector<InstalledPart>> byGame;
     for (auto& part : console.installedParts()) {
         u8 type = part.key.type;
-        bool listable = type == Cnmt::MetaApplication || type == Cnmt::MetaPatch || type == Cnmt::MetaAddOnContent || type == Cnmt::MetaDataPatch;
+        bool listable = type == Cnmt::MetaApplication || type == Cnmt::MetaPatch || type == Cnmt::MetaAddOnContent;
         if (listable && part.applicationId != 0 && !onMenu.count(part.applicationId))
             byGame[part.applicationId].push_back(part);
     }
@@ -1034,6 +1034,8 @@ std::vector<MissingGame> missingFromHomeMenu(ConsoleApi& console) {
                 return a.key.version > b.key.version;
             return a.storage > b.storage;
         });
+        if (parts[0].key.type != Cnmt::MetaApplication)
+            continue;
         MissingGame game;
         game.applicationId = application;
         for (auto& part : parts) {

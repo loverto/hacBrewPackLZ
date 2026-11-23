@@ -25,7 +25,6 @@ constexpr u8 ContentTypeDeltaFragment = 6;
 constexpr u8 MetaApplication = 0x80;
 constexpr u8 MetaPatch = 0x81;
 constexpr u8 MetaAddOnContent = 0x82;
-constexpr u8 MetaDataPatch = 0x84;
 
 /// In a content meta's attributes: a base game cut down to what its update reads from it, which only works with that update.
 constexpr u8 AttributeCompacted = 0x04;
