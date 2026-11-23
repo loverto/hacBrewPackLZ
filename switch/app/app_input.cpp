@@ -196,6 +196,14 @@ void App::showWhatsWaiting() {
         return;
     }
 
+    // Installed games the home menu has lost from its list, asked about once each time the app opens, as soon as they're found.
+    if (_screen == Screen::Main && !_missingAsked && _missingLooked) {
+        _missingAsked = true;
+        askToBringBack();
+        if (_dialog)
+            return;
+    }
+
     // Asked once, when it first matters: whether to delete files kept once they're installed.
     if (_screen == Screen::Results) {
         offerToDeleteInstalled();

@@ -792,6 +792,7 @@ void App::workPlannedFor(const Row& row, JobKind kind, i64 (&planned)[2]) const 
 void App::prepareJob(const std::vector<std::string>& keys, JobKind kind) {
     sys::Lock lock(_mutex);
     _results.clear();
+    _resultsEmptyTitle = "Nothing was changed";
     _jobKeys = keys;
     _freeBefore[0] = _freeSd;
     _freeBefore[1] = _freeNand;
@@ -2201,6 +2202,44 @@ void App::fixMarks(const std::vector<std::string>& keys) {
             logLine(format("%016llx can't be read: %s", (unsigned long long)application, e.what()));
         }
     }
+}
+
+void App::bringBack(const std::vector<MissingGame>& games) {
+    double started = sys::now();
+    const char* label = "Putting them back on the home menu";
+    int total = (int)games.size(), back = 0;
+    std::set<u64> broughtBack;
+    for (auto& game : games) {
+        {
+            sys::Lock lock(_mutex);
+            _jobIndex = back + 1;
+        }
+        sink().progress(label, back, total, 0);
+        // Each is one change to the console's list, so a power cut leaves the rest to be found missing next time.
+        try {
+            _console->setRecords(game.applicationId, game.records);
+        } catch (const ToolError& e) {
+            logLine(format("The console turned down putting %016llx back on the home menu: %s", (unsigned long long)game.applicationId, e.what()));
+            break;
+        }
+        broughtBack.insert(game.applicationId);
+        back++;
+    }
+    sink().progress(label, back, total, 0);
+    logLine(format("%d of %d games put back on the home menu in %s", back, total, formatElapsed(sys::now() - started).c_str()));
+    {
+        sys::Lock lock(_mutex);
+        _missing.erase(std::remove_if(_missing.begin(), _missing.end(), [&](const MissingGame& game) { return broughtBack.count(game.applicationId) > 0; }), _missing.end());
+        _resultsEmptyTitle = "Only the home menu's list changed";
+    }
+    // The list of installed games is the home menu's, so it's looked through again to show them.
+    _scanned[TabInstalled] = false;
+    if (back == total)
+        finishJob("Finished", total == 1 ? std::string("The game is back on the home menu.") : format("All %d games are back on the home menu.", total), "");
+    else
+        finishJob(back == 0 ? "Not brought back" : "Not all of them came back",
+                  format("%d of %d games are back on the home menu. The console turned down the next one.", back, total),
+                  "Restart the console, then open the app again to bring back the rest. The Log says what the console answered.");
 }
 
 /// The folder of an extracted game, a file at a time, as with thousands of them, all at once would look like it had got stuck.

@@ -4617,6 +4617,228 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         startOver(root);
     };
 
+    // The home menu's list of installed games lost, as when the console found it damaged and made it afresh, with every game still installed.
+    // The app finds them, says how many, and puts each back on the list with its update and DLC, as installing it did.
+    auto bringBackTest = [&] {
+        using Records = std::vector<std::tuple<u64, u32, int, int>>;
+        auto recordsOf = [](SimConsole& console) {
+            std::map<u64, Records> all;
+            for (u64 application : console.listApplications()) {
+                for (auto& record : console.records(application))
+                    all[application].emplace_back(record.first.id, record.first.version, (int)record.first.type, (int)record.second);
+                std::sort(all[application].begin(), all[application].end());
+            }
+            return all;
+        };
+        auto loseTheList = [&](SimConsole& console) {
+            for (u64 application : console.listApplications())
+                console.setRecords(application, {});
+        };
+        // Whatever else is said as it opens goes first, such as what a power cut left, each a moment after the one before is closed. So this is
+        // what's asked once it's open and idle, if it is asked: nothing more said for a few seconds means nothing more to say.
+        auto askedToBringBack = [&](Person& person, App& app) {
+            person.waitUntilIdle();
+            for (int i = 0; i < 8; i++) {
+                if (!person.waitFor([&] { return !app.snapshot().dialog.empty(); }, 5))
+                    return false;
+                std::string title = app.snapshot().dialog;
+                if (title == "Games missing from the home menu" || title == "Missing from the home menu")
+                    return true;
+                person.press(ButtonB);
+            }
+            return false;
+        };
+        auto installedRows = [](App& app) {
+            int rows = 0;
+            for (auto& row : app.snapshot().all)
+                rows += row.tab == 0 ? 1 : 0;
+            return rows;
+        };
+
+        // Nothing missing: nothing asked.
+        {
+            auto console = freshConsole();
+            HostPlatform platform(root, keys, console.get());
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            report("bring back: with every game on the home menu, nothing is asked", !askedToBringBack(person, app), app.snapshot().dialog);
+        }
+
+        // The list lost: asked, Not now changes nothing and it's asked again next time, and then every game comes back as it was.
+        {
+            auto console = freshConsole();
+            auto before = recordsOf(*console);
+            loseTheList(*console);
+            {
+                HostPlatform platform(root, keys, console.get());
+                App app(platform);
+                app.start();
+                Person person(app, shots);
+                bool asked = askedToBringBack(person, app);
+                std::string text = app.snapshot().dialogText;
+                report("bring back: with the home menu's list lost, it asks", asked, app.snapshot().dialog);
+                report("and says how many games", text.find(format("%d games are installed, but the home menu doesn't show them", (int)before.size())) != std::string::npos, text);
+                person.shot("bring_back_asked");
+                person.press(ButtonB);
+                person.settle();
+                report("Not now changes nothing", console->listApplications().empty());
+            }
+            HostPlatform platform(root, keys, console.get());
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            report("and opened again, it asks again", askedToBringBack(person, app), app.snapshot().dialog);
+            person.press(ButtonA);
+            person.waitUntilIdle();
+            report("bringing them back finishes", app.snapshot().resultsTitle == "Finished" && app.snapshot().resultsDetail == format("All %d games are back on the home menu.", (int)before.size()),
+                   app.snapshot().resultsTitle + ": " + app.snapshot().resultsDetail);
+            person.shot("bring_back_done");
+            auto after = recordsOf(*console);
+            report("every game's list is as installing it left it: the game, its update and DLC, each where it is", after == before && !before.empty(),
+                   format("%d games before, %d after", (int)before.size(), (int)after.size()));
+            healthy(*console, "brought back");
+            person.press(ButtonB);
+            person.waitUntilIdle();
+            person.settle();
+            report("and they're on the list of installed games again", installedRows(app) == (int)before.size(), format("%d rows", installedRows(app)));
+        }
+
+        // The console turns one down: those before it stay back, it says so plainly, and next time the rest come back.
+        {
+            auto console = freshConsole();
+            auto before = recordsOf(*console);
+            loseTheList(*console);
+            console->refuseRecordsFrom(2);
+            {
+                HostPlatform platform(root, keys, console.get());
+                App app(platform);
+                app.start();
+                Person person(app, shots);
+                askedToBringBack(person, app);
+                person.press(ButtonA);
+                person.waitUntilIdle();
+                auto s = app.snapshot();
+                report("bring back: turned down at the second game, it says the first is back", s.resultsTitle == "Not all of them came back" &&
+                       s.resultsDetail.find(format("1 of %d games are back", (int)before.size())) == 0 && s.resultsAdvice.find("Restart the console") == 0,
+                       s.resultsTitle + ": " + s.resultsDetail + " " + s.resultsAdvice);
+                report("and only that one is", console->listApplications().size() == 1);
+                person.shot("bring_back_refused");
+            }
+            console->refuseRecordsFrom(0);
+            HostPlatform platform(root, keys, console.get());
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            bool asked = askedToBringBack(person, app);
+            int rest = (int)before.size() - 1;
+            report("opened again, it asks about the rest", asked && app.snapshot().dialogText.find(rest == 1 ? std::string("A game is installed") : format("%d games are installed", rest)) == 0,
+                   app.snapshot().dialog + ": " + app.snapshot().dialogText);
+            person.press(ButtonA);
+            person.waitUntilIdle();
+            report("and then every game is back as it was", recordsOf(*console) == before);
+        }
+
+        // A power cut while a game was being swapped, and the list lost too: what the journal says is finished first, and the rest come back.
+        {
+            auto console = freshConsole();
+            {
+                HostPlatform platform(root, keys, console.get());
+                App app(platform);
+                app.start();
+                Person person(app, shots);
+                person.waitUntilIdle();
+                person.press(ButtonX);
+                person.press(ButtonA);
+                person.waitFor([&] { return app.snapshot().label.find("Swapping") == 0 || !app.busy(); }, 1200);
+                console->losePowerAt(1);
+                person.waitUntilIdle();
+            }
+            console->losePowerAt(0);
+            report("bring back: a power cut while swapping leaves a journal", sys::exists(root + "/data/journal/journal.txt"));
+            loseTheList(*console);
+            auto restarted = std::make_unique<SimConsole>(consoleFolder, keyset);
+            appearance(*restarted);
+            HostPlatform platform(root, keys, restarted.get());
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            bool asked = askedToBringBack(person, app);
+            report("after the journal is dealt with, it asks", asked, app.snapshot().dialog);
+            person.press(ButtonA);
+            person.waitUntilIdle();
+            report("and brings them back", app.snapshot().resultsTitle == "Finished", app.snapshot().resultsTitle + ": " + app.snapshot().resultsDetail);
+            healthy(*restarted, "brought back after a power cut");
+            size_t installed = 0;
+            std::set<u64> games;
+            for (auto& part : restarted->installedParts())
+                games.insert(part.applicationId);
+            installed = games.size();
+            report("every installed game is on the home menu", restarted->listApplications().size() == installed && installed > 0,
+                   format("%d listed, %d installed", (int)restarted->listApplications().size(), (int)installed));
+        }
+
+        // At its most: 300 games, each with an update, every tenth with 50 DLC, an older update left behind beside a newer one, and a part the
+        // home menu never lists. Only what the console's content lists hold matters here, so the parts are made up.
+        {
+            sys::removeTree(consoleFolder);
+            wipeData(root);
+            auto console = std::make_unique<SimConsole>(consoleFolder, keyset);
+            auto blob = [](u64 first) {
+                Bytes b(8 + 0x10, 0);
+                wr16(b.data(), 0x10);
+                wr64(b.data() + 8, first);
+                return b;
+            };
+            constexpr int Games = 300;
+            int dlc = 0;
+            for (int i = 0; i < Games; i++) {
+                u64 application = 0x0100000000100000ULL + (u64)i * 0x2000;
+                Storage where = i % 2 ? Storage::Nand : Storage::Sd;
+                console->setMeta(where, MetaKey{application, 0, Cnmt::MetaApplication, 0}, blob(application + 0x800));
+                console->setMeta(Storage::Sd, MetaKey{application + 0x800, 65536, Cnmt::MetaPatch, 0}, blob(application));
+                int count = i % 10 == 0 ? 50 : 2;
+                for (int d = 1; d <= count; d++, dlc++)
+                    console->setMeta(where, MetaKey{application + 0x1000 + (u64)d, 0, Cnmt::MetaAddOnContent, 0}, blob(application));
+            }
+            u64 first = 0x0100000000100000ULL;
+            console->setMeta(Storage::Nand, MetaKey{first + 0x800, 0, Cnmt::MetaPatch, 0}, blob(first));
+            console->setMeta(Storage::Sd, MetaKey{first + 0x800, 131072, 0x83, 0}, blob(first));
+
+            auto missing = missingFromHomeMenu(*console);
+            size_t records = 0;
+            bool ordered = true;
+            for (auto& game : missing) {
+                records += game.records.size();
+                ordered = ordered && !game.records.empty() && game.records[0].first.type == Cnmt::MetaApplication && game.records[1].first.type == Cnmt::MetaPatch &&
+                          game.records[1].first.version == 65536;
+            }
+            report("bring back at its most: 300 games found", missing.size() == Games, format("%d", (int)missing.size()));
+            report("each with its game first, then its newest update, then its DLC, and nothing the home menu doesn't list",
+                   ordered && records == (size_t)(Games * 2 + dlc), format("%d records for %d DLC", (int)records, dlc));
+
+            HostPlatform platform(root, keys, console.get());
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            bool asked = askedToBringBack(person, app);
+            report("the app asks about all 300", asked && app.snapshot().dialogText.find("300 games are installed") == 0, app.snapshot().dialogText);
+            person.press(ButtonA);
+            person.waitUntilIdle();
+            report("and brings all 300 back", app.snapshot().resultsDetail == "All 300 games are back on the home menu." && console->listApplications().size() == Games,
+                   app.snapshot().resultsDetail);
+            person.shot("bring_back_300");
+            sys::removeTree(consoleFolder);
+        }
+        startOver(root);
+    };
+
+    if (getenv("HBP_TEST_ONLY_BACK")) {
+        bringBackTest();
+        printf("%d passed, %d failed\n", g_passes, g_failures);
+        return g_failures > 0 ? 1 : 0;
+    }
+
     if (getenv("HBP_TEST_ONLY_CARD")) {
         gameCardTest();
         printf("%d passed, %d failed\n", g_passes, g_failures);
@@ -5526,6 +5748,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
     }
     refusedAtStart();
     goneFromConsole();
+    bringBackTest();
     savedUnderAFreeName();
     namedByTicks();
     renamedFiles();

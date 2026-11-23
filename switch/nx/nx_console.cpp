@@ -466,6 +466,42 @@ public:
 
     SourcePtr openContent(Storage storage, const ContentId& id, i64 size) override { return std::make_shared<NxContent>(*_reader, readableStorage(storage), storage, id, size); }
 
+    std::vector<InstalledPart> installedParts() override {
+        sys::giveWay();
+        std::vector<InstalledPart> parts;
+        for (Storage storage : {Storage::Nand, Storage::Sd}) {
+            auto& side = _sides[indexOf(storage)];
+            if (!side.databaseOpen)
+                continue;
+            // The console says how many there are along with as many as there's room for, so asking again with room for them all gets the rest.
+            std::vector<NcmApplicationContentMetaKey> keys(1024);
+            s32 total = 0, written = 0;
+            Result rc = 0;
+            for (int asked = 0; asked < 2; asked++) {
+                rc = ncmContentMetaDatabaseListApplication(&side.database, &total, &written, keys.data(), (s32)keys.size(), NcmContentMetaType_Unknown);
+                if (R_FAILED(rc) || total <= (s32)keys.size())
+                    break;
+                keys.resize((size_t)total);
+            }
+            if (R_FAILED(rc)) {
+                sink().message(format("Couldn't read what's installed on %s (%s)", storageName(storage), codeOf(rc).c_str()));
+                continue;
+            }
+            for (s32 i = 0; i < written && i < (s32)keys.size(); i++) {
+                const NcmApplicationContentMetaKey& found = keys[(size_t)i];
+                InstalledPart part;
+                part.key.id = found.key.id;
+                part.key.version = found.key.version;
+                part.key.type = found.key.type;
+                part.key.installType = found.key.install_type;
+                part.storage = storage;
+                part.applicationId = found.application_id;
+                parts.push_back(part);
+            }
+        }
+        return parts;
+    }
+
     std::vector<u64> cardApplications() override {
         std::vector<u64> list;
         if (!openCard())

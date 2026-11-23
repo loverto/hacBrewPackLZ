@@ -284,6 +284,30 @@ std::vector<u64> SimConsole::listApplications() {
     return list;
 }
 
+std::vector<InstalledPart> SimConsole::installedParts() {
+    tick();
+    std::vector<InstalledPart> parts;
+    for (Storage storage : {Storage::Nand, Storage::Sd}) {
+        for (auto& entry : sys::list(storageFolder(storage) + "/metas")) {
+            unsigned long long id;
+            unsigned version;
+            int type;
+            if (sscanf(entry.name.c_str(), "%llx_%u_%d", &id, &version, &type) != 3)
+                continue;
+            InstalledPart part;
+            part.key.id = id;
+            part.key.version = version;
+            part.key.type = (u8)type;
+            part.storage = storage;
+            // As the console's content list has it: a game is its own, and an update or DLC names its game first thing after the header.
+            Bytes blob = readAll(metaPath(storage, part.key));
+            part.applicationId = type == Cnmt::MetaApplication ? id : blob.size() >= 16 ? rd64(blob.data() + 8) : 0;
+            parts.push_back(part);
+        }
+    }
+    return parts;
+}
+
 InstalledGame SimConsole::describe(u64 applicationId) {
     tick();
     InstalledGame game;
@@ -434,6 +458,8 @@ void SimConsole::removeMeta(Storage storage, const MetaKey& key) {
 
 void SimConsole::setRecords(u64 applicationId, const std::vector<std::pair<MetaKey, Storage>>& list) {
     tick();
+    if (_refuseRecordsFrom > 0 && ++_recordsAsked >= _refuseRecordsFrom)
+        throw ToolError("Couldn't tell the home menu about the new copy (2002-3005)");
     std::string text;
     for (auto& record : list)
         text += format("%016llx %u %d %d\n", (unsigned long long)record.first.id, record.first.version, record.first.type, (int)record.second);

@@ -1010,6 +1010,10 @@ private:
     void askToFixMarks();
     /// Takes that off each game's record, and tells the console the version there is the one to start.
     void fixMarks(const std::vector<std::string>& keys);
+    /// Installed games the home menu has lost from its list: says how many, and offers to put them back on it.
+    void askToBringBack();
+    /// Puts each back on the home menu's list, with its update and DLC, as an install does. Stops at the first the console turns down.
+    void bringBack(const std::vector<MissingGame>& games);
     /// What that comes to for a game: an update newer than the copy is to be made part of it, and one that isn't blocks it.
     void judgeUpdateOver(InstalledGame& game);
     /// Throws, saying what it takes, if an update to be made part of a game installed as a copy this compressed doesn't fit it.
@@ -1531,6 +1535,8 @@ private:
     std::string _resultsDetail;
     /// What to do about what stopped a job before it got to any game, said under "Nothing was changed".
     std::string _resultsAdvice;
+    /// What the results say where the list of games would be, when a job has none.
+    std::string _resultsEmptyTitle = "Nothing was changed";
     i64 _freeSd = -1, _totalSd = 0, _freeNand = -1, _totalNand = 0, _freeUsb = -1, _totalUsb = 0;
     /// What went wrong that nothing was expecting, which gets shown, as there may be no log to look at.
     std::string _unexpected;
@@ -1602,6 +1608,11 @@ private:
     bool _saveProblemShown = false;
     /// What happened last time that's worth saying, such as a job a power cut interrupted.
     std::vector<std::string> _notes;
+    /// Installed games missing from the home menu's list, found the first time the installed games are looked through, once what the last job
+    /// left is dealt with. Asked about once each time the app opens.
+    std::vector<MissingGame> _missing;
+    std::atomic<bool> _missingLooked{false};
+    bool _missingAsked = false;
 
     // What's on the screen
     Screen _screen = Screen::Main;

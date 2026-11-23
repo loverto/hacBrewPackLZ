@@ -2057,7 +2057,7 @@ void App::drawResults(Canvas& c) {
     Rect card{Margin, top, ScreenW - Margin * 2, FooterY - 20 - top};
     int count = (int)_results.size();
     if (count == 0) {
-        drawEmpty(c, "Nothing was changed", _resultsAdvice, false);
+        drawEmpty(c, _resultsEmptyTitle, _resultsAdvice, false);
     } else {
         c.fillRound(card, 16, t.card);
         int done = 0, failed = 0;

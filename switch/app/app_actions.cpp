@@ -1651,6 +1651,50 @@ void App::askToFixMarks() {
     _dirty = true;
 }
 
+/// Games whose files are all still installed but which the home menu no longer lists, as after the console's own list was damaged and made
+/// afresh. Putting them back on the list is all they need.
+void App::askToBringBack() {
+    int count;
+    {
+        sys::Lock lock(_mutex);
+        count = (int)_missing.size();
+    }
+    if (count == 0)
+        return;
+    bool one = count == 1;
+    auto dialog = std::make_unique<Dialog>();
+    dialog->title = one ? std::string("Missing from the home menu") : std::string("Games missing from the home menu");
+    dialog->paragraphs.push_back(one ? std::string("A game is installed, but the home menu doesn't show it.")
+                                     : format("%d games are installed, but the home menu doesn't show them.", count));
+    dialog->paragraphs.push_back(one ? "Bringing it back puts it on the home menu again, with its update and DLC. Its files stay as they are."
+                                     : "Bringing them back puts each one on the home menu again, with its update and DLC. Their files stay as they are.");
+    dialog->choices.push_back({"Not now", nullptr});
+    dialog->choices.push_back({one ? "Bring it back" : "Bring them back", [this] {
+        doWhenFree([this] {
+            std::vector<MissingGame> games;
+            {
+                sys::Lock lock(_mutex);
+                games = _missing;
+                _results.clear();
+                _jobKeys.clear();
+                _jobCount = (int)games.size();
+                _jobIndex = 0;
+                _jobSteps.clear();
+                _jobStep = -1;
+                _jobTitle = "Bringing games back";
+                _jobDetail.clear();
+                _jobIcon = nullptr;
+            }
+            _screen = Screen::Job;
+            runInBackground(JobKind::Fixing, [this, games] { bringBack(games); });
+        });
+    }});
+    dialog->cancelChoice = 0;
+    dialog->focus = 1;
+    _dialog = std::move(dialog);
+    _dirty = true;
+}
+
 // -------------------------------------------------------------------------------------------------------------------
 // The + menu
 

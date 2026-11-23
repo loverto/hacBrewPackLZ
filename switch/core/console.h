@@ -104,11 +104,22 @@ struct VersionFigures {
     u32 required = 0;
 };
 
+/// A game, update or DLC as the content list of the storage it's installed on has it, with the game it goes with.
+struct InstalledPart {
+    MetaKey key;
+    Storage storage = Storage::None;
+    u64 applicationId = 0;
+};
+
 class ConsoleApi {
 public:
     virtual ~ConsoleApi() = default;
 
+    /// The games on the home menu's list, which is the console's own record of what's installed.
     virtual std::vector<u64> listApplications() = 0;
+    /// Everything installed on the console's own storage and the SD card, from the content list each keeps beside the home menu's. A
+    /// storage whose list can't be read adds nothing.
+    virtual std::vector<InstalledPart> installedParts() { return {}; }
     /// The games on the game card that's in, as the system has them while it's in: each can be read like an installed game, through its
     /// records on Storage::GameCard, and installed from there, but nothing on the card can be changed. None without a card.
     virtual std::vector<u64> cardApplications() { return {}; }
@@ -199,5 +210,15 @@ private:
 
 /// The content meta as the console's database holds it, made from the one in a title.
 Bytes installMetaFrom(const ContentMeta& rebuilt, const NcaInfo& metaNca);
+
+/// A game still installed that the home menu's list has lost, with what puts it back: its parts and where each is, the game first, then
+/// its update and DLC.
+struct MissingGame {
+    u64 applicationId = 0;
+    std::vector<std::pair<MetaKey, Storage>> records;
+};
+
+/// The games installed on the console or the SD card that aren't on the home menu's list, as when that list was damaged and made afresh.
+std::vector<MissingGame> missingFromHomeMenu(ConsoleApi& console);
 
 }  // namespace hbp

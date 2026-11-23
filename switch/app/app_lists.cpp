@@ -339,6 +339,22 @@ void App::scanInstalled() {
 
     auto list = _console->listApplications();
     updateFreeSpace();
+    // Games the home menu's list has lost, as when it was damaged and made afresh, are looked for once, after a swap the last job left half
+    // done is finished: that game gets its own list back then, from the journal.
+    if (_journalChecked && !_missingLooked) {
+        try {
+            auto missing = missingFromHomeMenu(*_console);
+            if (missing.size() == 1)
+                logLine(format("%016llx is installed but isn't on the home menu", (unsigned long long)missing[0].applicationId));
+            else if (!missing.empty())
+                logLine(format("%d installed games aren't on the home menu", (int)missing.size()));
+            sys::Lock lock(_mutex);
+            _missing = std::move(missing);
+        } catch (const ToolError& e) {
+            logLine(std::string("Couldn't look for installed games missing from the home menu: ") + e.what());
+        }
+        _missingLooked = true;
+    }
     std::set<std::string> present;
     for (u64 id : list)
         present.insert(format("%016llx", (unsigned long long)id));

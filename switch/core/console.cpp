@@ -1011,4 +1011,39 @@ std::vector<std::string> Replacer::recover() {
     return done;
 }
 
+std::vector<MissingGame> missingFromHomeMenu(ConsoleApi& console) {
+    auto listed = console.listApplications();
+    std::set<u64> onMenu(listed.begin(), listed.end());
+    std::map<u64, std::vector<InstalledPart>> byGame;
+    for (auto& part : console.installedParts()) {
+        u8 type = part.key.type;
+        bool listable = type == Cnmt::MetaApplication || type == Cnmt::MetaPatch || type == Cnmt::MetaAddOnContent || type == Cnmt::MetaDataPatch;
+        if (listable && part.applicationId != 0 && !onMenu.count(part.applicationId))
+            byGame[part.applicationId].push_back(part);
+    }
+    std::vector<MissingGame> missing;
+    for (auto& [application, parts] : byGame) {
+        // The game, then its update, then its DLC, as an install lists them. Where an older version of a part was left behind beside a newer
+        // one, only the newer goes back, as the home menu has one of each.
+        std::sort(parts.begin(), parts.end(), [](const InstalledPart& a, const InstalledPart& b) {
+            if (a.key.type != b.key.type)
+                return a.key.type < b.key.type;
+            if (a.key.id != b.key.id)
+                return a.key.id < b.key.id;
+            if (a.key.version != b.key.version)
+                return a.key.version > b.key.version;
+            return a.storage > b.storage;
+        });
+        MissingGame game;
+        game.applicationId = application;
+        for (auto& part : parts) {
+            bool sameAsLast = !game.records.empty() && game.records.back().first.id == part.key.id && game.records.back().first.type == part.key.type;
+            if (!sameAsLast)
+                game.records.emplace_back(part.key, part.storage);
+        }
+        missing.push_back(std::move(game));
+    }
+    return missing;
+}
+
 }  // namespace hbp

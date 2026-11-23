@@ -62,6 +62,12 @@ public:
     std::vector<std::string> strayFiles();
 
     std::vector<u64> listApplications() override;
+    std::vector<InstalledPart> installedParts() override;
+    /// The home menu's list turns down being changed from the Nth time on, as a damaged one does. Zero means it never does.
+    void refuseRecordsFrom(int asked) {
+        _recordsAsked = 0;
+        _refuseRecordsFrom = asked;
+    }
     InstalledGame describe(u64 applicationId) override;
     void readControl(InstalledGame& game) override;
     SourcePtr openContent(Storage storage, const ContentId& id, i64 size) override;
@@ -134,6 +140,8 @@ private:
     i64 _lowest[2] = {INT64_MAX, INT64_MAX};
     int _freeAsked = 0;
     int _refuseFreeFrom = 0;
+    int _recordsAsked = 0;
+    int _refuseRecordsFrom = 0;
     int _nextPlaceholder = 1;
     std::vector<Bytes> _tickets;
     std::vector<MetaKey> _unanswered;
