@@ -2,6 +2,10 @@
 
 Newest first. Each release's page on [GitLab](https://gitlab.com/ismaellozanoperezserrano/hacbrewpacklz/-/releases) has its downloads.
 
+## 1.5.4
+
+- Switch: when games are installed but missing from the home menu, as after the console's list of them was damaged and made again, the app says how many, and **Bring them back** puts each one back with its update and DLC.
+
 ## 1.5.3, 2026-11-23
 
 - Writing never fills the SD card or a disk: it stops with 64 MB still free, and the game stays as it was.
