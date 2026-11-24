@@ -6,7 +6,7 @@ Newest first. Each release's page on [GitLab](https://gitlab.com/ismaellozanoper
 
 - Switch: while it works, the app always leaves 2% of the SD card and of the console's memory free, so neither ever fills up. With emuMMC the console's own memory is on that card too.
 - Switch: when something it has just written comes back damaged, the whole job stops there and says to check the card, as going on would only write more to a failing card.
-- Switch: on a console started from emuMMC, the first job says the console's memory is on the SD card, and to back it up with Hekate first.
+- Switch: on a console started from emuMMC, the first job that writes to the SD card says the console's memory is on the SD card, and to back it up with Hekate first.
 - Switch: if the console turns down a game's new home menu entry, the old one goes back, so the game stays on the home menu. A swap cut short whose new copy has since gone keeps the old copy.
 - Switch: the last time's log is kept as `log before.txt`, and a report has the end of it.
 
