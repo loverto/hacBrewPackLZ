@@ -398,6 +398,7 @@ void App::start() {
     logLine(_platform.aboutSystem());
     logFolder(_platform.dataFolder());
     logFolder(_platform.backupFolder());
+    clearCardCheckLeftovers();
 
     _memoryLimited = _platform.memoryIsLimited();
     watchMemory();
@@ -527,6 +528,7 @@ void App::runInBackground(JobKind kind, std::function<void()> work) {
                 noteUnexpected("Something other than a usual error");
             }
             _scanningTab = -1;
+            keepingTheLeast = false;
             _jobKind = JobKind::None;
             _workerRunning = false;
             _dirty = true;

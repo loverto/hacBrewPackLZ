@@ -5,9 +5,23 @@
 #include <cstring>
 
 #include "app.h"
+#include "../core/cardcheck.h"
 
 namespace hbp {
 namespace app {
+
+/// The card check's pieces: as the check has them, or small for the tests (HBP_TEST_CARD_FILE).
+CardCheckSizes cardCheckSizes();
+
+/// About how long something takes, in words for a question before it starts.
+inline std::string aboutHowLong(double seconds) {
+    int minutes = std::max(1, (int)(seconds / 60 + 0.5));
+    if (minutes == 1)
+        return "a minute";
+    if (minutes < 60)
+        return format("%d minutes", minutes);
+    return format("%d h %d min", minutes / 60, minutes % 60);
+}
 
 const int MinSavingChoices[] = {0, 5, 10, 15, 20, 25, 30, 40, 50};
 

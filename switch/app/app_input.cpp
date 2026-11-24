@@ -225,7 +225,7 @@ void App::catchUpWithDrives() {
     _drivesChanged = _platform.drivesChanged() || _drivesChanged;
     JobKind running = _jobKind;
     bool jobRunning = running == JobKind::Compressing || running == JobKind::Extracting || running == JobKind::Checking || running == JobKind::Removing || running == JobKind::Fixing ||
-                      running == JobKind::Renaming;
+                      running == JobKind::Renaming || running == JobKind::CardCheck;
     if (!_drivesChanged || jobRunning)
         return;
     _drivesChanged = false;
@@ -258,7 +258,7 @@ void App::catchUpWithPcs() {
     }
     JobKind running = _jobKind;
     bool jobRunning = running == JobKind::Compressing || running == JobKind::Extracting || running == JobKind::Checking || running == JobKind::Removing || running == JobKind::Fixing ||
-                      running == JobKind::Renaming;
+                      running == JobKind::Renaming || running == JobKind::CardCheck;
     if (!_pcsChanged || jobRunning)
         return;
     _pcsChanged = false;

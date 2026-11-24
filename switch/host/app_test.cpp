@@ -23,6 +23,7 @@
 
 #include "../app/app.h"
 #include "../app/app_internal.h"
+#include "../core/cardcheck.h"
 #include "../core/remote.h"
 #include "app_test_support.h"
 #include "sim_console.h"
@@ -3132,7 +3133,8 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         // Room for the game, and not for the copy as well.
         // The pretend card is 64 GB, of which 2% always stays free.
         i64 needed = roomy.output + roomToKeepOn(64LL << 30) + streams;
-        Asked tight = ask("solid_no_room_for_copy", needed - streams / 2, false);
+        // Short even keeping 64 MB, so there's no going on anyway.
+        Asked tight = ask("solid_no_room_for_copy", roomy.output + RoomToKeep + streams / 2, false);
         report("without room for the copy as well, that's said before anything starts, and that it's for the copy",
                tight.question.rfind("There isn't enough room", 0) == 0 && tight.question.find("the SD card") != std::string::npos &&
                    tight.question.find("room for a temporary copy") != std::string::npos,
@@ -3418,85 +3420,346 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         _putenv_s("HBP_TEST_REFUSE", "");
     };
 
-    // A console that runs from emuMMC keeps its own memory on the SD card: before the first job that writes, a note says so, with a backup as
-    // what to do. Not now starts nothing; Start runs the job and it isn't said again. A console on sysMMC never sees it.
+    // A console that runs from emuMMC is told nothing before a job (the owner, 2026-11-24, after a note was tried): Help says it instead.
     auto emummcNote = [&] {
-        const std::string Note = "Your console's memory is on this SD card";
-        std::string settingsHere = root + "/data/settings.txt";
-        // Both notes forgotten: this one and "First time on this console?".
-        auto forgetNote = [&] {
-            std::string text = "\n" + (sys::exists(settingsHere) ? readText(settingsHere) : "");
-            for (const char* line : {"\nemummcwarned=1\n", "\nwarned=1\n"})
-                if (size_t at = text.find(line); at != std::string::npos)
-                    text.erase(at, strlen(line) - 1);
-            writeText(settingsHere, text.substr(1));
+        auto console = freshConsole();
+        HostPlatform platform(root, keys, console.get());
+        platform.emummc = true;
+        App app(platform);
+        app.start();
+        Person person(app, shots);
+        person.waitUntilIdle();
+        if (app.snapshot().tickHint == "Tick all")
+            person.press(ButtonY);
+        person.press(ButtonX);
+        person.waitFor([&] { return !app.snapshot().dialog.empty(); }, 30);
+        auto s = app.snapshot();
+        report("on emuMMC the question before a job is the usual one, with no note first", s.dialog.rfind("Compress", 0) == 0, s.dialog + ": " + s.dialogText);
+        person.press(ButtonB);
+        person.settle();
+        bool said = false;
+        for (size_t i = 0; i < app::HelpTopicCount; i++) {
+            std::string topic = app::HelpTopics[i].text;
+            said = said || (topic.find("emuMMC") != std::string::npos && topic.find("Hekate") != std::string::npos);
+        }
+        report("and Help says that with emuMMC the console's memory is on the SD card, and to back it up with Hekate", said);
+    };
+
+    // A job that would leave less than 2% of the card free says first that it's nearly full: Not now starts nothing, and Go on anyway goes
+    // on keeping 64 MB free, for that job only. One that doesn't fit even then gets no way past it (the owner, 2026-11-24).
+    auto nearlyFull = [&] {
+        auto console = freshConsole();
+        HostPlatform platform(root, keys, console.get());
+        App app(platform);
+        app.start();
+        Person person(app, shots);
+        person.waitUntilIdle();
+        if (app.snapshot().tickHint == "Tick all")
+            person.press(ButtonY);
+        person.settle();
+        // The most any one ticked game can take while it's made, as the room plan has it.
+        i64 most = 0;
+        for (auto& row : app.snapshot().all) {
+            if (row.tab == 0 && row.ticked)
+                most = std::max(most, row.hasEstimate ? row.afterBytes + row.marginBytes : row.nowBytes + row.nowBytes / 8);
+        }
+        report("there are ticked games to try it with", most > 0);
+        std::map<u64, i64> before;
+        for (u64 id : console->listApplications())
+            before[id] = console->describe(id).totalBytes();
+        auto unchanged = [&] {
+            for (auto& [id, bytes] : before)
+                if (console->describe(id).totalBytes() != bytes)
+                    return false;
+            return true;
         };
-        // What the question before the job says, as A is pressed on it.
-        auto askToStart = [&](Person& person, App& app) {
-            if (app.snapshot().tickHint == "Tick all")
-                person.press(ButtonY);
-            person.press(ButtonX);
-            person.waitFor([&] { return !app.snapshot().dialog.empty(); }, 30);
-            std::string asked = app.snapshot().dialogText;
-            person.press(ButtonA);
-            person.settle();
-            return asked;
-        };
-        for (int emummc = 0; emummc < 2; emummc++) {
-            auto console = freshConsole();
-            forgetNote();
-            HostPlatform platform(root, keys, console.get());
-            platform.emummc = emummc == 1;
-            App app(platform);
-            app.start();
-            Person person(app, shots);
-            person.waitUntilIdle();
-            askToStart(person, app);
-            auto s = app.snapshot();
-            if (!emummc) {
-                report("on sysMMC no note comes before a job", s.dialog != Note, s.dialog);
-                person.waitUntilIdle();
-                continue;
+
+        // Room keeping 64 MB, not 2% of the 64 GB pretend card.
+        console->setFree(Storage::Sd, most + RoomToKeep + (32LL << 20));
+        person.press(ButtonX);
+        person.waitFor([&] { return !app.snapshot().dialog.empty(); }, 30);
+        auto s = app.snapshot();
+        report("it says first that the SD card is nearly full, how much stays free, and that going on keeps 64 MB",
+               s.dialog == "The SD card is nearly full" && s.dialogText.find("(2% of it) would be left free on the SD card") != std::string::npos &&
+                   s.dialogText.find("Going on still keeps " + formatSize(RoomToKeep) + " free") != std::string::npos,
+               s.dialog + ": " + s.dialogText);
+        person.shot("nearly_full");
+        person.press(ButtonA);
+        person.settle();
+        s = app.snapshot();
+        report("Not now, the main choice, starts nothing", s.dialog.empty() && s.screen == "Main" && unchanged(), s.dialog + " " + s.screen);
+
+        person.press(ButtonX);
+        person.waitFor([&] { return !app.snapshot().dialog.empty(); }, 30);
+        report("asked again, it says it again", app.snapshot().dialog == "The SD card is nearly full", app.snapshot().dialog);
+        person.press(ButtonRight);
+        person.press(ButtonA);
+        person.settle();
+        s = app.snapshot();
+        report("Go on anyway leads to the usual question, with nothing left out", s.dialog.rfind("Compress", 0) == 0 && s.dialogText.find("left out") == std::string::npos,
+               s.dialog + ": " + s.dialogText);
+        person.press(ButtonA);
+        person.waitUntilIdle();
+        s = app.snapshot();
+        report("and the job runs to the end", s.screen == "Results" && s.resultsTitle == "Finished", s.screen + " " + s.resultsTitle + " " + s.resultsDetail);
+        report("keeping at least 64 MB free all the way", console->lowestFree(Storage::Sd) >= RoomToKeep, formatSize(console->lowestFree(Storage::Sd)));
+        report("and the next job goes by 2% again", !keepingTheLeast.load());
+        report("and so does what any other job asks", roomToKeepOn(64LL << 30) == (64LL << 30) / 50);
+        person.press(ButtonA);
+        person.waitUntilIdle();
+
+        // Without even 64 MB to spare there's no going on.
+        auto tight = freshConsole();
+        HostPlatform platform2(root, keys, tight.get());
+        App app2(platform2);
+        app2.start();
+        Person person2(app2, shots);
+        person2.waitUntilIdle();
+        if (app2.snapshot().tickHint == "Tick all")
+            person2.press(ButtonY);
+        person2.settle();
+        tight->setFree(Storage::Sd, most + (32LL << 20));
+        person2.press(ButtonX);
+        person2.waitFor([&] { return !app2.snapshot().dialog.empty(); }, 30);
+        report("one that wouldn't fit keeping 64 MB says there isn't enough room, with no way past it", app2.snapshot().dialog == "There isn't enough room",
+               app2.snapshot().dialog + ": " + app2.snapshot().dialogText);
+        person2.press(ButtonA);
+        tight->setFree(Storage::Sd, -1);
+        startOver(root);
+    };
+
+    // Check the SD card's check itself, on pretend cards: a good one, fake ones of both kinds, failing parts, one that stops taking writes,
+    // turned-down requests, a damaged file system, too little room, being stopped, and a 2 TB card.
+    auto cardCheckCore = [&] {
+        // A pretend card: its files laid end to end from where what's on it ends, as a fresh card's are. What each block holds is kept as
+        // the pattern written there, so even a 2 TB card takes little memory.
+        struct Pretend : CardCheckFiles {
+            enum class Kind { Good, Wraps, Loses, BadBlock, StopsTaking, Refuses, Damaged };
+            Kind kind = Kind::Good;
+            i64 block, used, real;
+            i64 bad = -1, stopAt = -1;
+            std::map<i64, std::pair<i64, u64>> held;
+            std::map<int, i64> fileAt;
+            i64 next = 0, writes = 0, overWhatWasThere = 0;
+            Pretend(Kind kind, i64 block, i64 used, i64 real) : kind(kind), block(block), used(used), real(real), next(used / block) {}
+            // Where a block really goes: past its real end, a card that wraps puts it back at the start.
+            i64 where(i64 at) const { return kind == Kind::Wraps ? at % (real / block) : at; }
+            void create(int file, i64 size) override {
+                if (kind == Kind::Refuses)
+                    throw ToolError("Couldn't create 'test.bin' (2001-0106)");
+                fileAt[file] = next;
+                next += (size + block - 1) / block;
             }
-            report("on emuMMC the first job that writes says first that the console's memory is on the SD card", s.dialog == Note && s.dialogText.find("Hekate") != std::string::npos,
-                   s.dialog + ": " + s.dialogText);
-            person.shot("emummc_note");
-            person.press(ButtonB);
-            person.settle();
-            s = app.snapshot();
-            report("and Not now starts nothing", s.dialog.empty() && s.screen == "Main", s.dialog + " " + s.screen);
-            std::string asked = askToStart(person, app);
-            report("and Not now leaves \"First time on this console?\" to be said", asked.find("First time on this console?") != std::string::npos, asked);
-            report("and it's said again next time, as it wasn't taken in", app.snapshot().dialog == Note, app.snapshot().dialog);
-            person.press(ButtonA);
-            person.waitUntilIdle();
-            s = app.snapshot();
-            std::string saved = readText(settingsHere);
-            report("Start runs the job, and it's remembered as said", s.screen == "Results" && saved.find("emummcwarned=1") != std::string::npos,
-                   s.screen + " " + s.resultsTitle);
-            person.press(ButtonA);
-            person.waitUntilIdle();
-        }
-        // Extracting to a folder that isn't on the SD card writes nothing to it, so no note.
+            void write(int file, i64 at, const u8* data, size_t size) override {
+                i64 place = fileAt[file] + at / block;
+                if (kind == Kind::Damaged && file == 2)
+                    throw DamagedFileSystem("Couldn't write 'test.bin' (2002-4685)");
+                if (kind == Kind::StopsTaking && place >= stopAt)
+                    throw ToolError("Couldn't write 'test.bin' (2002-3005)");
+                writes++;
+                if (kind == Kind::Loses && place >= real / block)
+                    return;
+                i64 to = where(place);
+                if (to < used / block)
+                    overWhatWasThere++;
+                u64 pattern = 0, seed = 0;
+                memcpy(&pattern, data + 8, 8);
+                memcpy(&seed, data + 16, 8);
+                held[to] = {(i64)pattern, seed};
+            }
+            void close(int) override {}
+            void read(int file, i64 at, u8* data, size_t size) override {
+                i64 place = fileAt[file] + at / block;
+                auto found = held.find(where(place));
+                if ((kind == Kind::Loses && place >= real / block) || place == bad || found == held.end()) {
+                    memset(data, 0, size);
+                    return;
+                }
+                cardCheckPattern(found->second.first, found->second.second, data, size);
+            }
+        };
+        // Small pieces: 4 KB blocks in 64 KB files, 16 KB kept free.
+        CardCheckSizes pieces;
+        pieces.block = 4096;
+        pieces.file = 64 << 10;
+        pieces.keep = 16 << 10;
+        const i64 Mb = 1 << 20;
+        double clock = 0;
+        auto now = [&] { return clock += 0.001; };
+        auto run = [&](Pretend& card, i64 free, std::function<bool()> stop = nullptr) {
+            return checkCard(card, free, card.used, 0x1234567890ULL, stop, nullptr, now, pieces);
+        };
+
         {
-            auto console = freshConsole();
-            forgetNote();
-            HostPlatform platform(root, keys, console.get());
-            platform.emummc = true;
-            App app(platform);
-            app.start();
-            Person person(app, shots);
-            person.waitUntilIdle();
-            if (app.snapshot().tickHint == "Tick all")
-                person.press(ButtonY);
-            chooseInMenu(person, app, "Extract the ticked");
-            std::string shown = app.snapshot().dialog;
-            person.waitUntilIdle();
-            report("extracting to a folder not on the SD card needs no note", shown != Note && app.snapshot().screen == "Results", shown + " " + app.snapshot().screen);
-            person.press(ButtonA);
-            person.waitUntilIdle();
-            sys::removeTree(root + "/output/extracted");
+            Pretend card(Pretend::Kind::Good, pieces.block, 1 * Mb, 5 * Mb);
+            CardCheckResult r = run(card, 4 * Mb);
+            CardCheckPlan plan = planCardCheck(4 * Mb, pieces);
+            report("a good card is good", r.kind == CardCheckResult::Kind::Good, r.detail);
+            report("having written the first file whole and the first block of every other", r.written == plan.written && plan.written == pieces.file + (plan.files - 1) * pieces.block &&
+                   plan.files == (int)((4 * Mb - pieces.keep + pieces.file - 1) / pieces.file),
+                   format("%lld of %lld written, %d files", (long long)r.written, (long long)plan.written, plan.files));
+            report("reaching all the free space but what's kept", r.tested == 4 * Mb - pieces.keep, formatSize(r.tested));
+            report("and what was on the card is untouched", card.overWhatWasThere == 0);
+            report("with both speeds", r.writeRate > 0 && r.readRate > 0);
         }
+        {
+            // 2 MB really there, 1 MB used, and 4 MB more said to be free.
+            Pretend card(Pretend::Kind::Wraps, pieces.block, 1 * Mb, 2 * Mb);
+            CardCheckResult r = run(card, 4 * Mb);
+            report("a fake card that wraps round is found to be fake", r.kind == CardCheckResult::Kind::Fake, r.detail);
+            report("and how much it really holds", r.realBytes == 2 * Mb, formatSize(r.realBytes));
+            // Writing past its end lands on what's at its start before it reaches the first test file: a block for every file's step through
+            // what was on it, which is the risk the question says.
+            i64 steps = card.used / pieces.file;
+            report("it stops writing as soon as the first test file shows it", card.writes <= pieces.file / pieces.block + (2 * Mb - card.used) / pieces.file + steps + 1,
+                   format("%lld writes", (long long)card.writes));
+            report("having written over at most a block a step of what was on it", card.overWhatWasThere <= steps + 1, format("%lld blocks", (long long)card.overWhatWasThere));
+        }
+        {
+            Pretend card(Pretend::Kind::Loses, pieces.block, 1 * Mb, 2 * Mb);
+            CardCheckResult r = run(card, 4 * Mb);
+            report("a fake card that loses what's past its end is found to be fake", r.kind == CardCheckResult::Kind::Fake && r.realBytes == 2 * Mb,
+                   r.detail + "; " + formatSize(r.realBytes));
+            report("and it stops writing there", card.writes <= pieces.file / pieces.block + (2 * Mb - card.used) / pieces.file + 1, format("%lld writes", (long long)card.writes));
+        }
+        {
+            Pretend card(Pretend::Kind::BadBlock, pieces.block, 1 * Mb, 5 * Mb);
+            card.bad = card.used / pieces.block + 5;
+            CardCheckResult r = run(card, 4 * Mb);
+            report("a block that comes back different is a part that fails", r.kind == CardCheckResult::Kind::Failing && r.badBytes == pieces.block && r.at == 5 * pieces.block,
+                   r.detail);
+        }
+        {
+            Pretend card(Pretend::Kind::StopsTaking, pieces.block, 1 * Mb, 5 * Mb);
+            card.stopAt = card.used / pieces.block + 30 * (pieces.file / pieces.block);
+            CardCheckResult r = run(card, 4 * Mb);
+            report("a card that stops taking writes says where", r.kind == CardCheckResult::Kind::StoppedTakingWrites && r.at == 30 * pieces.file, r.detail + "; " + formatSize(r.at));
+        }
+        {
+            Pretend card(Pretend::Kind::Refuses, pieces.block, 1 * Mb, 5 * Mb);
+            CardCheckResult r = run(card, 4 * Mb);
+            report("requests turned down again and again are never said to be the card's fault", r.kind == CardCheckResult::Kind::Refused, r.detail);
+        }
+        {
+            Pretend card(Pretend::Kind::Damaged, pieces.block, 1 * Mb, 5 * Mb);
+            CardCheckResult r = run(card, 4 * Mb);
+            report("a damaged file system stops it there, as failing", r.kind == CardCheckResult::Kind::Failing && r.badBytes == 0 && card.writes <= pieces.file / pieces.block + 1,
+                   r.detail);
+        }
+        {
+            Pretend card(Pretend::Kind::Good, pieces.block, 1 * Mb, 5 * Mb);
+            CardCheckResult r = run(card, pieces.file + pieces.keep - 1);
+            report("without room for the first file and what's kept, nothing is written", r.kind == CardCheckResult::Kind::TooFull && card.writes == 0, r.detail);
+            r = run(card, pieces.file + pieces.keep);
+            report("with exactly that, it goes", r.kind == CardCheckResult::Kind::Good && card.writes > 0, r.detail);
+        }
+        {
+            Pretend card(Pretend::Kind::Good, pieces.block, 1 * Mb, 5 * Mb);
+            int asked = 0;
+            CardCheckResult r = run(card, 4 * Mb, [&] { return ++asked > 40; });
+            report("stopped part of the way, it says so", r.kind == CardCheckResult::Kind::Stopped, r.detail);
+        }
+        {
+            // A 2 TB card with 100 GB on it, at the real sizes: about 1 GB and 1 MB for each GB free.
+            const i64 Gb = 1LL << 30;
+            Pretend card(Pretend::Kind::Good, 1 << 20, 100 * Gb, 2048 * Gb);
+            CardCheckSizes real;
+            CardCheckPlan plan = planCardCheck(1948 * Gb, real);
+            CardCheckResult r = checkCard(card, 1948 * Gb, card.used, 99, nullptr, nullptr, now, real);
+            report("a 2 TB card is checked in about 1,950 files", r.kind == CardCheckResult::Kind::Good && plan.files >= 1940 && plan.files <= 1950, format("%d files", plan.files));
+            report("writing about 1 GB and 1 MB for each GB free", r.written == Gb + (i64)(plan.files - 1) * (1 << 20), formatSize(r.written));
+            report("in a few minutes, as the question says", plan.seconds > 60 && plan.seconds < 15 * 60, format("%.0f s", plan.seconds));
+        }
+    };
+
+    // Check the SD card in the app: the question, a good card, too little room, being stopped, the test files always gone afterwards, and
+    // those a power cut left behind gone when the app opens.
+    auto cardCheckApp = [&] {
+        std::string folder = root + "/data/card check";
+        auto setFor = [](const char* name, const std::string& value) { _putenv_s(name, value.c_str()); };
+        setFor("HBP_TEST_CARD_FILE", "65536");
+        setFor("HBP_TEST_CARD_TOTAL", std::to_string(64LL << 30));
+        setFor("HBP_TEST_CARD_FREE", std::to_string(2LL << 20));
+        auto console = freshConsole();
+        sys::makeDirectories(folder);
+        writeText(folder + "/test 00001.bin", "left by a power cut");
+        HostPlatform platform(root, keys, console.get());
+        App app(platform);
+        app.start();
+        Person person(app, shots);
+        person.waitUntilIdle();
+        report("test files a power cut left behind are gone when the app opens", !sys::exists(folder));
+
+        chooseInMenu(person, app, "Check the SD card");
+        person.settle();
+        auto s = app.snapshot();
+        report("Check the SD card says what it does, how long and how much it writes, and what it can do to a fake card",
+               s.dialog == "Check the SD card" && s.dialogText.find("fake card") != std::string::npos && s.dialogText.find("It writes about") != std::string::npos &&
+                   s.dialogText.find("Back it up on a PC first") != std::string::npos,
+               s.dialog + ": " + s.dialogText);
+        person.shot("card_check_question");
+        person.press(ButtonB);
+        person.settle();
+        report("Not now writes nothing", app.snapshot().dialog.empty() && !sys::exists(folder));
+
+        chooseInMenu(person, app, "Check the SD card");
+        person.settle();
+        person.press(ButtonA);
+        person.waitUntilIdle();
+        s = app.snapshot();
+        report("Start checks the card, and a good one says so with its speeds", s.screen == "Results" && s.resultsTitle == "The card is good" &&
+                   s.resultsDetail.find("It holds what it says.") == 0 && s.resultsDetail.find("MB/s") != std::string::npos,
+               s.screen + " " + s.resultsTitle + ": " + s.resultsDetail);
+        person.shot("card_check_good");
+        report("and every test file is gone", !sys::exists(folder));
+        person.press(ButtonA);
+        person.settle();
+
+        setFor("HBP_TEST_CARD_FREE", std::to_string(64 << 10));
+        chooseInMenu(person, app, "Check the SD card");
+        person.settle();
+        s = app.snapshot();
+        report("with too little free it says how much it needs, and writes nothing", s.dialog == "Not enough free space to check" && !sys::exists(folder), s.dialog + ": " + s.dialogText);
+        person.press(ButtonA);
+        person.settle();
+
+        // Big enough to be stopped part of the way.
+        setFor("HBP_TEST_CARD_FREE", std::to_string(1LL << 30));
+        chooseInMenu(person, app, "Check the SD card");
+        person.settle();
+        person.press(ButtonA);
+        person.waitFor([&] { return app.snapshot().screen == "Job"; }, 30);
+        person.shot("card_check_running");
+        person.press(ButtonB);
+        person.waitFor([&] { return !app.snapshot().dialog.empty(); }, 10);
+        report("B asks whether to stop, saying the test files go", app.snapshot().dialog == "Stop checking?", app.snapshot().dialog);
+        person.press(ButtonRight);
+        person.press(ButtonA);
+        person.waitUntilIdle();
+        s = app.snapshot();
+        report("stopped, it says nothing was left on the card", s.resultsTitle == "Stopped" && s.resultsDetail == "Nothing was left on the card.", s.resultsTitle + ": " + s.resultsDetail);
+        report("and it wasn't", !sys::exists(folder));
+        person.press(ButtonA);
+        person.settle();
+
+        // The card turning a test file down again and again: never the card's fault.
+        setFor("HBP_TEST_CARD_FREE", std::to_string(2LL << 20));
+        setFor("HBP_TEST_REFUSE", "!" + folder + "/test 00003.bin");
+        chooseInMenu(person, app, "Check the SD card");
+        person.settle();
+        person.press(ButtonA);
+        person.waitUntilIdle();
+        s = app.snapshot();
+        report("a request the console keeps turning down isn't said to be the card's fault", s.resultsTitle == "The check couldn't finish" &&
+                   s.resultsAdvice.find("Nothing points to the card") == 0,
+               s.resultsTitle + ": " + s.resultsDetail + " " + s.resultsAdvice);
+        setFor("HBP_TEST_REFUSE", "");
+        report("and its test files are gone too", !sys::exists(folder));
+        person.press(ButtonA);
+        person.settle();
+        for (const char* name : {"HBP_TEST_CARD_FILE", "HBP_TEST_CARD_TOTAL", "HBP_TEST_CARD_FREE"})
+            setFor(name, "");
+        startOver(root);
     };
 
     // The list says what went wrong in a few plain words, worked out from the failure, which is in its details. Fed with failures as
@@ -5120,6 +5383,19 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         return g_failures > 0 ? 1 : 0;
     }
 
+    if (getenv("HBP_TEST_ONLY_FULL")) {
+        nearlyFull();
+        printf("%d passed, %d failed\n", g_passes, g_failures);
+        return g_failures > 0 ? 1 : 0;
+    }
+
+    if (getenv("HBP_TEST_ONLY_SDCHECK")) {
+        cardCheckCore();
+        cardCheckApp();
+        printf("%d passed, %d failed\n", g_passes, g_failures);
+        return g_failures > 0 ? 1 : 0;
+    }
+
     if (getenv("HBP_TEST_ONLY_GONE")) {
         goneFromConsole();
         printf("%d passed, %d failed\n", g_passes, g_failures);
@@ -5966,6 +6242,9 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
     logToggled();
     logKeptBefore();
     emummcNote();
+    nearlyFull();
+    cardCheckCore();
+    cardCheckApp();
     plainReasons();
     walkLevels();
     answersKeptAsTheyAre();

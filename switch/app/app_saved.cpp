@@ -257,7 +257,6 @@ const std::pair<const char*, bool App::Settings::*> App::SavedFlags[] = {
     {"deleteinstalled", &Settings::deleteInstalled},
     {"boost", &Settings::boost},
     {"warned", &Settings::warned},
-    {"emummcwarned", &Settings::emummcWarned},
     {"updates", &Settings::autoUpdate},
     {"sendproblems", &Settings::sendProblems},
     {"problemsasked", &Settings::problemsAsked},

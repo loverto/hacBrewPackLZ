@@ -56,6 +56,12 @@ const HelpTopic HelpTopics[] = {
      "beside it. Game files leaves out the system's folders and apps' own things deep in switch: Where to look, in the + menu, says which, "
      "and can look through one folder all the way down.",
      "where-things-are"},
+    {"Keeping the SD card safe",
+     "Check the SD card, here in Help, finds a fake card, which says it holds more than it does, and parts that fail. It writes test files "
+     "into the free space, reads them back and deletes them. On a fake card that can leave the card unreadable, as filling it would: back "
+     "it up on a PC first.\n\nWith emuMMC, the console's own memory is on the SD card with your games. Back it up with Hekate now and then."
+     "\n\nWhile it works, this app keeps 2% of the card free. A job that would go below that says so first.",
+     "keeping-the-sd-card-safe"},
 };
 const size_t HelpTopicCount = sizeof(HelpTopics) / sizeof(HelpTopics[0]);
 

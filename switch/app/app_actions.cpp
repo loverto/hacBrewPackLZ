@@ -2,6 +2,7 @@
 #include "app_internal.h"
 
 #include <cmath>
+#include <utility>
 
 #include "../core/remote.h"
 
@@ -1016,41 +1017,7 @@ void App::pressQuit() {
     _dirty = true;
 }
 
-/// Whether a job writes to the SD card. Installed and replaced games always do with emuMMC, as the console's memory is on the card too, and so
-/// does a temporary copy. NSPs and extracted files only do when their folder is on it.
-bool App::writesToCard(JobKind kind, const std::vector<std::string>& keys) {
-    auto onCard = [](const std::string& folder) { return folder.rfind("sdmc:", 0) == 0; };
-    if (kind == JobKind::Extracting)
-        return onCard(extractFolder());
-    if (onCard(nspFolder()))
-        return true;
-    sys::Lock lock(_mutex);
-    for (auto& key : keys)
-        if (const Row* row = findLocked(key); row && (goesOnConsole(*row) || temporaryCopy(*row) > 0))
-            return true;
-    return false;
-}
-
 void App::beginJob(JobKind kind, const std::vector<std::string>& keys, std::function<void()> work) {
-    // With emuMMC the console's own memory is on the SD card beside the games, and a card that fails under a big job takes both: said once,
-    // before the first job that writes to the card, with a backup as what to do.
-    if ((kind == JobKind::Compressing || kind == JobKind::Extracting) && !_settings.emummcWarned && _platform.runsFromEmummc() && writesToCard(kind, keys)) {
-        auto note = std::make_unique<Dialog>();
-        note->title = "Your console's memory is on this SD card";
-        note->paragraphs.push_back("You start Atmosph\xC3\xA8re from emuMMC, so the console's own memory sits on the SD card beside your games. Back it up with "
-                                   "Hekate before a big job: if the card fails, both go.");
-        note->picture = Dialog::Picture::CardHoldsMemory;
-        note->choices.push_back({"Start", [this, kind, keys, work] {
-            _settings.emummcWarned = true;
-            saveSettings();
-            beginJob(kind, keys, work);
-        }});
-        note->choices.push_back({"Not now", [this] { _consoleOnce = false; }});
-        note->cancelChoice = 1;
-        _dialog = std::move(note);
-        _dirty = true;
-        return;
-    }
     // "First time on this console?" is said until a job of them has really started, not when one was only asked about.
     if (kind == JobKind::Compressing && !_settings.warned) {
         _settings.warned = true;
@@ -1062,8 +1029,13 @@ void App::beginJob(JobKind kind, const std::vector<std::string>& keys, std::func
 }
 
 void App::beginCompress(const std::vector<std::string>& keys) {
+    bool anyway = std::exchange(_goOnAnywayJob, false);
+    // What stays free is set on the worker as the job starts, and put back when it ends, so nothing before or after it goes by it.
     if (!keys.empty())
-        beginJob(JobKind::Compressing, keys, [this, keys] { compress(keys); });
+        beginJob(JobKind::Compressing, keys, [this, keys, anyway] {
+            keepingTheLeast = anyway;
+            compress(keys);
+        });
 }
 
 void App::beginCheck() {
@@ -1373,9 +1345,13 @@ void App::askToCompress(bool toConsole) {
             return;
         }
     }
+    // Gone on with on a nearly full card, what stays free is RoomToKeep, for this question and the job it starts only.
+    bool anyway = std::exchange(_goOnAnyway, false);
+    keepingTheLeast = anyway;
     _consoleOnce = toConsole;
     RoomPlan plan = planRoom();
     _consoleOnce = false;
+    keepingTheLeast = false;
     // The SD card hasn't room for some of them, and the console has: they can go there instead, this time.
     if (installing && !toConsole && !_settings.installToConsole && !plan.wontFit.empty() && plan.reason == "the SD card") {
         _consoleOnce = true;
@@ -1397,6 +1373,37 @@ void App::askToCompress(bool toConsole) {
     }
     std::string notFitting = someNames(plan.wontFit, 3);
     bool tooLarge = plan.reason.find("can't hold") != std::string::npos;
+    // What's left out only for the 2% that stays free would fit keeping RoomToKeep: going on is the person's call, said plainly first.
+    if (!anyway && !tooLarge && !plan.wontFit.empty() && plan.kept > RoomToKeep) {
+        keepingTheLeast = true;
+        _consoleOnce = toConsole;
+        RoomPlan loose = planRoom();
+        _consoleOnce = false;
+        keepingTheLeast = false;
+        if (loose.wontFit.size() < plan.wontFit.size()) {
+            std::vector<std::string> only;
+            for (auto& name : plan.wontFit) {
+                if (std::find(loose.wontFit.begin(), loose.wontFit.end(), name) == loose.wontFit.end())
+                    only.push_back(name);
+            }
+            bool card = plan.reason == "the SD card";
+            auto warning = std::make_unique<Dialog>();
+            warning->title = card ? "The SD card is nearly full" : "The console's memory is nearly full";
+            warning->paragraphs.push_back(format("%s: less than %s would be left free on %s. %s Free up room first if you can.", someNames(only, 3).c_str(),
+                                                 keptFree(plan.kept, plan.keptTotal).c_str(), plan.reason.c_str(),
+                                                 card ? "A big job on a card this full is hard on it, most of all with emuMMC." : "A big job on storage this full is hard on it."));
+            warning->paragraphs.push_back(format("Going on still keeps %s free this time.", formatSize(RoomToKeep).c_str()));
+            warning->choices.push_back({"Not now", nullptr});
+            warning->choices.push_back({"Go on anyway", [this, toConsole] {
+                _goOnAnyway = true;
+                askToCompress(toConsole);
+            }});
+            warning->cancelChoice = 0;
+            _dialog = std::move(warning);
+            _dirty = true;
+            return;
+        }
+    }
     int going = (int)plan.order.size();
     if (going == 0) {
         if (tooLarge)
@@ -1480,10 +1487,45 @@ void App::askToCompress(bool toConsole) {
         say(format("The battery is at %d%%. It's best to plug the console in: this can take a while.", battery));
 
     std::vector<std::string> keys = plan.order;
-    dialog->choices.push_back({word, [this, keys, toConsole] {
+    dialog->choices.push_back({word, [this, keys, toConsole, anyway] {
         _consoleOnce = toConsole;
+        _goOnAnywayJob = anyway;
         beginCompress(keys);
     }});
+    dialog->choices.push_back({"Not now", nullptr});
+    dialog->cancelChoice = 1;
+    _dialog = std::move(dialog);
+    _dirty = true;
+}
+
+/// What the check does, how long it takes and how much it writes, and what it can do to a fake card, before anything is written. A card
+/// without room for it is told so instead.
+void App::askToCheckCard() {
+    _menu.reset();
+    if (_workerRunning && _jobKind != JobKind::Scanning) {
+        showMessage("After the work", "The SD card can be checked once the work going on now is done.");
+        return;
+    }
+    i64 free = cardCheckFree(), total = cardCheckTotal();
+    CardCheckSizes sizes = cardCheckSizes();
+    CardCheckPlan plan = planCardCheck(free, sizes);
+    if (free < 0) {
+        showMessage("The SD card won't say how much is free", "Nothing was written. Try again in a moment.");
+        return;
+    }
+    if (plan.files == 0) {
+        showMessage("Not enough free space to check", format("The check needs %s free on the SD card, and there's %s. Free some space, then try again.",
+                                                             formatSize(sizes.file + sizes.keep).c_str(), formatSize(free).c_str()));
+        return;
+    }
+    auto dialog = std::make_unique<Dialog>();
+    dialog->title = "Check the SD card";
+    dialog->paragraphs.push_back("This writes test files into the free space, reads them back and deletes them. It finds a fake card, which says it holds more "
+                                 "than it does, and parts that fail. It also measures how fast the card really is.");
+    dialog->paragraphs.push_back(format("About %s. It writes about %s.", aboutHowLong(plan.seconds).c_str(), formatSize(plan.written).c_str()));
+    dialog->paragraphs.push_back("On a fake card, this can leave the card unreadable, as filling it would. Back it up on a PC first if you can.");
+    dialog->picture = Dialog::Picture::CardCheck;
+    dialog->choices.push_back({"Start", [this, free, total] { startCardCheck(free, total); }});
     dialog->choices.push_back({"Not now", nullptr});
     dialog->cancelChoice = 1;
     _dialog = std::move(dialog);
@@ -1497,6 +1539,16 @@ void App::askToStop() {
         left = _jobCount - _jobIndex;
     }
     auto dialog = std::make_unique<Dialog>();
+    if (_jobKind == JobKind::CardCheck) {
+        dialog->title = "Stop checking?";
+        dialog->paragraphs = {"Its test files are deleted. Nothing else on the card is touched."};
+        dialog->choices.push_back({"Keep going", nullptr});
+        dialog->choices.push_back({"Stop now", [this] { _sink->stop = true; }});
+        dialog->cancelChoice = 0;
+        _dialog = std::move(dialog);
+        _dirty = true;
+        return;
+    }
     dialog->title = "Stop?";
     dialog->paragraphs = {"The game being worked on stays exactly as it was. Games already finished stay as they are now."};
     dialog->choices.push_back({"Keep going", nullptr});
@@ -1967,6 +2019,8 @@ void App::openMenu(int page, int root) {
             break;
         case MenuHelp:
             add("Report a problem", [this] { reportProblem(); });
+            if (_console)
+                add("Check the SD card", [this] { askToCheckCard(); });
             // What there is to know about this app, and getting its newest version, are here, where people look for them.
             add("Check for a new version", [this] {
                 _menu.reset();

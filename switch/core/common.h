@@ -149,9 +149,13 @@ std::string formatElapsed(double seconds);
 /// the last byte has had a console that crashes at start-up since.
 constexpr i64 RoomToKeep = 64LL << 20;
 
+/// Set while a job runs that the person chose to go on with, though it would leave less than 2% of the console's storage free: it then
+/// keeps RoomToKeep, as before 1.5.5.
+inline std::atomic<bool> keepingTheLeast{false};
+
 /// What's left free on the console's own storage, its memory and the SD card: 2% of it, never less than RoomToKeep. With emuMMC the console's
 /// own memory sits on the SD card too, and cards filled to the brim are where consoles have come to harm. USB drives and PCs keep RoomToKeep.
-inline i64 roomToKeepOn(i64 total) { return std::max(RoomToKeep, total / 50); }
+inline i64 roomToKeepOn(i64 total) { return keepingTheLeast ? RoomToKeep : std::max(RoomToKeep, total / 50); }
 
 /// How much room something growing should hold next. It holds `held` now, has to reach `end`, and its storage has `free` more. It takes a
 /// `step` more while that still leaves `keep` free, then only what it needs, and gives -1 when even that would leave less.

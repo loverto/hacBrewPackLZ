@@ -305,7 +305,7 @@ private:
     /// Settings is a screen of its own, opened from the + menu, so it's only ever come to on purpose.
     enum class Screen { Main, Job, Results, NoKeys, Browse, Welcome, Settings, Details, Inside };
     enum class RowState { Ready, Working, Done, Failed };
-    enum class JobKind { None, Starting, Scanning, Compressing, Extracting, Checking, Removing, Fixing, Renaming };
+    enum class JobKind { None, Starting, Scanning, Compressing, Extracting, Checking, Removing, Fixing, Renaming, CardCheck };
     enum class TickAction { All, None, WorthIt };
     /// Which games a list shows. It starts on what's still to do, and the - button goes through the others until the app closes.
     enum class View { ToDo, Done, Everything };
@@ -456,8 +456,6 @@ private:
         bool deleteInstalled = false;
         bool boost = true;
         bool warned = false;
-        /// The note that the console's memory is on the SD card, said before the first job on a console that runs from emuMMC.
-        bool emummcWarned = false;
         int sort = 0;
         bool autoUpdate = true;
         /// Problems the app finds itself go to the developer by itself. Off until the person says so.
@@ -509,7 +507,7 @@ private:
         int focus = 0;
         int cancelChoice = -1;
         /// A small drawing beside the words, where one shows it better than words alone.
-        enum class Picture { None, CardHoldsMemory };
+        enum class Picture { None, CardCheck };
         Picture picture = Picture::None;
         /// A web address to show as a QR code beside the words, for reading the rest on a phone.
         std::string qr;
@@ -1029,6 +1027,15 @@ private:
     void askToBringBack();
     /// Puts each back on the home menu's list, with its update and DLC, as an install does. Stops at the first the console turns down.
     void bringBack(const std::vector<MissingGame>& games);
+    /// Check the SD card: the question first, then the check, its test files in cardCheckFolder.
+    void askToCheckCard();
+    void startCardCheck(i64 free, i64 total);
+    void checkTheCard(i64 free, i64 total);
+    /// Test files a power cut left behind, deleted when the app opens.
+    void clearCardCheckLeftovers();
+    std::string cardCheckFolder();
+    i64 cardCheckFree();
+    i64 cardCheckTotal();
     /// What that comes to for a game: an update newer than the copy is to be made part of it, and one that isn't blocks it.
     void judgeUpdateOver(InstalledGame& game);
     /// Throws, saying what it takes, if an update to be made part of a game installed as a copy this compressed doesn't fit it.
@@ -1085,7 +1092,6 @@ private:
     void pressInstall();
     void pressQuit();
     void beginJob(JobKind kind, const std::vector<std::string>& keys, std::function<void()> work);
-    bool writesToCard(JobKind kind, const std::vector<std::string>& keys);
     void beginCompress(const std::vector<std::string>& keys);
     void beginCheck();
     void beginExtract();
@@ -1449,6 +1455,10 @@ private:
     }
     /// Games from files go on the console for this job, as the SD card hadn't room for them and the console had.
     std::atomic<bool> _consoleOnce{false};
+    /// The person chose Go on anyway when told the card is nearly full: the next question about compressing goes by RoomToKeep.
+    bool _goOnAnyway = false;
+    /// The job about to start was gone on with that way: it keeps RoomToKeep, set as it starts on the worker.
+    bool _goOnAnywayJob = false;
     /// What the last job installed from files that were kept, for asking the once whether to delete them.
     std::vector<std::string> _installedKept;
     /// Measuring by itself waits while the battery's low, which is only asked about now and then.

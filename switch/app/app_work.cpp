@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <new>
 
+#include "../core/cardcheck.h"
 #include "../core/remote.h"
 
 namespace hbp {
@@ -27,6 +28,66 @@ constexpr const char* StepHash = "Get it ready for the console";
 constexpr const char* StepCheckNsp = "Check what's written";
 constexpr const char* StepFirmware = "Read it back";
 constexpr const char* StepSwap = "Swap it in";
+/// Check the SD card's three steps.
+constexpr const char* StepWriteTest = "Write";
+constexpr const char* StepReadTest = "Read back";
+constexpr const char* StepDeleteTest = "Delete";
+
+/// The card check's test files, in a folder of their own on the SD card. A request the system turns down (2001-0106) is asked again a
+/// second later, as it goes through in the end; only one turned down again and again is given up on.
+class CardCheckOnCard : public CardCheckFiles {
+public:
+    CardCheckOnCard(std::string folder, std::function<bool()> stopAsked) : _folder(std::move(folder)), _stop(std::move(stopAsked)) {}
+
+    void create(int file, i64 size) override {
+        _open.reset();
+        again([&] { _open.reset(new sys::File(path(file), sys::File::Mode::Sized, size)); });
+        _openFile = file;
+    }
+
+    void write(int file, i64 at, const u8* data, size_t size) override {
+        if (!_open || _openFile != file)
+            throw ToolError("A test file was written to before it was made");
+        again([&] { _open->write(at, data, size); });
+    }
+
+    void close(int) override {
+        if (!_open)
+            return;
+        again([&] { _open->flush(); });
+        _open->close();
+        _open.reset();
+    }
+
+    void read(int file, i64 at, u8* data, size_t size) override {
+        again([&] {
+            sys::File reading(path(file), sys::File::Mode::Read);
+            reading.read(at, data, size);
+        });
+    }
+
+private:
+    std::string path(int file) const { return _folder + format("/test %05d.bin", file); }
+
+    template <typename Attempt>
+    void again(Attempt attempt) {
+        for (int tries = 1;; tries++) {
+            try {
+                attempt();
+                return;
+            } catch (const ToolError& e) {
+                if (!refusedBySystem(e.what()) || tries >= 10 || _stop())
+                    throw;
+                sys::sleepMs(1000);
+            }
+        }
+    }
+
+    std::string _folder;
+    std::function<bool()> _stop;
+    std::unique_ptr<sys::File> _open;
+    int _openFile = -1;
+};
 
 const char* const NotEnoughMemory = "There isn't enough memory for this one";
 const char* const Unexpected = "Something unexpected went wrong: ";
@@ -1028,13 +1089,13 @@ void App::finishJob(const std::string& title, const std::string& detail, const s
 /// anything more goes on it. The system can say this of any card, worn out or not, and it's no use going on: what's written next can land
 /// on top of something else.
 static const char* const DamagedAdvice =
-    "The system says the file system it was writing to is damaged, so nothing more was written. Back up the SD card on a PC, check it there, "
-    "and test it with H2testw or F3 before using it again.";
+    "The system says the file system it was writing to is damaged, so nothing more was written. Back up the SD card on a PC and check it there. "
+    "Then test it with Check the SD card, under Help in the + menu, or with H2testw or F3.";
 
 /// The same when what was just written came back damaged (DamagedData): the card gave back something other than what went on it.
 static const char* const DamagedDataAdvice =
-    "What was just written came back damaged, so nothing more was written. Back up the SD card on a PC, check it there, "
-    "and test it with H2testw or F3 before using it again.";
+    "What was just written came back damaged, so nothing more was written. Back up the SD card on a PC and check it there. "
+    "Then test it with Check the SD card, under Help in the + menu, or with H2testw or F3.";
 
 /// What to do about either, by which it was.
 static const char* damageAdvice(const ToolError& e) { return dynamic_cast<const DamagedData*>(&e) ? DamagedDataAdvice : DamagedAdvice; }
@@ -2250,6 +2311,160 @@ void App::fixMarks(const std::vector<std::string>& keys) {
             logLine(format("%016llx can't be read: %s", (unsigned long long)application, e.what()));
         }
     }
+}
+
+/// The check's pieces. The tests make them small, as a pretend card's files are real ones on the PC.
+CardCheckSizes app::cardCheckSizes() {
+    CardCheckSizes sizes;
+    if (const char* test = getenv("HBP_TEST_CARD_FILE"); test && *test) {
+        sizes.file = atoll(test);
+        sizes.block = std::max<i64>(sizes.file / 16, 4096);
+        sizes.keep = sizes.file / 4;
+    }
+    return sizes;
+}
+
+std::string App::cardCheckFolder() { return _platform.dataFolder() + "/card check"; }
+
+/// What's free on the SD card and how big it is, where this app keeps its things. The tests say what a pretend card has.
+i64 App::cardCheckFree() {
+    if (const char* test = getenv("HBP_TEST_CARD_FREE"); test && *test)
+        return atoll(test);
+    return sys::freeSpace(_platform.dataFolder());
+}
+
+i64 App::cardCheckTotal() {
+    if (const char* test = getenv("HBP_TEST_CARD_TOTAL"); test && *test)
+        return atoll(test);
+    return sys::totalSpace(_platform.dataFolder());
+}
+
+void App::clearCardCheckLeftovers() {
+    std::string folder = cardCheckFolder();
+    // A turned-down answer never means it's missing: what can't be told about is left for next time.
+    if (sys::folderPresence(folder) != sys::Presence::There)
+        return;
+    bool gone = sys::removeTree(folder);
+    logLine(gone ? "Deleted the test files a card check left behind" : "Couldn't delete all the test files a card check left behind yet");
+}
+
+void App::startCardCheck(i64 free, i64 total) {
+    if (_workerRunning && _jobKind != JobKind::Scanning) {
+        showMessage("After the work", "The SD card can be checked once the work going on now is done.");
+        return;
+    }
+    // A list being looked through gives way, and picks up again afterwards.
+    quietenWorker();
+    {
+        sys::Lock lock(_mutex);
+        _results.clear();
+        _resultsEmptyTitle = "Nothing was left on the card";
+        _jobKeys.clear();
+        _jobCount = 1;
+        _jobIndex = 1;
+        _jobFreed = 0;
+        _jobSteps = {StepWriteTest, StepReadTest, StepDeleteTest};
+        _jobStep = 0;
+        _jobTitle = "SD card";
+        _jobDetail = total > 0 ? format("%s, %s free", formatSize(total).c_str(), formatSize(free).c_str()) : format("%s free", formatSize(free).c_str());
+        _jobIcon = nullptr;
+        _jobTile = Color{};
+    }
+    _screen = Screen::Job;
+    runInBackground(JobKind::CardCheck, [this, free, total] { checkTheCard(free, total); });
+}
+
+void App::checkTheCard(i64 free, i64 total) {
+    std::string folder = cardCheckFolder();
+    auto stopAsked = [this] { return _sink->stop.load(); };
+    double started = sys::now();
+    logLine(format("Checking the SD card: %s, %s free", formatSize(total).c_str(), formatSize(free).c_str()));
+    CardCheckResult result;
+    try {
+        sys::removeTree(folder);
+        sys::makeDirectories(folder);
+        CardCheckOnCard files(folder, stopAsked);
+        u64 seed = 0;
+        sys::randomBytes(&seed, sizeof seed);
+        auto progress = [this](int phase, i64 done, i64 all) {
+            {
+                sys::Lock lock(_mutex);
+                _jobStep = phase - 1;
+            }
+            sink().progress(phase == 1 ? "Writing test files" : "Reading them back", done, all, 0);
+        };
+        result = checkCard(files, free, std::max<i64>(total - free, 0), seed, stopAsked, progress, [] { return sys::now(); }, cardCheckSizes());
+    } catch (const ToolError& e) {
+        result.kind = refusedBySystem(e.what()) ? CardCheckResult::Kind::Refused : CardCheckResult::Kind::StoppedTakingWrites;
+        result.detail = e.what();
+    }
+
+    // Every test file goes, whatever happened. One the system won't say is gone is asked about again, and what's still there goes next time.
+    {
+        sys::Lock lock(_mutex);
+        _jobStep = 2;
+    }
+    sink().progress("Deleting them", 0, 1, 0);
+    bool left = true;
+    for (int tries = 0; tries < 10 && left; tries++) {
+        if (tries > 0)
+            sys::sleepMs(1000);
+        try {
+            sys::removeTree(folder);
+        } catch (const ToolError&) {
+        }
+        left = sys::folderPresence(folder) != sys::Presence::Missing;
+    }
+    sink().progress("Deleting them", 1, 1, 0);
+
+    auto speed = [](double rate) { return format("%.0f MB/s", rate / (1 << 20)); };
+    logLine(format("Card check: %s; writes %s, reads %s, %s%s", result.detail.c_str(), speed(result.writeRate).c_str(), speed(result.readRate).c_str(),
+                   formatElapsed(sys::now() - started).c_str(), left ? "; some test files couldn't be deleted yet" : ""));
+    std::string title, detail, advice;
+    std::string speeds = result.writeRate > 0 && result.readRate > 0 ? format(" Writes %s, reads %s.", speed(result.writeRate).c_str(), speed(result.readRate).c_str()) : "";
+    i64 used = std::max<i64>(total - free, 0);
+    switch (result.kind) {
+        case CardCheckResult::Kind::Good:
+            title = "The card is good";
+            detail = "It holds what it says." + speeds;
+            break;
+        case CardCheckResult::Kind::Fake:
+            title = "Fake card";
+            detail = total > 0 ? format("It holds about %s, not %s.", formatSize(result.realBytes).c_str(), formatSize(total).c_str())
+                               : format("It holds about %s.", formatSize(result.realBytes).c_str());
+            advice = "Copy what's on it to a PC and stop using it.";
+            break;
+        case CardCheckResult::Kind::Failing:
+            title = "Parts of the card fail";
+            detail = result.badBytes > 0 ? format("%s came back different, about %s in.", formatSize(result.badBytes).c_str(), formatSize(used + result.at).c_str())
+                                         : std::string("The system says the card's file system is damaged.");
+            advice = "Copy what's on it to a PC and replace the card.";
+            break;
+        case CardCheckResult::Kind::StoppedTakingWrites:
+            title = "The card stopped taking writes";
+            detail = format("It stopped about %s in.", formatSize(used + result.at).c_str());
+            advice = "It may be fake or worn out. Copy what's on it to a PC.";
+            break;
+        case CardCheckResult::Kind::Refused:
+            title = "The check couldn't finish";
+            detail = "The console kept turning it down.";
+            advice = "Nothing points to the card. Try again after restarting the console.";
+            break;
+        case CardCheckResult::Kind::TooFull:
+            title = "Not enough free space to check";
+            detail = "Free some space, then try again.";
+            break;
+        case CardCheckResult::Kind::Stopped:
+            title = "Stopped";
+            detail = left ? "It stopped before it could say anything about the card." : "Nothing was left on the card.";
+            break;
+    }
+    if (left) {
+        detail += " Some test files are still there. They're deleted the next time the app opens.";
+        sys::Lock lock(_mutex);
+        _resultsEmptyTitle = "Some test files are still there";
+    }
+    finishJob(title, detail, advice);
 }
 
 void App::bringBack(const std::vector<MissingGame>& games) {

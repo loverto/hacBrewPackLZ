@@ -1805,7 +1805,8 @@ void App::drawJob(Canvas& c) {
     sys::Lock lock(_mutex);
     JobKind kind = _jobKind;
     c.text(_font, Margin, 47, kind == JobKind::Extracting ? "Extracting" : kind == JobKind::Checking ? "Checking" : kind == JobKind::Removing ? "Removing"
-                            : kind == JobKind::Fixing ? "Fixing" : kind == JobKind::Renaming ? "Renaming" : verbing(), 24, t.text, true);
+                            : kind == JobKind::Fixing ? "Fixing" : kind == JobKind::Renaming ? "Renaming" : kind == JobKind::CardCheck ? "Checking the SD card" : verbing(),
+           24, t.text, true);
     if (_jobCount > 1)
         c.textRight(_font, ScreenW - Margin, 47, format("Game %d of %d", std::max(_jobIndex, 1), _jobCount), 17, t.dim);
     c.fill(Rect{0, TopBarH, ScreenW, 1}, t.line);
@@ -1819,7 +1820,20 @@ void App::drawJob(Canvas& c) {
     constexpr int IconBig = 128;
     int left = card.x + Pad + IconBig + 24;
     int width = card.right() - Pad - left;
-    drawTile(c, _jobIcon, _jobTile, _jobTitle, card.x + Pad, card.y + Pad, IconBig, 16);
+    if (kind == JobKind::CardCheck) {
+        // An SD card where a game's icon goes.
+        Rect sd{card.x + Pad + 22, card.y + Pad + 2, 84, 124};
+        c.fillRound(sd, 12, t.raised);
+        c.strokeRound(sd, 12, 2, t.dim);
+        constexpr int Contacts = 5, ContactW = 8, ContactStep = 13;
+        int contactsFrom = sd.x + (sd.w - ((Contacts - 1) * ContactStep + ContactW)) / 2;
+        for (int i = 0; i < Contacts; i++)
+            c.fillRound(Rect{contactsFrom + i * ContactStep, sd.y + 10, ContactW, 18}, 2, t.faint);
+        for (int i = 0; i < 4; i++)
+            c.fillRound(Rect{sd.x + 14 + i * 15, sd.y + 72, 10, 30}, 3, t.dim);
+    } else {
+        drawTile(c, _jobIcon, _jobTile, _jobTitle, card.x + Pad, card.y + Pad, IconBig, 16);
+    }
     c.textFit(_font, (float)left, card.y + 60.0f, _jobTitle, 26, (float)width, t.text, true);
     c.textFit(_font, (float)left, card.y + 88.0f, _jobDetail, 15, (float)width, t.dim);
     c.textFit(_font, (float)left, card.y + 128.0f, _jobLabel, 17, (float)width, t.text);
@@ -1864,6 +1878,12 @@ void App::drawJob(Canvas& c) {
     double secondsLeft = 0;
     double overall = overallLocked(&secondsLeft);
     double elapsed = sys::now() - _jobStarted;
+    // The card check goes by its own steps: writing, then reading back as much, then deleting, which is quick.
+    if (kind == JobKind::CardCheck) {
+        double step = _jobTotal > 0 ? std::min((double)_jobDone / (double)_jobTotal, 1.0) : 0;
+        overall = _jobStep <= 0 ? step * 0.5 : _jobStep == 1 ? 0.5 + step * 0.5 : 1;
+        secondsLeft = overall > 0 ? elapsed * (1 - overall) / overall : 0;
+    }
     int statsY = card.bottom() + 54;
     if (several) {
         int y = card.bottom() + 52;
@@ -1951,10 +1971,12 @@ void App::drawJob(Canvas& c) {
     }
 
     c.fill(Rect{0, FooterY, ScreenW, 1}, t.line);
-    bool replacing = _jobSteps.size() > 2;
+    bool replacing = kind != JobKind::CardCheck && _jobSteps.size() > 2;
     c.textWrapped(_font, Margin, 686, replacing ? "The original stays until the new copy has been checked. If the power goes, it's put right next time this opens."
                                     : kind == JobKind::Fixing ? "Only the console's record of each game changes. Its files stay as they are."
-                                    : kind == JobKind::Renaming ? "Only each file's name changes. What's in it stays as it is." : "The original isn't changed.", 15, 880, 21, t.dim, 2);
+                                    : kind == JobKind::Renaming ? "Only each file's name changes. What's in it stays as it is."
+                                    : kind == JobKind::CardCheck ? "Only free space is written, and every test file is deleted at the end."
+                                    : "The original isn't changed.", 15, 880, 21, t.dim, 2);
 
     std::vector<Hint> hints;
     if (kind == JobKind::Removing || kind == JobKind::Fixing || kind == JobKind::Renaming)
@@ -2244,8 +2266,8 @@ void App::drawDialog(Canvas& c) {
         }
         y += ParagraphGap;
     }
-    if (dialog.picture == Dialog::Picture::CardHoldsMemory) {
-        // An SD card with games on it, and the console's memory on it too.
+    if (dialog.picture == Dialog::Picture::CardCheck) {
+        // An SD card with games on it, and its free space with a test file's mark at every step.
         Rect box{card.right() - Pad - QrBox, card.y + Pad + 34 + 12, QrBox, QrBox};
         Rect sd{box.x + 30, box.y + 4, 150, 196};
         c.fillRound(sd, 14, t.raised);
@@ -2256,13 +2278,15 @@ void App::drawDialog(Canvas& c) {
         for (int i = 0; i < Contacts; i++)
             c.fillRound(Rect{contactsFrom + i * ContactStep, sd.y + 12, ContactW, 22}, 2, t.faint);
         c.textCenter(_font, sd.x + sd.w / 2.0f, (float)sd.y + 56, "Games", 14, t.dim, false);
-        for (int row = 0; row < 2; row++) {
-            for (int col = 0; col < 3; col++)
-                c.fillRound(Rect{sd.x + 24 + col * 36, sd.y + 64 + row * 34, 30, 28}, 6, t.accent);
-        }
-        Rect memory{sd.x + 10, sd.y + 140, sd.w - 20, 42};
-        c.fillRound(memory, 8, t.warn);
-        c.textCenter(_font, memory.x + memory.w / 2.0f, (float)memory.y + 27, "Console memory", 14, t.onAccent, true);
+        for (int col = 0; col < 3; col++)
+            c.fillRound(Rect{sd.x + 24 + col * 36, sd.y + 64, 30, 28}, 6, t.accent);
+        Rect space{sd.x + 12, sd.y + 106, sd.w - 24, 78};
+        c.strokeRound(space, 8, 2, t.faint);
+        c.textCenter(_font, space.x + space.w / 2.0f, (float)space.y + 24, "Free space", 14, t.dim, false);
+        constexpr int Marks = 6, MarkW = 10, MarkStep = 19;
+        int marksFrom = space.x + (space.w - ((Marks - 1) * MarkStep + MarkW)) / 2;
+        for (int i = 0; i < Marks; i++)
+            c.fillRound(Rect{marksFrom + i * MarkStep, space.y + 38, MarkW, 26}, 3, t.dim);
     } else if (qr) {
         Rect box{card.right() - Pad - QrBox, card.y + Pad + 34 + 12, QrBox, QrBox};
         c.fillRound(box, 10, Color{255, 255, 255, 255});
