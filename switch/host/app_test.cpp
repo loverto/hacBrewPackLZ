@@ -3401,6 +3401,21 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
                    now.find("Couldn't keep the last log as log before.txt") != std::string::npos && now.find("games installed, ") != std::string::npos, now.substr(0, 300));
         }
         _putenv_s("HBP_TEST_REFUSE", "");
+        // The card turning down whether the last log is there, which never means it's missing: it's kept all the same.
+        writeText(logHere, "A run the card wouldn't answer about\n");
+        writeText(beforeHere, "An older run\n");
+        _putenv_s("HBP_TEST_REFUSE", logHere.c_str());
+        {
+            HostPlatform platform(root, keys, console.get());
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            person.waitUntilIdle();
+            _putenv_s("HBP_TEST_REFUSE", "");
+            std::string before = rawText(beforeHere);
+            report("a last log the card won't answer about is kept all the same", before == "A run the card wouldn't answer about\n", before.substr(0, 100));
+        }
+        _putenv_s("HBP_TEST_REFUSE", "");
     };
 
     // A console that runs from emuMMC keeps its own memory on the SD card: before the first job that writes, a note says so, with a backup as
@@ -3408,20 +3423,24 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
     auto emummcNote = [&] {
         const std::string Note = "Your console's memory is on this SD card";
         std::string settingsHere = root + "/data/settings.txt";
+        // Both notes forgotten: this one and "First time on this console?".
         auto forgetNote = [&] {
-            std::string text = sys::exists(settingsHere) ? readText(settingsHere) : "";
-            size_t at = text.find("emummcwarned=1\n");
-            if (at != std::string::npos)
-                text.erase(at, 15);
-            writeText(settingsHere, text);
+            std::string text = "\n" + (sys::exists(settingsHere) ? readText(settingsHere) : "");
+            for (const char* line : {"\nemummcwarned=1\n", "\nwarned=1\n"})
+                if (size_t at = text.find(line); at != std::string::npos)
+                    text.erase(at, strlen(line) - 1);
+            writeText(settingsHere, text.substr(1));
         };
+        // What the question before the job says, as A is pressed on it.
         auto askToStart = [&](Person& person, App& app) {
             if (app.snapshot().tickHint == "Tick all")
                 person.press(ButtonY);
             person.press(ButtonX);
             person.waitFor([&] { return !app.snapshot().dialog.empty(); }, 30);
+            std::string asked = app.snapshot().dialogText;
             person.press(ButtonA);
             person.settle();
+            return asked;
         };
         for (int emummc = 0; emummc < 2; emummc++) {
             auto console = freshConsole();
@@ -3446,7 +3465,8 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             person.settle();
             s = app.snapshot();
             report("and Not now starts nothing", s.dialog.empty() && s.screen == "Main", s.dialog + " " + s.screen);
-            askToStart(person, app);
+            std::string asked = askToStart(person, app);
+            report("and Not now leaves \"First time on this console?\" to be said", asked.find("First time on this console?") != std::string::npos, asked);
             report("and it's said again next time, as it wasn't taken in", app.snapshot().dialog == Note, app.snapshot().dialog);
             person.press(ButtonA);
             person.waitUntilIdle();
@@ -3456,6 +3476,26 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
                    s.screen + " " + s.resultsTitle);
             person.press(ButtonA);
             person.waitUntilIdle();
+        }
+        // Extracting to a folder that isn't on the SD card writes nothing to it, so no note.
+        {
+            auto console = freshConsole();
+            forgetNote();
+            HostPlatform platform(root, keys, console.get());
+            platform.emummc = true;
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            person.waitUntilIdle();
+            if (app.snapshot().tickHint == "Tick all")
+                person.press(ButtonY);
+            chooseInMenu(person, app, "Extract the ticked");
+            std::string shown = app.snapshot().dialog;
+            person.waitUntilIdle();
+            report("extracting to a folder not on the SD card needs no note", shown != Note && app.snapshot().screen == "Results", shown + " " + app.snapshot().screen);
+            person.press(ButtonA);
+            person.waitUntilIdle();
+            sys::removeTree(root + "/output/extracted");
         }
     };
 

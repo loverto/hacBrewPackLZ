@@ -244,10 +244,22 @@ void App::keepLastLog() {
     _lastLogKept = true;
     std::string folder = _platform.dataFolder(), last = folder + "/log.txt", kept = folder + "/log before.txt";
     try {
-        if (sys::presence(last) != sys::Presence::There)
+        // A turned-down answer (2001-0106) never means it's missing, so it's moved all the same. The log kept from before goes only once this
+        // one is known to be there.
+        sys::Presence was = sys::presence(last);
+        if (was == sys::Presence::Missing)
             return;
-        sys::removeFile(kept);
-        sys::renameFile(last, kept);
+        if (was == sys::Presence::There)
+            sys::removeFile(kept);
+        try {
+            sys::renameFile(last, kept);
+        } catch (const ToolError&) {
+            // The console won't rename over a file: asked again, and moved over the older one if it's there now.
+            if (was == sys::Presence::There || sys::presence(last) != sys::Presence::There)
+                throw;
+            sys::removeFile(kept);
+            sys::renameFile(last, kept);
+        }
     } catch (const ToolError& e) {
         // The log then starts again over the last one, as before.
         _keptLogProblem = std::string("Couldn't keep the last log as log before.txt: ") + e.what();

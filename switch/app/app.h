@@ -1085,6 +1085,7 @@ private:
     void pressInstall();
     void pressQuit();
     void beginJob(JobKind kind, const std::vector<std::string>& keys, std::function<void()> work);
+    bool writesToCard(JobKind kind, const std::vector<std::string>& keys);
     void beginCompress(const std::vector<std::string>& keys);
     void beginCheck();
     void beginExtract();

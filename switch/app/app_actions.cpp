@@ -1016,10 +1016,25 @@ void App::pressQuit() {
     _dirty = true;
 }
 
+/// Whether a job writes to the SD card. Installed and replaced games always do with emuMMC, as the console's memory is on the card too, and so
+/// does a temporary copy. NSPs and extracted files only do when their folder is on it.
+bool App::writesToCard(JobKind kind, const std::vector<std::string>& keys) {
+    auto onCard = [](const std::string& folder) { return folder.rfind("sdmc:", 0) == 0; };
+    if (kind == JobKind::Extracting)
+        return onCard(extractFolder());
+    if (onCard(nspFolder()))
+        return true;
+    sys::Lock lock(_mutex);
+    for (auto& key : keys)
+        if (const Row* row = findLocked(key); row && (goesOnConsole(*row) || temporaryCopy(*row) > 0))
+            return true;
+    return false;
+}
+
 void App::beginJob(JobKind kind, const std::vector<std::string>& keys, std::function<void()> work) {
     // With emuMMC the console's own memory is on the SD card beside the games, and a card that fails under a big job takes both: said once,
-    // before the first job that writes, with a backup as what to do.
-    if ((kind == JobKind::Compressing || kind == JobKind::Extracting) && !_settings.emummcWarned && _platform.runsFromEmummc()) {
+    // before the first job that writes to the card, with a backup as what to do.
+    if ((kind == JobKind::Compressing || kind == JobKind::Extracting) && !_settings.emummcWarned && _platform.runsFromEmummc() && writesToCard(kind, keys)) {
         auto note = std::make_unique<Dialog>();
         note->title = "Your console's memory is on this SD card";
         note->paragraphs.push_back("You start Atmosph\xC3\xA8re from emuMMC, so the console's own memory sits on the SD card beside your games. Back it up with "
@@ -1035,6 +1050,11 @@ void App::beginJob(JobKind kind, const std::vector<std::string>& keys, std::func
         _dialog = std::move(note);
         _dirty = true;
         return;
+    }
+    // "First time on this console?" is said until a job of them has really started, not when one was only asked about.
+    if (kind == JobKind::Compressing && !_settings.warned) {
+        _settings.warned = true;
+        saveSettings();
     }
     prepareJob(keys, kind);
     _screen = Screen::Job;
@@ -1461,10 +1481,6 @@ void App::askToCompress(bool toConsole) {
 
     std::vector<std::string> keys = plan.order;
     dialog->choices.push_back({word, [this, keys, toConsole] {
-        if (!_settings.warned) {
-            _settings.warned = true;
-            saveSettings();
-        }
         _consoleOnce = toConsole;
         beginCompress(keys);
     }});

@@ -6,6 +6,7 @@
 #include <sys/stat.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
@@ -321,12 +322,13 @@ public:
         // Atmosphère answers config item 65007 with the kind of emuMMC it runs from, 0 for none. Anything else that answers is taken as no.
         if (_emummc < 0) {
             u64 type = 0;
-            _emummc = 0;
+            int found = 0;
             if (R_SUCCEEDED(splInitialize())) {
                 if (R_SUCCEEDED(splGetConfig((SplConfigItem)65007, &type)))
-                    _emummc = type != 0 ? 1 : 0;
+                    found = type != 0 ? 1 : 0;
                 splExit();
             }
+            _emummc = found;
         }
         return _emummc == 1;
     }
@@ -464,7 +466,7 @@ private:
     bool _usb = false;
     bool _nifm = false;
     /// Whether it runs from emuMMC, asked the first time: -1 not asked yet.
-    int _emummc = -1;
+    std::atomic<int> _emummc{-1};
     bool _sockets = false;
     std::unique_ptr<ConsoleApi> _console;
     std::string _problem;
