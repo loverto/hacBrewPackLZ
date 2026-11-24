@@ -2353,6 +2353,13 @@ void App::startCardCheck(i64 free, i64 total) {
         showMessage("After the work", "The SD card can be checked once the work going on now is done.");
         return;
     }
+    // Read again, as the question may have been open a while.
+    free = cardCheckFree();
+    total = cardCheckTotal();
+    if (free < 0 || planCardCheck(free, cardCheckSizes()).files == 0) {
+        showMessage("Not enough free space to check", "Free some space, then try again.");
+        return;
+    }
     // A list being looked through gives way, and picks up again afterwards.
     quietenWorker();
     {
@@ -2406,7 +2413,7 @@ void App::checkTheCard(i64 free, i64 total) {
     }
     sink().progress("Deleting them", 0, 1, 0);
     bool left = true;
-    for (int tries = 0; tries < 10 && left; tries++) {
+    for (int tries = 0; tries < 10 && left && !(tries > 0 && _closing); tries++) {
         if (tries > 0)
             sys::sleepMs(1000);
         try {
@@ -2430,8 +2437,11 @@ void App::checkTheCard(i64 free, i64 total) {
             break;
         case CardCheckResult::Kind::Fake:
             title = "Fake card";
-            detail = total > 0 ? format("It holds about %s, not %s.", formatSize(result.realBytes).c_str(), formatSize(total).c_str())
-                               : format("It holds about %s.", formatSize(result.realBytes).c_str());
+            if (result.realBytes < (1 << 20))
+                detail = total > 0 ? format("It holds next to nothing, not %s.", formatSize(total).c_str()) : std::string("It holds next to nothing.");
+            else
+                detail = total > 0 ? format("It holds about %s, not %s.", formatSize(result.realBytes).c_str(), formatSize(total).c_str())
+                                   : format("It holds about %s.", formatSize(result.realBytes).c_str());
             advice = "Copy what's on it to a PC and stop using it.";
             break;
         case CardCheckResult::Kind::Failing:
@@ -2459,10 +2469,19 @@ void App::checkTheCard(i64 free, i64 total) {
             detail = left ? "It stopped before it could say anything about the card." : "Nothing was left on the card.";
             break;
     }
-    if (left) {
-        detail += " Some test files are still there. They're deleted the next time the app opens.";
+    // For a card that's fake or failing, what to do comes first, in large, and the test files after it.
+    bool bad = result.kind == CardCheckResult::Kind::Fake || result.kind == CardCheckResult::Kind::Failing ||
+               result.kind == CardCheckResult::Kind::StoppedTakingWrites;
+    const char* stillThere = "Some test files are still there. They're deleted the next time the app opens.";
+    {
         sys::Lock lock(_mutex);
-        _resultsEmptyTitle = "Some test files are still there";
+        if (bad) {
+            _resultsEmptyTitle = advice;
+            advice = left ? stillThere : "Its test files were deleted.";
+        } else if (left) {
+            detail += std::string(" ") + stillThere;
+            _resultsEmptyTitle = "Some test files are still there";
+        }
     }
     finishJob(title, detail, advice);
 }

@@ -3723,6 +3723,15 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         person.press(ButtonA);
         person.settle();
 
+        setFor("HBP_TEST_CARD_FREE", "-1");
+        chooseInMenu(person, app, "Check the SD card");
+        person.settle();
+        s = app.snapshot();
+        report("a card that won't say what's free is told so, and nothing is written", s.dialog == "The SD card won't say how much is free" && !sys::exists(folder),
+               s.dialog + ": " + s.dialogText);
+        person.press(ButtonA);
+        person.settle();
+
         // Big enough to be stopped part of the way.
         setFor("HBP_TEST_CARD_FREE", std::to_string(1LL << 30));
         chooseInMenu(person, app, "Check the SD card");

@@ -134,6 +134,7 @@ App::~App() {
 }
 
 void App::shutdown() {
+    _closing = true;
     _sink->stop = true;
     _worker.join();
     _analyst.join();

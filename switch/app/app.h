@@ -1459,6 +1459,8 @@ private:
     bool _goOnAnyway = false;
     /// The job about to start was gone on with that way: it keeps RoomToKeep, set as it starts on the worker.
     bool _goOnAnywayJob = false;
+    /// The app is closing: retries that can wait for next time stop.
+    std::atomic<bool> _closing{false};
     /// What the last job installed from files that were kept, for asking the once whether to delete them.
     std::vector<std::string> _installedKept;
     /// Measuring by itself waits while the battery's low, which is only asked about now and then.
