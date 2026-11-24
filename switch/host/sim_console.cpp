@@ -42,9 +42,12 @@ public:
     /// A step of its own, as on a console, so the power can go between the journal knowing of it and its being made.
     void create() override {
         _console.tick();
-        i64 held = _size >= 0 ? _size : roomToHold(0, 0, GrowBy, _console.freeForWriter(_storage));
+        i64 total = _console.totalBytes(_storage);
+        if (_size < 0 && total <= 0)
+            throw ToolError(roomNotKnown(storageName(_storage), "no answer"));
+        i64 held = _size >= 0 ? _size : roomToHold(0, 0, GrowBy, _console.freeForWriter(_storage), roomToKeepOn(total));
         if (held < 0)
-            throw ToolError(noRoomToKeep(storageName(_storage)));
+            throw ToolError(noRoomToKeep(storageName(_storage), roomToKeepOn(total), total));
         if (_size >= 0 && held > _console.freeBytes(_storage))
             throw ToolError("Couldn't get room for a new copy (2005-0007)");
         _file.reset(new sys::File(_console.placeholderPath(_storage, _token), sys::File::Mode::Create));
@@ -69,9 +72,10 @@ public:
         if (end > _room) {
             if (_size >= 0)
                 throw ToolError("Internal error: more was written than the placeholder was made for");
-            i64 wanted = roomToHold(_room, end, GrowBy, _console.freeForWriter(_storage));
+            i64 total = _console.totalBytes(_storage);
+            i64 wanted = roomToHold(_room, end, GrowBy, _console.freeForWriter(_storage), roomToKeepOn(total));
             if (wanted < 0)
-                throw ToolError(noRoomToKeep(storageName(_storage)));
+                throw ToolError(noRoomToKeep(storageName(_storage), roomToKeepOn(total), total));
             hold(wanted);
         }
         _file->write(offset, data, size);
@@ -407,7 +411,7 @@ i64 SimConsole::freeForWriter(Storage storage) {
     return freeBytes(storage);
 }
 
-i64 SimConsole::totalBytes(Storage) { return SimTotal; }
+i64 SimConsole::totalBytes(Storage storage) { return _total[storage == Storage::Sd ? 1 : 0]; }
 
 std::unique_ptr<ContentWriter> SimConsole::createContent(Storage storage, i64 size) {
     tick();
@@ -460,8 +464,11 @@ void SimConsole::removeMeta(Storage storage, const MetaKey& key) {
 
 void SimConsole::setRecords(u64 applicationId, const std::vector<std::pair<MetaKey, Storage>>& list) {
     tick();
-    if (_refuseRecordsFrom > 0 && ++_recordsAsked >= _refuseRecordsFrom)
+    if (_refuseRecordsFrom > 0 && ++_recordsAsked >= _refuseRecordsFrom && (!_refuseRecordsOnce || _recordsAsked == _refuseRecordsFrom)) {
+        // As on a console: what it listed is taken away first (DeleteRecords), and then the new list is turned down.
+        sys::removeFile(recordsPath(applicationId));
         throw ToolError("Couldn't tell the home menu about the new copy (2002-3005)");
+    }
     std::string text;
     for (auto& record : list)
         text += format("%016llx %u %d %d\n", (unsigned long long)record.first.id, record.first.version, record.first.type, (int)record.second);

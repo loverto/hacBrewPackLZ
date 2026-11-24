@@ -931,19 +931,22 @@ constexpr i64 FlushEvery = 256LL << 20;
 void NspOutput::makeRoomFor(i64 end) {
     if (end <= _roomFor)
         return;
-    // Room is checked a step at a time, and set aside where the file system allows, never leaving less than RoomToKeep. A PC over the network
-    // has its own disk to look after, and where the system won't say what's free, writing goes on as before.
+    // Room is checked a step at a time, and set aside where the file system allows, never leaving less than 2% of the SD card free
+    // (roomToKeepOn), or RoomToKeep on a USB drive. A PC over the network has its own disk to look after, and where the system won't say what's
+    // free, writing goes on as before.
     i64 held = _setsAside ? _setAside : _position;
     i64 free = sys::knownFreeSpace(_partPath);
     bool onCard = _path.rfind("sdmc:", 0) == 0;
     size_t slash = _path.find_last_of('/');
     std::string where = onCard ? "the SD card" : "'" + _path.substr(0, slash == std::string::npos ? 0 : slash) + "'";
+    i64 total = onCard ? sys::totalSpace("sdmc:/") : 0;
     // The card not saying is no reason to risk its last byte.
-    if (free < 0 && onCard)
+    if (onCard && (free < 0 || total <= 0))
         throw ToolError(roomNotKnown(where.c_str(), "no answer"));
-    i64 wanted = free < 0 ? std::max(end, held + SetAsideStep) : roomToHold(held, end, SetAsideStep, free);
+    i64 keep = onCard ? roomToKeepOn(total) : RoomToKeep;
+    i64 wanted = free < 0 ? std::max(end, held + SetAsideStep) : roomToHold(held, end, SetAsideStep, free, keep);
     if (wanted < 0)
-        throw ToolError(noRoomToKeep(where.c_str()));
+        throw ToolError(noRoomToKeep(where.c_str(), keep, total));
     if (_setsAside) {
         // Near the end of what's free, it can still fit if it doesn't ask for more than it needs.
         if (_file.reserve(wanted) || (wanted > end && _file.reserve(wanted = end)))

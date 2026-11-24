@@ -282,10 +282,77 @@ bool loadJournalFile(const std::string& path, Journal& journal) {
     return Journal::parse(text, journal);
 }
 
+void undoWriting(ConsoleApi& console, const Journal& journal);
+
+/// What became of a swap being finished.
+enum class SwitchOutcome {
+    Switched,
+    /// The new copy's files had gone, so the game stays as it was.
+    NewCopyGone,
+    /// Both copies' files had gone.
+    BothGone,
+};
+
+/// Lists a game on the home menu the new way, and if the console turns that down, puts back what it listed before, so the game isn't left
+/// with no entry at all. Throws what the console said either way.
+static void listForHomeMenu(ConsoleApi& console, u64 applicationId, const std::vector<std::pair<MetaKey, Storage>>& records) {
+    std::vector<std::pair<MetaKey, Storage>> before;
+    try {
+        before = console.records(applicationId);
+    } catch (const ToolError& e) {
+        sink().message(std::string("Couldn't read what the home menu listed for the game before: ") + e.what());
+    }
+    try {
+        console.setRecords(applicationId, records);
+    } catch (const ToolError& e) {
+        if (!before.empty()) {
+            try {
+                console.setRecords(applicationId, before);
+                sink().message(std::string("The console turned down the new home menu entry, so the old one is back: ") + e.what());
+            } catch (const ToolError& again) {
+                // Bring them back finds a game with no entry at the next opening.
+                sink().message(std::string("The console turned down the new home menu entry and the old one too: ") + again.what());
+            }
+        }
+        throw;
+    }
+}
+
 /// Everything from the switch on. Each step can safely be done again, so a power cut part way through just means starting here again.
-void finishSwitch(ConsoleApi& console, const Journal& journal) {
+SwitchOutcome finishSwitch(ConsoleApi& console, const Journal& journal) {
+    // The new copy has to be all there before the old one goes: something else may have taken its files away since it was written, and
+    // finishing then would leave the game with neither copy.
+    bool newThere = std::all_of(journal.newContents.begin(), journal.newContents.end(), [&](const InstalledContent& c) { return console.hasContent(journal.storage, c.id); }) &&
+                    std::all_of(journal.kept.begin(), journal.kept.end(), [&](const ContentId& id) { return console.hasContent(journal.storage, id); });
+    if (!newThere) {
+        bool newIsOld = std::any_of(journal.oldMetas.begin(), journal.oldMetas.end(), [&](const InstalledMeta& m) { return m.key == journal.newKey && m.storage == journal.storage; });
+        if (journal.newKey.id != 0 && !newIsOld && console.hasMeta(journal.storage, journal.newKey))
+            console.removeMeta(journal.storage, journal.newKey);
+        bool oldThere = std::all_of(journal.oldMetas.begin(), journal.oldMetas.end(), [&](const InstalledMeta& m) {
+            return console.hasMeta(m.storage, m.key) &&
+                   std::all_of(m.contents.begin(), m.contents.end(), [&](const InstalledContent& c) { return console.hasContent(m.storage, c.id); });
+        });
+        if (oldThere) {
+            // The home menu goes back to the old copy's parts, with whatever else it listed for the game.
+            std::vector<std::pair<MetaKey, Storage>> old;
+            for (auto& m : journal.oldMetas)
+                old.emplace_back(m.key, m.storage);
+            for (auto& record : journal.newRecords) {
+                if (!(record.first == journal.newKey))
+                    old.push_back(record);
+            }
+            try {
+                console.setRecords(journal.applicationId, old);
+            } catch (const ToolError& e) {
+                sink().message(std::string("Couldn't put the old copy back on the home menu: ") + e.what());
+            }
+        }
+        undoWriting(console, journal);
+        return oldThere ? SwitchOutcome::NewCopyGone : SwitchOutcome::BothGone;
+    }
+
     console.setMeta(journal.storage, journal.newKey, journal.installMeta);
-    console.setRecords(journal.applicationId, journal.newRecords);
+    listForHomeMenu(console, journal.applicationId, journal.newRecords);
 
     for (auto& old : journal.oldMetas) {
         if (!(old.key == journal.newKey) && console.hasMeta(old.storage, old.key))
@@ -299,6 +366,7 @@ void finishSwitch(ConsoleApi& console, const Journal& journal) {
                 console.deleteContent(old.storage, content.id);
         }
     }
+    return SwitchOutcome::Switched;
 }
 
 /// Takes away whatever had been written. The game is still as it was.
@@ -480,11 +548,15 @@ public:
     InstallOutput(ConsoleApi& console, Journal& journal, std::string journalFolder, const char* readBackAs = "Checking every byte of the new copy") : _console(console), _journal(journal), _journalFolder(std::move(journalFolder)), _readBackAs(readBackAs) {}
 
     NcaStream& beginNca(const char*, i64 size, const char*) override {
-        // RoomToKeep stays free besides. One whose size isn't known yet is held to that as it grows (roomToHold).
+        // 2% of the storage stays free besides (roomToKeepOn). One whose size isn't known yet is held to that as it grows (roomToHold).
+        i64 total = _console.totalBytes(_journal.storage);
+        if (total <= 0)
+            throw ToolError(roomNotKnown(storageName(_journal.storage), "no answer"));
+        i64 keep = roomToKeepOn(total);
         i64 free = _console.freeBytes(_journal.storage);
-        if (size >= 0 && free < size + RoomToKeep)
+        if (size >= 0 && free < size + keep)
             throw ToolError(format("There isn't enough room on %s: this needs %s more plus %s kept free, and %s is free", storageName(_journal.storage),
-                                   formatSize(size).c_str(), formatSize(RoomToKeep).c_str(), formatSize(free).c_str()));
+                                   formatSize(size).c_str(), keptFree(keep, total).c_str(), formatSize(free).c_str()));
         _writer = std::make_unique<AlignedWriter>(_console.createContent(_journal.storage, size));
         // Written down before it's made, so that a power cut in between leaves nothing on the card the journal doesn't know of. Clearing up
         // passes over one that was never made.
@@ -607,7 +679,7 @@ void checkWritten(ConsoleApi& console, Storage storage, const std::vector<Instal
         hash.finish(result);
         auto expected = std::find_if(hashes.begin(), hashes.end(), [&](auto& h) { return h.first == content.id; });
         if (expected == hashes.end() || memcmp(result, expected->second.data(), 32) != 0)
-            throw ToolError(format("What was written to %s doesn't read back the same (%s). The card may be failing", storageName(storage), content.id.hex().c_str()));
+            throw DamagedData(format("What was written to %s doesn't read back the same (%s). The card may be failing", storageName(storage), content.id.hex().c_str()));
     }
     progress.done();
 }
@@ -734,7 +806,16 @@ void checkNewCopy(ConsoleApi& console, const TitleJob& job, const Journal& journ
                         throw;
                     throw ToolError(FirmwareRefusal + std::string(e.what()));
                 }
-                compareGameData(*view, image, candidate.id.hex(), "Having the console read it back");
+                try {
+                    compareGameData(*view, image, candidate.id.hex(), "Having the console read it back");
+                } catch (const DamagedFileSystem&) {
+                    throw;
+                } catch (const ToolError& e) {
+                    // Opened, it's taken the copy as it is: what it finds damaged reading it is what the card gave back.
+                    if (carriesCode(e.what(), isDamagedData))
+                        throw DamagedData(e.what());
+                    throw;
+                }
             } else {
                 checkLogo(console, journal.storage, candidate.id, raw, rebuilt.programId(), keyset);
                 auto view = readGameDataOf(raw, candidate.id.hex(), keyset);
@@ -841,8 +922,10 @@ ReplaceResult replaceTitle(ConsoleApi& console, const std::string& journalFolder
     journal.phase = Journal::Phase::Switching;
     saveJournal(journalFolder, journal);
 
-    finishSwitch(console, journal);
+    SwitchOutcome outcome = finishSwitch(console, journal);
     clearJournal(journalFolder);
+    if (outcome != SwitchOutcome::Switched)
+        throw ToolError("The new copy went missing before it could be swapped in, so the game stays as it was");
     swapping.done();
 
     result.after = output.totalBytes;
@@ -1000,8 +1083,14 @@ std::vector<std::string> Replacer::recover() {
     }
 
     if (journal.phase == Journal::Phase::Switching) {
-        finishSwitch(_console, journal);
-        done.push_back(format("Finished replacing a game that was interrupted (%016llx)", (unsigned long long)journal.applicationId));
+        SwitchOutcome outcome = finishSwitch(_console, journal);
+        unsigned long long id = journal.applicationId;
+        if (outcome == SwitchOutcome::Switched)
+            done.push_back(format("Finished replacing a game that was interrupted (%016llx)", id));
+        else if (outcome == SwitchOutcome::NewCopyGone)
+            done.push_back(format("Couldn't finish replacing a game that was interrupted (%016llx): its new copy had gone, so the game stays as it was", id));
+        else
+            done.push_back(format("Couldn't finish replacing a game that was interrupted (%016llx): both its copies are gone. Install it again", id));
     } else {
         undoWriting(_console, journal);
         if (journal.applicationId != 0)

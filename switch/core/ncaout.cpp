@@ -1447,7 +1447,7 @@ NcaInfo NcaBuilder::finish(NcaContentType contentType, u64 titleId, bool sign, i
             Bytes back(head.size());
             _output.readBack(0, back.data(), back.size());
             if (back != head)
-                throw ToolError("What was written doesn't read back the same. The card may be failing");
+                throw DamagedData("What was written doesn't read back the same. The card may be failing");
         }
 
         // The next piece is already on its way while this one gets hashed, so neither the card nor the processor is waiting for the other.
@@ -1492,7 +1492,7 @@ NcaInfo NcaBuilder::finish(NcaContentType contentType, u64 titleId, bool sign, i
                     u8 digest[DigestSize];
                     sha256(piece->bytes.get(), written.size, digest);
                     if (memcmp(digest, written.digest, DigestSize) != 0)
-                        throw ToolError("What was written doesn't read back the same. The card may be failing");
+                        throw DamagedData("What was written doesn't read back the same. The card may be failing");
                 }
                 hash.update(piece->bytes.get(), written.size);
                 position += written.size;

@@ -7,6 +7,7 @@
 // Whatever happens, and whenever the power goes, the game has to stay playable: every content its records list has to be there and
 // be right, nothing may be left lying around after the next start, and the job has to go through when tried again.
 #include <algorithm>
+#include <tuple>
 #include <climits>
 #include <cstdio>
 #include <functional>
@@ -265,13 +266,18 @@ void archivedCases(const std::string& folder, const std::vector<std::string>& in
 void roomCases(const std::string& folder, const std::vector<std::string>& inputs, const Keyset& keyset, const ConvertOptions& options) {
     const std::string journal = folder + "/journal";
     std::vector<std::string> all(inputs.begin(), inputs.begin() + 3);
-    auto fresh = [&](const std::string& name, const std::vector<std::string>& installed) {
+    // How big the pretend card and console memory say they are. 3 GB keeps RoomToKeep, as 2% of it is less.
+    constexpr i64 SmallCard = 3LL << 30, TerabyteCard = 1LL << 40;
+    i64 cardSize = SmallCard;
+    auto fresh = [&](const std::string& name, const std::vector<std::string>& installed, Storage where = Storage::Sd) {
         std::string path = folder + "/" + name;
         sys::removeTree(path);
         sys::removeTree(journal);
         sys::removeTree(options.tempDir);
         auto console = std::make_unique<SimConsole>(path, keyset);
-        console->install(installed, Storage::Sd);
+        console->setTotal(Storage::Sd, cardSize);
+        console->setTotal(Storage::Nand, cardSize);
+        console->install(installed, where);
         return console;
     };
     auto failure = [&](const std::function<void()>& job) {
@@ -282,7 +288,7 @@ void roomCases(const std::string& folder, const std::vector<std::string>& inputs
         }
         return std::string();
     };
-    auto kept = [](SimConsole& console) { return console.lowestFree(Storage::Sd) >= RoomToKeep; };
+    auto kept = [&](SimConsole& console) { return console.lowestFree(Storage::Sd) >= roomToKeepOn(cardSize); };
     auto said = [](SimConsole& console) { return format("lowest free %lld", (long long)console.lowestFree(Storage::Sd)); };
 
     // The rule itself.
@@ -294,6 +300,16 @@ void roomCases(const std::string& folder, const std::vector<std::string>& inputs
     report("what's held already counts as its own", roomToHold(5 * Mb, 10 * Mb, Step, 5 * Mb + RoomToKeep) == 10 * Mb);
     report("a copy of unknown size can start with nothing held at exactly RoomToKeep free", roomToHold(0, 0, Step, RoomToKeep) == 0);
     report("and can't start with less", roomToHold(0, 0, Step, RoomToKeep - 1) < 0);
+    // 2% of the console's storage, never less than RoomToKeep.
+    const i64 TwoPercent = TerabyteCard / 50;
+    report("a 1 TB card keeps 2% of it free", roomToKeepOn(TerabyteCard) == TwoPercent, formatSize(roomToKeepOn(TerabyteCard)));
+    report("a 3 GB card keeps RoomToKeep, as 2% is less", roomToKeepOn(SmallCard) == RoomToKeep);
+    report("a storage that won't say its size keeps RoomToKeep", roomToKeepOn(0) == RoomToKeep);
+    report("with 10 MB and 2% less a byte free it stops", roomToHold(0, 10 * Mb, Step, 10 * Mb + TwoPercent - 1, TwoPercent) < 0);
+    report("with exactly 10 MB and 2% free it goes on", roomToHold(0, 10 * Mb, Step, 10 * Mb + TwoPercent, TwoPercent) == 10 * Mb);
+    report("with a byte more it goes on too, at 2%", roomToHold(0, 10 * Mb, Step, 10 * Mb + TwoPercent + 1, TwoPercent) == 10 * Mb);
+    report("what's kept is said as the share of the card", keptFree(TwoPercent, TerabyteCard) == formatSize(TwoPercent) + " (2% of it)", keptFree(TwoPercent, TerabyteCard));
+    report("and RoomToKeep as itself", keptFree(RoomToKeep, SmallCard) == formatSize(RoomToKeep), keptFree(RoomToKeep, SmallCard));
 
     // What compressing the installed game and its DLC comes to, and what installing them from files takes, with all the room there is.
     i64 gameNew = 0, dlcInstalled = 0, baseInstalled = 0;
@@ -318,11 +334,17 @@ void roomCases(const std::string& folder, const std::vector<std::string>& inputs
         printf("  the game made again comes to %lld bytes, installed from its file %lld, its DLC %lld\n", (long long)gameNew, (long long)baseInstalled, (long long)dlcInstalled);
     }
 
-    // Compressing in place with less than RoomToKeep, exactly RoomToKeep, and half the copy more than that: each stops, says there isn't room
-    // rather than blaming the firmware, and leaves the game as it was. With twice the copy more, it goes through.
-    for (int which = 0; which < 4; which++) {
-        i64 free = which == 0 ? RoomToKeep - Mb : which == 1 ? RoomToKeep : which == 2 ? RoomToKeep + gameNew / 2 : RoomToKeep + 2 * gameNew + 16 * Mb;
-        const char* what = which == 0 ? "under 64 MB free" : which == 1 ? "exactly 64 MB free" : which == 2 ? "64 MB and half the copy free" : "64 MB and twice the copy free";
+    // Compressing in place with less than what's kept, exactly that, and half the copy more than that: each stops, says there isn't room
+    // rather than blaming the firmware, and leaves the game as it was. With twice the copy more, it goes through. On a small card that's
+    // RoomToKeep, and on a 1 TB one 2% of it.
+    for (int pass = 0; pass < 8; pass++) {
+        int which = pass % 4;
+        cardSize = pass < 4 ? SmallCard : TerabyteCard;
+        const i64 Keep = roomToKeepOn(cardSize);
+        i64 free = which == 0 ? Keep - Mb : which == 1 ? Keep : which == 2 ? Keep + gameNew / 2 : Keep + 2 * gameNew + 16 * Mb;
+        std::string kind = pass < 4 ? "64 MB" : "2% of a 1 TB card";
+        std::string whatText = which == 0 ? "under " + kind + " free" : which == 1 ? "exactly " + kind + " free" : which == 2 ? kind + " and half the copy free" : kind + " and twice the copy free";
+        const char* what = whatText.c_str();
         auto console = fresh("room_inplace", all);
         u64 app = console->listApplications().at(0);
         i64 before = console->describe(app).totalBytes();
@@ -336,11 +358,65 @@ void roomCases(const std::string& folder, const std::vector<std::string>& inputs
         } else {
             report(format("compressing with %s goes through", what), error.empty() && console->checkConsistent(keyset).empty(), error);
         }
-        // Under 64 MB to begin with, nothing at all is taken.
+        if (pass >= 4 && which < 3)
+            report(format("with %s, it says 2%% of the card stays free", what), error.find("(2% of it)") != std::string::npos, error);
+        // Under what's kept to begin with, nothing at all is taken.
         bool untouched = which == 0 ? console->lowestFree(Storage::Sd) == free : kept(*console);
-        report(format(which == 0 ? "with %s, nothing was taken" : "with %s, the card never had less than 64 MB free", what), untouched, said(*console));
+        report(format(which == 0 ? "with %s, nothing was taken" : "with %s, the card never had less than that free", what), untouched, said(*console));
         auto stray = console->strayFiles();
         report(format("with %s, nothing is left lying around", what), stray.empty(), stray.empty() ? "" : stray[0]);
+    }
+    cardSize = SmallCard;
+
+    // A 1 TB card filled to 400 MB free, as a tester's was: refused before anything is written, saying how much stays free.
+    {
+        cardSize = TerabyteCard;
+        auto console = fresh("room_full_terabyte", all);
+        u64 app = console->listApplications().at(0);
+        i64 before = console->describe(app).totalBytes();
+        console->setFree(Storage::Sd, 400 * Mb);
+        std::string error = failure([&] { replaceAll(*console, keyset, journal, app, options); });
+        report("a 1 TB card with 400 MB free: compressing is refused and says 2% stays free",
+               error.find("enough room") != std::string::npos && error.find("(2% of it)") != std::string::npos, error);
+        report("and nothing at all is written to it", console->lowestFree(Storage::Sd) == 400 * Mb, said(*console));
+        report("and the game is as it was on the full card", console->checkConsistent(keyset).empty() && console->describe(app).totalBytes() == before);
+        report("and nothing is left lying around on the full card", console->strayFiles().empty());
+        cardSize = SmallCard;
+    }
+
+    // The smallest console memory, about 25 GB: 2% of it stays free, and a game that fits besides that goes through.
+    {
+        cardSize = 25LL << 30;
+        const i64 Keep = roomToKeepOn(cardSize);
+        for (int roomy = 0; roomy < 2; roomy++) {
+            auto console = fresh("room_console", all, Storage::Nand);
+            u64 app = console->listApplications().at(0);
+            i64 before = console->describe(app).totalBytes();
+            console->setFree(Storage::Nand, roomy ? Keep + 2 * gameNew + 16 * Mb : Keep + gameNew / 2);
+            std::string error = failure([&] { replaceAll(*console, keyset, journal, app, options); });
+            if (roomy)
+                report("in the console memory with room besides its 2%, compressing goes through", error.empty() && console->checkConsistent(keyset).empty(), error);
+            else
+                report("in the console memory without room besides its 2%, it stops and the game is as it was",
+                       error.find("enough room") != std::string::npos && console->checkConsistent(keyset).empty() && console->describe(app).totalBytes() == before, error);
+            report(format("and the console memory never had less than 2%% of it free (%s)", roomy ? "with room" : "without"), console->lowestFree(Storage::Nand) >= Keep,
+                   format("lowest free %lld", (long long)console->lowestFree(Storage::Nand)));
+        }
+        cardSize = SmallCard;
+    }
+
+    // The console not saying how big the card is: nothing is written, the same as when it won't say what's free.
+    {
+        cardSize = 0;
+        auto console = fresh("room_no_size", all);
+        u64 app = console->listApplications().at(0);
+        i64 before = console->describe(app).totalBytes();
+        console->setFree(Storage::Sd, 4LL << 30);
+        std::string error = failure([&] { replaceAll(*console, keyset, journal, app, options); });
+        report("the console not saying how big the card is stops it and says so", error.find("Couldn't tell how much room is left") != std::string::npos, error);
+        report("and nothing is written then", console->lowestFree(Storage::Sd) == (4LL << 30), said(*console));
+        report("and the game is as it was without the card's size", console->checkConsistent(keyset).empty() && console->describe(app).totalBytes() == before);
+        cardSize = SmallCard;
     }
 
     // Nothing checked before it starts, as with an estimate far too low: installing the game from its file with a quarter of it free besides.
@@ -450,6 +526,7 @@ void roomCases(const std::string& folder, const std::vector<std::string>& inputs
         }
         console->losePowerAt(0);
         auto restarted = std::make_unique<SimConsole>(folder + "/room_cut", keyset);
+        restarted->setTotal(Storage::Sd, cardSize);
         Replacer(*restarted, journal).recover();
         sys::removeTree(options.tempDir);
         std::string problem = restarted->checkConsistent(keyset);
@@ -682,13 +759,20 @@ int main(int argc, char** argv) {
         } corrupter(*console);
         setSink(&corrupter);
         std::string error;
+        bool asData = false;
         try {
             replaceAll(*console, keyset, journal, application, options);
+        } catch (const DamagedData& e) {
+            error = e.what();
+            asData = true;
         } catch (const ToolError& e) {
             error = e.what();
         }
         setSink(nullptr);
         console->setCardCorrupts(false);
+        // What was written not reading back the same is the card, so it comes as damaged data, which stops a whole job, not just this game.
+        if (error.find("doesn't read back") != std::string::npos)
+            report("and it comes as damaged data, which stops the whole job", asData, error);
         // The pretend console turns bad reads on at the first "Checking every byte" label, which for a game with several programs comes while
         // the originals are still being read, so the job can stop on a damaged-looking original as well. With one program it can't.
         bool saysSo = error.find("doesn't read back") != std::string::npos ||
@@ -698,6 +782,109 @@ int main(int argc, char** argv) {
         report("and the original is still whole", problem.empty(), problem);
         auto stray = console->strayFiles();
         report("with nothing left behind", stray.empty(), stray.empty() ? "" : stray[0]);
+    }
+
+    // The console turning down the new home menu entry: the old one goes back, so the game isn't left off the home menu, and the next start
+    // finishes the swap.
+    {
+        auto console = freshConsole("records_refused");
+        auto oldRecords = console->records(application);
+        console->refuseRecordsOnce(1);
+        std::string error;
+        try {
+            replaceAll(*console, keyset, journal, application, options);
+        } catch (const ToolError& e) {
+            error = e.what();
+        }
+        report("the console turning down the new entry stops it and says so", error.find("2002-3005") != std::string::npos, error);
+        report("and the game's old entry is back on the home menu", console->records(application) == oldRecords, listed(console->records(application)));
+        auto restarted = std::make_unique<SimConsole>(folder + "/records_refused", keyset);
+        auto notes = Replacer(*restarted, journal).recover();
+        sys::removeTree(options.tempDir);
+        std::string problem = restarted->checkConsistent(keyset);
+        report("and the next start finishes the swap", notes.size() == 1 && notes[0].find("Finished replacing") != std::string::npos && problem.empty(),
+               notes.empty() ? problem : notes[0] + " " + problem);
+    }
+
+    // A swap cut short, whose new copy's files are gone by the next start (something else took them away): the old copy stays, rather than
+    // the game being left with neither. And with the old copy's files gone too, it says so.
+    {
+        auto readText = [](const std::string& path) {
+            sys::File file(path, sys::File::Mode::Read);
+            std::string text((size_t)file.size(), '\0');
+            if (!text.empty())
+                file.read(0, &text[0], text.size());
+            return text;
+        };
+        // The first step at which the journal says the swap has begun, looked for from the end, as the swap comes last.
+        int switching = 0;
+        for (int cut = steps; cut >= 1; cut--) {
+            auto console = freshConsole("swap_gone");
+            console->losePowerAt(cut);
+            try {
+                replaceAll(*console, keyset, journal, application, options);
+            } catch (const PowerCut&) {
+            } catch (const ToolError&) {
+            }
+            console->losePowerAt(0);
+            if (sys::exists(journal + "/journal.txt") && readText(journal + "/journal.txt").rfind("phase 1", 0) == 0)
+                switching = cut;
+            else if (switching > 0)
+                break;
+        }
+        report("the power can be cut once the swap has begun", switching > 0);
+        for (int both = 0; both < 2 && switching > 0; both++) {
+            {
+                auto original = freshConsole("swap_gone");
+                original->losePowerAt(switching);
+                try {
+                    replaceAll(*original, keyset, journal, application, options);
+                } catch (const PowerCut&) {
+                } catch (const ToolError&) {
+                }
+                original->losePowerAt(0);
+            }
+            auto restarted = std::make_unique<SimConsole>(folder + "/swap_gone", keyset);
+            // What the home menu listed and what the game came to just before this swap, which is the last of the job's (its DLC's): the swap
+            // before it had finished.
+            // In any order, as a swap has always put the new copy first.
+            auto sortedList = [](std::vector<std::pair<MetaKey, Storage>> records) {
+                std::sort(records.begin(), records.end(), [](const auto& a, const auto& b) {
+                    return std::make_tuple(a.first.id, a.first.version, a.first.type, (int)a.second) < std::make_tuple(b.first.id, b.first.version, b.first.type, (int)b.second);
+                });
+                return listed(records);
+            };
+            std::string before = sortedList(restarted->records(application));
+            i64 beforeBytes = restarted->describe(application).totalBytes();
+            std::string text = readText(journal + "/journal.txt");
+            for (size_t at = 0; at < text.size();) {
+                size_t end = text.find('\n', at);
+                std::string line = text.substr(at, end == std::string::npos ? std::string::npos : end - at);
+                at = end == std::string::npos ? text.size() : end + 1;
+                bool isNew = line.rfind("new ", 0) == 0, isOld = line.rfind("oldcontent ", 0) == 0;
+                ContentId id;
+                if ((isNew || (both && isOld)) && ContentId::parse(line.substr(isNew ? 4 : 11, 32), id)) {
+                    for (Storage s : {Storage::Sd, Storage::Nand}) {
+                        if (restarted->hasContent(s, id))
+                            restarted->deleteContent(s, id);
+                    }
+                }
+            }
+            auto notes = Replacer(*restarted, journal).recover();
+            sys::removeTree(options.tempDir);
+            std::string note = notes.empty() ? "" : notes[0];
+            if (!both) {
+                std::string problem = restarted->checkConsistent(keyset);
+                report("a cut-short swap whose new copy has gone keeps the old copy and says so",
+                       note.find("its new copy had gone, so the game stays as it was") != std::string::npos && problem.empty(), note + " " + problem);
+                report("and the home menu lists the old copy again", sortedList(restarted->records(application)) == before, listed(restarted->records(application)) + " | before: " + before);
+                report("and the game is the size it was", restarted->describe(application).totalBytes() == beforeBytes);
+            } else {
+                report("with the old copy's files gone too, it says both are gone", note.find("both its copies are gone") != std::string::npos, note);
+            }
+            auto stray = restarted->strayFiles();
+            report(both ? "and nothing is left lying around when both are gone" : "and nothing is left lying around after it", stray.empty(), stray.empty() ? "" : stray[0]);
+        }
     }
 
     // The power goes at every step along the way, or every so many steps for a large title.

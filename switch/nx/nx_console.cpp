@@ -184,11 +184,12 @@ public:
         // The content ID that goes with a placeholder only says which folder to make sure of, and the real one isn't known yet.
         NcmContentId unknown;
         memcpy(unknown.c, _placeholder.uuid.uuid, sizeof(unknown.c));
-        // A copy whose size isn't known yet starts with a big step, as long as that leaves RoomToKeep.
+        // A copy whose size isn't known yet starts with a big step, as long as that leaves 2% of the storage free (roomToKeepOn).
         if (!_exact) {
-            _size = roomToHold(0, 0, GrowBy, freeNow());
+            _total = totalNow();
+            _size = roomToHold(0, 0, GrowBy, freeNow(), roomToKeepOn(_total));
             if (_size < 0)
-                throw ToolError(noRoomToKeep(storageName(_where)));
+                throw ToolError(noRoomToKeep(storageName(_where), roomToKeepOn(_total), _total));
         }
         Result rc = ncmContentStorageCreatePlaceHolder(_storage, &unknown, &_placeholder, _size);
         if (R_FAILED(rc) && !_exact) {
@@ -279,12 +280,27 @@ private:
         throw ToolError(roomNotKnown(storageName(_where), codeOf(rc)));
     }
 
+    /// How big the storage is, which says how much of it stays free. If the console won't say, the job stops, as for what's free.
+    i64 totalNow() {
+        constexpr int Tries = 4;
+        s64 total = 0;
+        Result rc = 0;
+        for (int attempt = 1; attempt <= Tries; attempt++) {
+            rc = ncmContentStorageGetTotalSpaceSize(_storage, &total);
+            if (R_SUCCEEDED(rc) && total > 0)
+                return total;
+            if (attempt < Tries)
+                svcSleepThread(50'000'000LL * attempt);
+        }
+        throw ToolError(roomNotKnown(storageName(_where), R_FAILED(rc) ? codeOf(rc) : std::string("no answer")));
+    }
+
     void grow(i64 end) {
         if (_exact)
             throw ToolError("Internal error: more was written than the placeholder was made for");
-        i64 wanted = roomToHold(_size, end, GrowBy, freeNow());
+        i64 wanted = roomToHold(_size, end, GrowBy, freeNow(), roomToKeepOn(_total));
         if (wanted < 0)
-            throw ToolError(noRoomToKeep(storageName(_where)));
+            throw ToolError(noRoomToKeep(storageName(_where), roomToKeepOn(_total), _total));
         flushWrites();
         Result rc = ncmContentStorageSetPlaceHolderSize(_storage, &_placeholder, wanted);
         if (R_FAILED(rc) && wanted > end) {
@@ -323,6 +339,8 @@ private:
     NcmPlaceHolderId _placeholder;
     bool _exact;
     i64 _size;
+    /// How big the storage is, asked once when one of unknown size is made.
+    i64 _total = 0;
     i64 _end = 0;
     i64 _unflushed = 0;
     bool _created = false;

@@ -38,6 +38,8 @@ public:
     void setCardCorrupts(bool corrupts) { _cardCorrupts = corrupts; }
     /// What's free from now on, which goes down as copies are written and up as contents are deleted. -1 for plenty.
     void setFree(Storage storage, i64 bytes);
+    /// How big the storage says it is, which sets what stays free on it (roomToKeepOn). 0 for a console that won't say.
+    void setTotal(Storage storage, i64 bytes) { _total[storage == Storage::Sd ? 1 : 0] = bytes; }
     /// The least that was free since setFree.
     i64 lowestFree(Storage storage) const { return _lowest[storage == Storage::Sd ? 1 : 0]; }
     /// What a copy being written takes on the storage, or gives back.
@@ -69,6 +71,12 @@ public:
     void refuseRecordsFrom(int asked) {
         _recordsAsked = 0;
         _refuseRecordsFrom = asked;
+        _refuseRecordsOnce = false;
+    }
+    /// The same, for that one time only.
+    void refuseRecordsOnce(int asked) {
+        refuseRecordsFrom(asked);
+        _refuseRecordsOnce = true;
     }
     InstalledGame describe(u64 applicationId) override;
     void readControl(InstalledGame& game) override;
@@ -137,6 +145,7 @@ private:
     bool _firmwareRefuses = false;
     bool _cardCorrupts = false;
     i64 _free[2] = {-1, -1};
+    i64 _total[2] = {64LL << 30, 64LL << 30};
     std::atomic<i64> _used[2]{};
     std::mutex _takeLock;
     i64 _lowest[2] = {INT64_MAX, INT64_MAX};
@@ -144,6 +153,7 @@ private:
     int _refuseFreeFrom = 0;
     int _recordsAsked = 0;
     int _refuseRecordsFrom = 0;
+    bool _refuseRecordsOnce = false;
     int _nextPlaceholder = 1;
     std::vector<Bytes> _tickets;
     std::vector<MetaKey> _unanswered;
