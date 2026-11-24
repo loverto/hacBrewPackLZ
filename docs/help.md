@@ -79,6 +79,14 @@ From a phone, use Wi-Fi.
 - **The Switch app's log** is `sdmc:/switch/hacBrewPackLZ/log.txt`, or `log-other.txt` beside it while the console won't let that name be made.
 - **Game files on the Switch** are looked for everywhere on the SD card but in the folders of the system and of custom firmware, `config`, `SaltySD`, hidden folders, and apps' own things more than one folder deep in `switch`. **Where to look**, in the + menu, says so under What's left out, and **Only look in one folder** looks through a folder you choose all the way down.
 
+## Keeping the SD card safe
+
+**Check the SD card**, under **Help** in the Switch app's + menu, finds fake cards, which say they hold more than they do, and parts of a card that fail. It writes test files into the free space, reads them back and deletes them, and it says how fast the card really is. It writes about 1 GB, plus 1 MB for each GB free, and leaves 256 MB free while it runs. On a fake card it can leave the card unreadable, as filling the card would, so back the card up on a PC first if you can. On a PC, H2testw (Windows) and F3 (Mac and Linux) check a card the same way, writing all its free space.
+
+With emuMMC, the console's own memory is on the SD card with your games. Back it up with Hekate now and then.
+
+While it works, the Switch app keeps 2% of the SD card and of the console's memory free, never less than 64 MB. A job that would go below that says the card is nearly full first, and **Go on anyway** keeps only 64 MB free, for that job.
+
 ## Reporting a problem
 
 Use **Report a problem**, under **Help**. Say what you were doing, such as which game and what you pressed, read through the report, and **Send** it. It goes straight to the developer, with no account needed: the version, the system, the settings, the games on the list and what the app said. None of your keys are in it, whatever happened. You're told what came of it, such as a problem that's already known, and the version that fixes it.
