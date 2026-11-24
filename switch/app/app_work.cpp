@@ -570,16 +570,27 @@ void App::firstLooksWhileMeasuring() {
 // -------------------------------------------------------------------------------------------------------------------
 // Making room
 
+i64 App::sizeOf(Storage storage) { return _console ? std::max<i64>(_console->totalBytes(storage), 0) : 0; }
+
+i64 App::cardSizeFor(const std::string& folder) { return folder.rfind("sdmc:", 0) == 0 ? std::max<i64>(sys::totalSpace("sdmc:/"), 0) : 0; }
+
+/// What's said about the 2% of the console's storage that stays free, when that's what it is.
+static std::string keptSaid(i64 keep, i64 total) {
+    return keep > RoomToKeep ? format(". %s always stays free there while this app works", keptFree(keep, total).c_str()) : "";
+}
+
 /// Refuses early rather than run out of room halfway. The new copy goes beside the old one, wherever that is.
 void App::needRoom(Storage storage, i64 output, i64 copy) {
-    i64 needed = output + copy + RoomToSpare;
+    i64 total = sizeOf(storage), keep = roomToKeepOn(total);
+    i64 needed = output + copy + keep;
     i64 free = _console ? _console->freeBytes(storage) : sys::freeSpace(_platform.dataFolder());
     if (free >= needed)
         return;
     if (copy > 0)
-        throw ToolError(format("It needs %s free on %s while it works, %s of it for a temporary copy of its solid NSZ, and there's %s", formatSize(needed).c_str(),
-                               storageName(storage), formatSize(copy).c_str(), formatSize(free).c_str()));
-    throw ToolError(format("It needs %s free on %s while it works, and there's %s. Compressing smaller games first can make room", formatSize(needed).c_str(), storageName(storage), formatSize(free).c_str()));
+        throw ToolError(format("It needs %s free on %s while it works, %s of it for a temporary copy of its solid NSZ, and there's %s%s", formatSize(needed).c_str(),
+                               storageName(storage), formatSize(copy).c_str(), formatSize(free).c_str(), keptSaid(keep, total).c_str()));
+    throw ToolError(format("It needs %s free on %s while it works, and there's %s%s. Compressing smaller games first can make room", formatSize(needed).c_str(),
+                           storageName(storage), formatSize(free).c_str(), keptSaid(keep, total).c_str()));
 }
 
 void App::needRoomIn(const std::string& folder, i64 output, i64 copy) {
@@ -588,14 +599,15 @@ void App::needRoomIn(const std::string& folder, i64 output, i64 copy) {
         throw ToolError("The folder " + folder + " can't be reached. If it's on a USB drive, is the drive plugged in?");
     if (output >= sys::largestFile(folder))
         throw ToolError(format("It comes to %s, and %s can't hold a file that large. FAT32 stops at 4 GB, so exFAT or NTFS is what it takes", formatSize(output).c_str(), folder.c_str()));
-    i64 needed = output + copy + RoomToSpare;
+    i64 total = cardSizeFor(folder), keep = roomToKeepOn(total);
+    i64 needed = output + copy + keep;
     i64 free = sys::freeSpace(folder);
     if (free >= needed)
         return;
     if (copy > 0)
-        throw ToolError(format("It needs %s free in %s, %s of it for a temporary copy of its solid NSZ, and there's %s", formatSize(needed).c_str(), folder.c_str(),
-                               formatSize(copy).c_str(), formatSize(free).c_str()));
-    throw ToolError(format("It needs %s free in %s, and there's %s", formatSize(needed).c_str(), folder.c_str(), formatSize(free).c_str()));
+        throw ToolError(format("It needs %s free in %s, %s of it for a temporary copy of its solid NSZ, and there's %s%s", formatSize(needed).c_str(), folder.c_str(),
+                               formatSize(copy).c_str(), formatSize(free).c_str(), keptSaid(keep, total).c_str()));
+    throw ToolError(format("It needs %s free in %s, and there's %s%s", formatSize(needed).c_str(), folder.c_str(), formatSize(free).c_str(), keptSaid(keep, total).c_str()));
 }
 
 i64 App::solidMemory() { return std::max<i64>(sys::spareMemory() - (256LL << 20), 0); }
@@ -650,7 +662,7 @@ App::RoomPlan App::planRoom() {
             item.name = row->name;
             // Compressed, what's made can't come to much more than what it's made from, and not compressed, it's already been worked out.
             i64 output = row->hasEstimate ? row->estimate.outputBytes + row->estimate.marginBytes : row->now + row->now / 8;
-            item.peak = output + RoomToSpare;
+            item.peak = output;
             item.copy = temporaryCopy(*row);
             if (goesOnConsole(*row)) {
                 bool toConsole = row->tab == TabInstalled ? row->storage == Storage::Nand : _settings.installToConsole || _consoleOnce;
@@ -667,6 +679,19 @@ App::RoomPlan App::planRoom() {
             items.push_back(std::move(item));
         }
     }
+
+    // What always stays free in each place, and how big that is: 2% of the console's storage, and RoomToKeep on a USB drive.
+    std::map<std::string, i64> sizes;
+    auto sizeIn = [&](const std::string& pool) -> i64 {
+        auto found = sizes.find(pool);
+        if (found != sizes.end())
+            return found->second;
+        i64 bytes = pool == "Console" ? sizeOf(Storage::Nand) : pool == "SD" ? (_console ? sizeOf(Storage::Sd) : cardSizeFor(folder)) : 0;
+        return sizes[pool] = bytes;
+    };
+    auto keepIn = [&](const std::string& pool) { return roomToKeepOn(sizeIn(pool)); };
+    for (auto& item : items)
+        item.peak += keepIn(item.pool);
 
     std::map<std::string, i64> free;
     auto freeIn = [&](const std::string& pool) -> i64& {
@@ -688,7 +713,7 @@ App::RoomPlan App::planRoom() {
         where = item.pool;
         i64 missing = item.peak - freeIn(item.pool);
         if (item.copy > 0) {
-            i64 onSd = item.copy + (item.pool == "SD" ? item.peak : RoomToSpare) - freeIn("SD");
+            i64 onSd = item.copy + (item.pool == "SD" ? item.peak : keepIn("SD")) - freeIn("SD");
             if (onSd > missing) {
                 missing = onSd;
                 where = "SD";
@@ -718,7 +743,12 @@ App::RoomPlan App::planRoom() {
             continue;
         plan.wontFit.push_back(items[i].name);
         std::string where;
-        plan.mostNeeded = std::max(plan.mostNeeded, shortOf(items[i], where));
+        i64 missing = shortOf(items[i], where);
+        if (missing > plan.mostNeeded && items[i].tooLarge.empty()) {
+            plan.kept = keepIn(where);
+            plan.keptTotal = sizeIn(where);
+        }
+        plan.mostNeeded = std::max(plan.mostNeeded, missing);
         plan.countsCopy = plan.countsCopy || (where == "SD" && items[i].copy > 0);
         if (!items[i].tooLarge.empty())
             plan.reason = items[i].tooLarge;
@@ -1001,6 +1031,17 @@ static const char* const DamagedAdvice =
     "The system says the file system it was writing to is damaged, so nothing more was written. Back up the SD card on a PC, check it there, "
     "and test it with H2testw or F3 before using it again.";
 
+/// The same when what was just written came back damaged (DamagedData): the card gave back something other than what went on it.
+static const char* const DamagedDataAdvice =
+    "What was just written came back damaged, so nothing more was written. Back up the SD card on a PC, check it there, "
+    "and test it with H2testw or F3 before using it again.";
+
+/// What to do about either, by which it was.
+static const char* damageAdvice(const ToolError& e) { return dynamic_cast<const DamagedData*>(&e) ? DamagedDataAdvice : DamagedAdvice; }
+
+/// How a job stopped by either is headed.
+static const char* damageTitle(bool data) { return data ? "Stopped: data came back damaged" : "Stopped: a damaged file system"; }
+
 // -------------------------------------------------------------------------------------------------------------------
 // Compressing and installing
 
@@ -1067,7 +1108,7 @@ bool App::consoleReadsWhatsMade(const std::vector<std::string>& keys) {
             return false;
         } catch (const ToolError& e) {
             logLine(e.what());
-            finishJob("Nothing was changed", e.what(), saysFileSystemDamaged(e) ? DamagedAdvice : "");
+            finishJob("Nothing was changed", e.what(), saysFileSystemDamaged(e) ? damageAdvice(e) : "");
             return false;
         }
     }
@@ -1094,7 +1135,7 @@ void App::compress(const std::vector<std::string>& keys) {
     if (!consoleReadsWhatsMade(keys))
         return;
 
-    bool stopped = false, damaged = false;
+    bool stopped = false, damaged = false, damagedData = false;
     std::string lowBattery;
     std::vector<std::string> installed;
     bool savedFile = false;
@@ -1134,6 +1175,9 @@ void App::compress(const std::vector<std::string>& keys) {
             // And one where the system says the card's file system is damaged, as it said to someone whose card was failing.
             if (const char* test = getenv("HBP_TEST_PROBLEM"); test && std::string(test) == "damaged")
                 throw ToolError("Couldn't finish writing the new copy (2002-4690)");
+            // And one where what was just written comes back different, as a failing card gives it back (DamagedData).
+            if (const char* test = getenv("HBP_TEST_PROBLEM"); test && std::string(test) == "damaged data")
+                throw DamagedData("What was written to the SD card doesn't read back the same. The card may be failing");
             compressOne(copy, result, leftOut);
             if (!leftOut && copy.tab != TabInstalled && copy.extracted.empty() && goesOnConsole(copy))
                 installed.push_back(copy.key);
@@ -1144,7 +1188,8 @@ void App::compress(const std::vector<std::string>& keys) {
             state = RowState::Failed;
             // A damaged file system stops the job here: going on to the next game would only write more to it.
             damaged = saysFileSystemDamaged(e);
-            result.message = damaged ? std::string(e.what()) + ". " + DamagedAdvice : withNextStep(e.what());
+            damagedData = dynamic_cast<const DamagedData*>(&e) != nullptr;
+            result.message = damaged ? std::string(e.what()) + ". " + damageAdvice(e) : withNextStep(e.what());
             logLine(copy.name + ": " + result.message);
         } catch (const std::bad_alloc&) {
             state = RowState::Failed;
@@ -1276,7 +1321,7 @@ void App::compress(const std::vector<std::string>& keys) {
         updateFreeSpace();
     } catch (const ToolError&) {
     }
-    finishJob(damaged ? "Stopped: a damaged file system" : stopped ? "Stopped" : anyFailed ? "Finished, with problems" : "Finished", detail);
+    finishJob(damaged ? damageTitle(damagedData) : stopped ? "Stopped" : anyFailed ? "Finished, with problems" : "Finished", detail);
 }
 
 /// How it went, in a sentence.
@@ -1769,7 +1814,7 @@ App::ResultLine App::resultFor(const Row& row) {
 /// Each game in turn, for what doesn't need anything more than doing something to it and saying how that went.
 void App::workThrough(const std::vector<std::string>& keys, const char* whenItFails, const std::function<void(const Row&, ResultLine&)>& work, const std::function<std::string(int, double)>& summary) {
     double started = sys::now();
-    bool stopped = false, damaged = false;
+    bool stopped = false, damaged = false, damagedData = false;
     int failed = 0;
     std::string lowBattery;
     for (auto& key : keys) {
@@ -1809,7 +1854,8 @@ void App::workThrough(const std::vector<std::string>& keys, const char* whenItFa
         } catch (const ToolError& e) {
             // A damaged file system stops it here, as going on would only write more to it.
             damaged = saysFileSystemDamaged(e);
-            fail(damaged ? std::string(e.what()) + ". " + DamagedAdvice : std::string(e.what()));
+            damagedData = dynamic_cast<const DamagedData*>(&e) != nullptr;
+            fail(damaged ? std::string(e.what()) + ". " + damageAdvice(e) : std::string(e.what()));
         } catch (const std::bad_alloc&) {
             if (std::string note = memoryNote(); !note.empty())
                 logLine(note);
@@ -1824,7 +1870,7 @@ void App::workThrough(const std::vector<std::string>& keys, const char* whenItFa
         endGameLocked();
     }
     std::string detail = summary(failed, sys::now() - started);
-    finishJob(damaged ? "Stopped: a damaged file system" : stopped ? "Stopped" : failed > 0 ? "Finished, with problems" : "Finished",
+    finishJob(damaged ? damageTitle(damagedData) : stopped ? "Stopped" : failed > 0 ? "Finished, with problems" : "Finished",
               lowBattery.empty() ? detail : lowBattery + " " + detail);
 }
 
@@ -1853,8 +1899,10 @@ void App::extract(const std::vector<std::string>& keys) {
         if (!sys::isDirectory(output))
             throw ToolError("The folder " + output + " can't be reached. If it's on a USB drive, is the drive plugged in?");
         i64 free = sys::freeSpace(output);
-        if (free < row.now + RoomToSpare)
-            throw ToolError(format("It needs at least %s free in %s, and there's %s", formatSize(row.now + RoomToSpare).c_str(), output.c_str(), formatSize(free).c_str()));
+        i64 total = cardSizeFor(output), keep = roomToKeepOn(total);
+        if (free < row.now + keep)
+            throw ToolError(format("It needs at least %s free in %s, and there's %s%s", formatSize(row.now + keep).c_str(), output.c_str(), formatSize(free).c_str(),
+                                   keptSaid(keep, total).c_str()));
         i64 bytes = 0;
         forEachTitle(row, [&](const TitleJob& job, const TitleSet& set) {
             // There's no use in doing it again over what's there, and half a game left behind would look like a whole one on the list.

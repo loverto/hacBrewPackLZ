@@ -105,6 +105,9 @@ std::string plainReason(const std::string& failure) {
     // The card's own trouble first, as some of it says "damaged" too.
     if (has("file system it was writing to is damaged"))
         return "The SD card's file system is damaged. Check it on a PC.";
+    // What was just written came back damaged, whatever the system's words for it (DamagedData).
+    if (has("What was just written came back damaged"))
+        return "The SD card may be failing. Check it on a PC.";
     if (has("(2001-0123)"))
         return "The SD card stopped answering. Open the app again.";
     if (has("(2001-0106)") || has("(2001-0105)"))
@@ -604,6 +607,21 @@ std::string App::reportText() {
         text += format("\n== The last %d lines of what the app has said\n", (int)_recentLog.size());
         for (auto& line : _recentLog)
             text += line;
+    }
+    // The end of the time before's log, as what went wrong is often in it: opening the app again to report it starts a new one.
+    try {
+        std::string before = readTextFile(_platform.dataFolder() + "/log before.txt");
+        constexpr int Lines = 150;
+        size_t from = before.size();
+        for (int lines = 0; from > 0 && lines <= Lines; from--) {
+            if (before[from - 1] == '\n')
+                lines++;
+        }
+        if (from > 0)
+            from++;
+        text += "\n== The end of the log of the time before\n" + before.substr(std::min(from, before.size()));
+    } catch (const ToolError&) {
+        text += "\n== The end of the log of the time before\n(not there)\n";
     }
     return withoutKeys(text, secrets);
 }

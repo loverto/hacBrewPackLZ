@@ -1017,6 +1017,25 @@ void App::pressQuit() {
 }
 
 void App::beginJob(JobKind kind, const std::vector<std::string>& keys, std::function<void()> work) {
+    // With emuMMC the console's own memory is on the SD card beside the games, and a card that fails under a big job takes both: said once,
+    // before the first job that writes, with a backup as what to do.
+    if ((kind == JobKind::Compressing || kind == JobKind::Extracting) && !_settings.emummcWarned && _platform.runsFromEmummc()) {
+        auto note = std::make_unique<Dialog>();
+        note->title = "Your console's memory is on this SD card";
+        note->paragraphs.push_back("You start Atmosph\xC3\xA8re from emuMMC, so the console's own memory sits on the SD card beside your games. Back it up with "
+                                   "Hekate before a big job: if the card fails, both go.");
+        note->picture = Dialog::Picture::CardHoldsMemory;
+        note->choices.push_back({"Start", [this, kind, keys, work] {
+            _settings.emummcWarned = true;
+            saveSettings();
+            beginJob(kind, keys, work);
+        }});
+        note->choices.push_back({"Not now", [this] { _consoleOnce = false; }});
+        note->cancelChoice = 1;
+        _dialog = std::move(note);
+        _dirty = true;
+        return;
+    }
     prepareJob(keys, kind);
     _screen = Screen::Job;
     runInBackground(kind, std::move(work));
@@ -1250,6 +1269,13 @@ void App::explainMeasuring(int tab) {
 /// Said after what more needs to be free, when that's for a temporary copy as well as the game.
 static const char* const CopyCounted = " That includes room for a temporary copy while a game packed solid is worked on.";
 
+/// What's said about what always stays free, when it's the 2% of the console's storage (roomToKeepOn), and what else can be done then.
+static std::string keptToo(i64 kept, i64 total, bool replacing) {
+    if (kept <= RoomToKeep)
+        return "";
+    return format(" %s always stays free there while this app works.%s", keptFree(kept, total).c_str(), replacing ? " Or compress them on a PC." : "");
+}
+
 void App::askToCompress(bool toConsole) {
     if (_workerRunning)
         return;
@@ -1338,8 +1364,8 @@ void App::askToCompress(bool toConsole) {
         if (there.wontFit.size() < plan.wontFit.size()) {
             auto offer = std::make_unique<Dialog>();
             offer->title = "Install to the console instead?";
-            offer->paragraphs.push_back(format("%s: %s more needs to be free on the SD card, and the console has room.", someNames(plan.wontFit, 3).c_str(),
-                                               formatSize(plan.mostNeeded).c_str()));
+            offer->paragraphs.push_back(format("%s: %s more needs to be free on the SD card, and the console has room.%s", someNames(plan.wontFit, 3).c_str(),
+                                               formatSize(plan.mostNeeded).c_str(), keptToo(plan.kept, plan.keptTotal, false).c_str()));
             offer->paragraphs.push_back("This is for now. Where games go is Install games to, in Settings.");
             offer->choices.push_back({"Install to the console", [this] { askToCompress(true); }});
             offer->choices.push_back({"Not now", nullptr});
@@ -1356,8 +1382,8 @@ void App::askToCompress(bool toConsole) {
         if (tooLarge)
             showMessage("That won't fit", notFitting + ": " + plan.reason + ". FAT32 stops at 4 GB, so exFAT or NTFS is what it takes.");
         else
-            showMessage("There isn't enough room", format("%s: %s more needs to be free on %s.%s", notFitting.c_str(), formatSize(plan.mostNeeded).c_str(), plan.reason.c_str(),
-                                                          plan.countsCopy ? CopyCounted : ""));
+            showMessage("There isn't enough room", format("%s: %s more needs to be free on %s.%s%s", notFitting.c_str(), formatSize(plan.mostNeeded).c_str(), plan.reason.c_str(),
+                                                          plan.countsCopy ? CopyCounted : "", keptToo(plan.kept, plan.keptTotal, replacing).c_str()));
         return;
     }
 
@@ -1385,7 +1411,8 @@ void App::askToCompress(bool toConsole) {
         say(std::string(extracted == 1 ? "An NSP of the extracted game" : "An NSP of each extracted game") + " is saved in " + folder + ", and the folders aren't changed.");
     if (!notFitting.empty())
         say(notFitting + (tooLarge ? ": " + plan.reason + ", so left out."
-                                   : format(": left out, as %s more would have to be free on %s.%s", formatSize(plan.mostNeeded).c_str(), plan.reason.c_str(), plan.countsCopy ? CopyCounted : "")));
+                                   : format(": left out, as %s more would have to be free on %s.%s%s", formatSize(plan.mostNeeded).c_str(), plan.reason.c_str(),
+                                            plan.countsCopy ? CopyCounted : "", keptToo(plan.kept, plan.keptTotal, false).c_str())));
     if (!leftSaid.empty())
         say(leftSaid);
     // A solid NSZ with more to keep aside than there's memory for can take a temporary copy on the SD card, which is said now, as it wears the card.

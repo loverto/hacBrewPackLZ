@@ -228,6 +228,7 @@ public:
     bool isCharging() override { return false; }
     bool memoryIsLimited() override { return limited; }
     bool firmwareReadsCompression() override { return newFirmware; }
+    bool runsFromEmummc() override { return emummc; }
     u32 systemVersion() override { return system; }
     std::string aboutSystem() override { return "A PC"; }
     bool isOnline() override { return online; }
@@ -282,6 +283,8 @@ public:
     int battery = 80;
     bool limited = false;
     bool newFirmware = true;
+    /// The console runs from emuMMC, as Atmosphere would say.
+    bool emummc = false;
     /// Newer than any game asks for, unless a test says otherwise: 31.0.0.
     u32 system = 31u << 26;
 

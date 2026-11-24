@@ -236,11 +236,30 @@ void App::removeOldLogs() {
         sys::removeFile(folder + old);
 }
 
+/// The log of the time before is kept beside this one as "log before.txt", as opening the app again lost the log of whatever had gone wrong.
+/// A rename writes nothing, and only the once, when the app opens: turning Keep a log off and on again mustn't take this time's log for it.
+void App::keepLastLog() {
+    if (_lastLogKept)
+        return;
+    _lastLogKept = true;
+    std::string folder = _platform.dataFolder(), last = folder + "/log.txt", kept = folder + "/log before.txt";
+    try {
+        if (sys::presence(last) != sys::Presence::There)
+            return;
+        sys::removeFile(kept);
+        sys::renameFile(last, kept);
+    } catch (const ToolError& e) {
+        // The log then starts again over the last one, as before.
+        _keptLogProblem = std::string("Couldn't keep the last log as log before.txt: ") + e.what();
+    }
+}
+
 void App::openLog() {
     // Whatever an earlier log was waiting to do, as Keep a log can be turned off and on again: renaming log-other.txt then would delete the
     // log.txt this one is.
     _logNameTries = 0;
     _logNameNextTry = _logRetryAt = 0;
+    keepLastLog();
     try {
         removeOldLogs();
         _logPath = _platform.dataFolder() + "/log.txt";
@@ -259,6 +278,10 @@ void App::openLog() {
             _logNameNextTry = _logNameTurnedDownAt + LogNameEvery;
             logLine(_logProblem);
             _logProblem.clear();
+        }
+        if (!_keptLogProblem.empty()) {
+            logLine(_keptLogProblem);
+            _keptLogProblem.clear();
         }
     } catch (const ToolError& e) {
         _logProblem = e.what();

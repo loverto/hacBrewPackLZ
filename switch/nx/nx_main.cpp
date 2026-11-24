@@ -317,10 +317,24 @@ public:
         return (u32)HOSVER_MAJOR(version) << 26 | (u32)HOSVER_MINOR(version) << 20 | (u32)HOSVER_MICRO(version) << 16;
     }
 
+    bool runsFromEmummc() override {
+        // Atmosphère answers config item 65007 with the kind of emuMMC it runs from, 0 for none. Anything else that answers is taken as no.
+        if (_emummc < 0) {
+            u64 type = 0;
+            _emummc = 0;
+            if (R_SUCCEEDED(splInitialize())) {
+                if (R_SUCCEEDED(splGetConfig((SplConfigItem)65007, &type)))
+                    _emummc = type != 0 ? 1 : 0;
+                splExit();
+            }
+        }
+        return _emummc == 1;
+    }
+
     std::string aboutSystem() override {
         u64 heap = 0;
         svcGetInfo(&heap, InfoType_TotalMemorySize, CUR_PROCESS_HANDLE, 0);
-        return format("Firmware %d.%d.%d, Atmosphere %s, applet type %d, %d MB of memory, %d cores to work on, USB drives %s, from %s", HOSVER_MAJOR(hosversionGet()), HOSVER_MINOR(hosversionGet()), HOSVER_MICRO(hosversionGet()), hosversionIsAtmosphere() ? "yes" : "no", (int)appletGetAppletType(), (int)(heap >> 20), sys::workerCount(), _usb ? "available" : "not available", _program.empty() ? "somewhere unknown" : _program.c_str());
+        return format("Firmware %d.%d.%d, Atmosphere %s, emuMMC %s, applet type %d, %d MB of memory, %d cores to work on, USB drives %s, from %s", HOSVER_MAJOR(hosversionGet()), HOSVER_MINOR(hosversionGet()), HOSVER_MICRO(hosversionGet()), hosversionIsAtmosphere() ? "yes" : "no", runsFromEmummc() ? "yes" : "no", (int)appletGetAppletType(), (int)(heap >> 20), sys::workerCount(), _usb ? "available" : "not available", _program.empty() ? "somewhere unknown" : _program.c_str());
     }
 
     bool isOnline() override {
@@ -449,6 +463,8 @@ private:
     std::string _program;
     bool _usb = false;
     bool _nifm = false;
+    /// Whether it runs from emuMMC, asked the first time: -1 not asked yet.
+    int _emummc = -1;
     bool _sockets = false;
     std::unique_ptr<ConsoleApi> _console;
     std::string _problem;

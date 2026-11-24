@@ -3130,7 +3130,8 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
                roomy.question);
         report("and what it comes to was found", roomy.output > 0, format("%lld", (long long)roomy.output));
         // Room for the game, and not for the copy as well.
-        i64 needed = roomy.output + app::RoomToSpare + streams;
+        // The pretend card is 64 GB, of which 2% always stays free.
+        i64 needed = roomy.output + roomToKeepOn(64LL << 30) + streams;
         Asked tight = ask("solid_no_room_for_copy", needed - streams / 2, false);
         report("without room for the copy as well, that's said before anything starts, and that it's for the copy",
                tight.question.rfind("There isn't enough room", 0) == 0 && tight.question.find("the SD card") != std::string::npos &&
@@ -3325,6 +3326,139 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
                off + " then " + on + ", " + format("%d refreshes in it: ", installed) + log.substr(0, 200));
     };
 
+    // The log of the time before is kept as "log before.txt", as opening the app again lost the log of whatever had gone wrong: once, when
+    // the app opens, replacing an older one, and a report has the end of it. Turning Keep a log off and on doesn't take this time's log for
+    // it, and the system turning the rename down leaves one log, as before.
+    auto logKeptBefore = [&] {
+        std::string logHere = root + "/data/log.txt", beforeHere = root + "/data/log before.txt";
+        auto rawText = [](const std::string& path) {
+            std::ifstream file(std::filesystem::u8path(path), std::ios::binary);
+            if (!file)
+                return std::string("(not there)");
+            return std::string(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+        };
+        auto console = freshConsole();
+        std::filesystem::remove(std::filesystem::u8path(beforeHere));
+        std::filesystem::remove(std::filesystem::u8path(logHere));
+        {
+            // No log at all before: nothing is made for it.
+            HostPlatform platform(root, keys, console.get());
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            person.waitUntilIdle();
+            report("with no log before, no log before.txt is made", !std::filesystem::exists(std::filesystem::u8path(beforeHere)));
+        }
+        writeText(logHere, "The run where it went wrong\n");
+        writeText(beforeHere, "An older run\n");
+        {
+            HostPlatform platform(root, keys, console.get());
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            person.waitUntilIdle();
+            std::string before = rawText(beforeHere), now = rawText(logHere);
+            report("the last log is kept as log before.txt when the app opens, over an older one", before == "The run where it went wrong\n", before.substr(0, 100));
+            report("and this time's log is a new log.txt", now.find("The run where it went wrong") == std::string::npos && now.find("games installed, ") != std::string::npos,
+                   now.substr(0, 200));
+            goToOption(person, app, "Keep a log");
+            person.press(ButtonA);
+            person.settle();
+            person.press(ButtonA);
+            person.settle();
+            while (app.snapshot().screen != "Main")
+                person.press(ButtonB);
+            person.settle();
+            before = rawText(beforeHere);
+            report("turning Keep a log off and on keeps log before.txt as it was", before == "The run where it went wrong\n", before.substr(0, 100));
+            // Saved, as Report a problem does where nothing goes online.
+            sys::removeFile(root + "/data/report.txt");
+            chooseInMenu(person, app, "Report a problem");
+            if (app.snapshot().dialog == "Save this report?")
+                person.press(ButtonA);
+            person.settle();
+            if (app.snapshot().dialog == "Report saved")
+                person.press(ButtonA);
+            person.settle();
+            std::string text = rawText(root + "/data/report.txt");
+            size_t at = text.find("== The end of the log of the time before");
+            report("a report has the end of the log before", at != std::string::npos && text.find("The run where it went wrong", at) != std::string::npos,
+                   at == std::string::npos ? std::string("no such part") : text.substr(at, 200));
+        }
+        // The system turning the rename down: the app goes on, with the one log, and says why.
+        writeText(logHere, "Another run\n");
+        _putenv_s("HBP_TEST_REFUSE", ("!" + beforeHere).c_str());
+        {
+            HostPlatform platform(root, keys, console.get());
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            person.waitUntilIdle();
+            _putenv_s("HBP_TEST_REFUSE", "");
+            person.waitFor([] { return false; }, 1.2);
+            std::string now = rawText(logHere);
+            report("the rename turned down, the app goes on with one log, which says so",
+                   now.find("Couldn't keep the last log as log before.txt") != std::string::npos && now.find("games installed, ") != std::string::npos, now.substr(0, 300));
+        }
+        _putenv_s("HBP_TEST_REFUSE", "");
+    };
+
+    // A console that runs from emuMMC keeps its own memory on the SD card: before the first job that writes, a note says so, with a backup as
+    // what to do. Not now starts nothing; Start runs the job and it isn't said again. A console on sysMMC never sees it.
+    auto emummcNote = [&] {
+        const std::string Note = "Your console's memory is on this SD card";
+        std::string settingsHere = root + "/data/settings.txt";
+        auto forgetNote = [&] {
+            std::string text = sys::exists(settingsHere) ? readText(settingsHere) : "";
+            size_t at = text.find("emummcwarned=1\n");
+            if (at != std::string::npos)
+                text.erase(at, 15);
+            writeText(settingsHere, text);
+        };
+        auto askToStart = [&](Person& person, App& app) {
+            if (app.snapshot().tickHint == "Tick all")
+                person.press(ButtonY);
+            person.press(ButtonX);
+            person.waitFor([&] { return !app.snapshot().dialog.empty(); }, 30);
+            person.press(ButtonA);
+            person.settle();
+        };
+        for (int emummc = 0; emummc < 2; emummc++) {
+            auto console = freshConsole();
+            forgetNote();
+            HostPlatform platform(root, keys, console.get());
+            platform.emummc = emummc == 1;
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            person.waitUntilIdle();
+            askToStart(person, app);
+            auto s = app.snapshot();
+            if (!emummc) {
+                report("on sysMMC no note comes before a job", s.dialog != Note, s.dialog);
+                person.waitUntilIdle();
+                continue;
+            }
+            report("on emuMMC the first job that writes says first that the console's memory is on the SD card", s.dialog == Note && s.dialogText.find("Hekate") != std::string::npos,
+                   s.dialog + ": " + s.dialogText);
+            person.shot("emummc_note");
+            person.press(ButtonB);
+            person.settle();
+            s = app.snapshot();
+            report("and Not now starts nothing", s.dialog.empty() && s.screen == "Main", s.dialog + " " + s.screen);
+            askToStart(person, app);
+            report("and it's said again next time, as it wasn't taken in", app.snapshot().dialog == Note, app.snapshot().dialog);
+            person.press(ButtonA);
+            person.waitUntilIdle();
+            s = app.snapshot();
+            std::string saved = readText(settingsHere);
+            report("Start runs the job, and it's remembered as said", s.screen == "Results" && saved.find("emummcwarned=1") != std::string::npos,
+                   s.screen + " " + s.resultsTitle);
+            person.press(ButtonA);
+            person.waitUntilIdle();
+        }
+    };
+
     // The list says what went wrong in a few plain words, worked out from the failure, which is in its details. Fed with failures as
     // testers' logs and these tests have had them.
     auto plainReasons = [&] {
@@ -3337,6 +3471,8 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
              "was written. Back up the SD card on a PC, check it there, and test it with H2testw or F3 before using it again.",
              "The SD card's file system is damaged. Check it on a PC."},
             {"What was written to the SD card doesn't read back the same (0123abcd). The card may be failing", "The SD card may be failing. Check it on a PC."},
+            {"Couldn't read 'data/a.bin' of the new copy (2002-4508). What was just written came back damaged, so nothing more was written. Back up the "
+             "SD card on a PC, check it there, and test it with H2testw or F3 before using it again.", "The SD card may be failing. Check it on a PC."},
             {"The new copy reads data/a.bin differently from the original, so the original stays", "The new copy didn't come out right, so the original stays."},
             {"'Game.nsp' isn't a readable NCA3. Your keys file may not be this console's, or may be damaged: dump it again with Lockpick_RCM.",
              "Your keys can't open this game."},
@@ -4933,6 +5069,13 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         logRefused();
         logNamed();
         logToggled();
+        logKeptBefore();
+        printf("%d passed, %d failed\n", g_passes, g_failures);
+        return g_failures > 0 ? 1 : 0;
+    }
+
+    if (getenv("HBP_TEST_ONLY_EMUMMC")) {
+        emummcNote();
         printf("%d passed, %d failed\n", g_passes, g_failures);
         return g_failures > 0 ? 1 : 0;
     }
@@ -5640,8 +5783,14 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         person.press(ButtonX);
         report("no room gets said before anything starts", app.snapshot().dialog == "There isn't enough room", app.snapshot().dialog);
         report("and nothing has started", app.snapshot().screen == "Main");
+        // The pretend card is 64 GB, so 2% of it stays free, which is said, with compressing on a PC as the other way.
+        report("and it says 2% of the card stays free, or to compress them on a PC",
+               app.snapshot().dialogText.find("(2% of it) always stays free there") != std::string::npos && app.snapshot().dialogText.find("Or compress them on a PC") != std::string::npos,
+               app.snapshot().dialogText);
         person.shot("real_noroom");
         person.press(ButtonA);
+        // On a card of 3 GB, 2% is less than the 64 MB that always stays free, which is what the rest goes by.
+        console->setTotal(Storage::Sd, 3LL << 30);
         // What one game frees makes room for the next.
         console->setFree(Storage::Sd, 120LL << 20);
         person.press(ButtonX);
@@ -5775,6 +5924,8 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
     logRefused();
     logNamed();
     logToggled();
+    logKeptBefore();
+    emummcNote();
     plainReasons();
     walkLevels();
     answersKeptAsTheyAre();
@@ -6478,6 +6629,35 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             report("a damaged file system stops the job at the first game, saying what to do", ticked > 1 && s.resultsTitle == "Stopped: a damaged file system" &&
                 s.results.size() == 1 && s.results[0].find("(2002-4690). The system says the file system it was writing to is damaged") != std::string::npos &&
                 s.results[0].find("H2testw") != std::string::npos,
+                format("%d ticked, %s | %s", ticked, s.resultsTitle.c_str(), s.results.empty() ? "" : s.results[0].c_str()));
+            person.press(ButtonA);
+            person.waitUntilIdle();
+        }
+        // What was just written coming back different stops the job at that game too, with what to do about the card, and the other games
+        // aren't gone on to.
+        _putenv_s("HBP_TEST_PROBLEM", "damaged data");
+        {
+            HostPlatform platform(root, keys, console.get());
+            // Its report goes out here, as the damaged file system's does, rather than waiting for the next app.
+            platform.online = true;
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            person.waitUntilIdle();
+            if (app.snapshot().tickHint == "Tick all")
+                person.press(ButtonY);
+            int ticked = 0;
+            for (auto& row : app.snapshot().rows)
+                ticked += row.ticked ? 1 : 0;
+            person.press(ButtonX);
+            person.waitFor([&] { return !app.snapshot().dialog.empty(); }, 30);
+            person.press(ButtonA);
+            person.waitUntilIdle();
+            auto s = app.snapshot();
+            person.shot("damaged_data");
+            report("data coming back damaged stops the job at the first game, saying what to do about the card",
+                ticked > 1 && s.resultsTitle == "Stopped: data came back damaged" && s.results.size() == 1 &&
+                    s.results[0].find("What was just written came back damaged") != std::string::npos && s.results[0].find("H2testw") != std::string::npos,
                 format("%d ticked, %s | %s", ticked, s.resultsTitle.c_str(), s.results.empty() ? "" : s.results[0].c_str()));
             person.press(ButtonA);
             person.waitUntilIdle();

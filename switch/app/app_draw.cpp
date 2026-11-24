@@ -2212,7 +2212,8 @@ void App::drawDialog(Canvas& c) {
             dialog.qrSize = -1;
         }
     }
-    bool qr = dialog.qrSize > 0;
+    // A drawing takes the same place beside the words as a QR code.
+    bool qr = dialog.qrSize > 0 || dialog.picture != Dialog::Picture::None;
     const int Width = qr ? 680 + QrBox + QrGap : 680;
     constexpr int Pad = 36;
     constexpr float TextSize = 17, LineH = 25, ParagraphGap = 11;
@@ -2243,7 +2244,26 @@ void App::drawDialog(Canvas& c) {
         }
         y += ParagraphGap;
     }
-    if (qr) {
+    if (dialog.picture == Dialog::Picture::CardHoldsMemory) {
+        // An SD card with games on it, and the console's memory on it too.
+        Rect box{card.right() - Pad - QrBox, card.y + Pad + 34 + 12, QrBox, QrBox};
+        Rect sd{box.x + 30, box.y + 4, 150, 196};
+        c.fillRound(sd, 14, t.raised);
+        c.strokeRound(sd, 14, 2, t.dim);
+        // Seven contacts, as an SD card has, across the middle of its top.
+        constexpr int Contacts = 7, ContactW = 9, ContactStep = 16;
+        int contactsFrom = sd.x + (sd.w - ((Contacts - 1) * ContactStep + ContactW)) / 2;
+        for (int i = 0; i < Contacts; i++)
+            c.fillRound(Rect{contactsFrom + i * ContactStep, sd.y + 12, ContactW, 22}, 2, t.faint);
+        c.textCenter(_font, sd.x + sd.w / 2.0f, (float)sd.y + 56, "Games", 14, t.dim, false);
+        for (int row = 0; row < 2; row++) {
+            for (int col = 0; col < 3; col++)
+                c.fillRound(Rect{sd.x + 24 + col * 36, sd.y + 64 + row * 34, 30, 28}, 6, t.accent);
+        }
+        Rect memory{sd.x + 10, sd.y + 140, sd.w - 20, 42};
+        c.fillRound(memory, 8, t.warn);
+        c.textCenter(_font, memory.x + memory.w / 2.0f, (float)memory.y + 27, "Console memory", 14, t.onAccent, true);
+    } else if (qr) {
         Rect box{card.right() - Pad - QrBox, card.y + Pad + 34 + 12, QrBox, QrBox};
         c.fillRound(box, 10, Color{255, 255, 255, 255});
         // Four modules of white all round, as phones need.

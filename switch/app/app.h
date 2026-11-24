@@ -101,6 +101,8 @@ public:
     virtual bool memoryIsLimited() = 0;
     /// The firmware has to be new enough to read the compression this stores games with.
     virtual bool firmwareReadsCompression() = 0;
+    /// Whether the console runs from emuMMC, as Atmosphère says, which keeps the console's own memory on the SD card. False when it won't say.
+    virtual bool runsFromEmummc() { return false; }
     /// The console's system version, written as a game's record writes the version it needs: 12.0.0 is 0x30000000. Zero if there's no telling.
     virtual u32 systemVersion() = 0;
     /// A line for the log about what this is running on.
@@ -454,6 +456,8 @@ private:
         bool deleteInstalled = false;
         bool boost = true;
         bool warned = false;
+        /// The note that the console's memory is on the SD card, said before the first job on a console that runs from emuMMC.
+        bool emummcWarned = false;
         int sort = 0;
         bool autoUpdate = true;
         /// Problems the app finds itself go to the developer by itself. Off until the person says so.
@@ -504,6 +508,9 @@ private:
         std::vector<Choice> choices;
         int focus = 0;
         int cancelChoice = -1;
+        /// A small drawing beside the words, where one shows it better than words alone.
+        enum class Picture { None, CardHoldsMemory };
+        Picture picture = Picture::None;
         /// A web address to show as a QR code beside the words, for reading the rest on a phone.
         std::string qr;
         std::string qrCaption;
@@ -747,6 +754,9 @@ private:
         std::string reason;
         /// What's needed counts a temporary copy of a solid NSZ, without which it's hard to see why.
         bool countsCopy = false;
+        /// What always stays free where it's short, and how big that is, for saying so when it's the 2% of the console's storage.
+        i64 kept = 0;
+        i64 keptTotal = 0;
     };
 
     struct LoadedGame;
@@ -759,6 +769,7 @@ private:
     /// What the log says about the memory after it ran out, where that can be known.
     std::string memoryNote();
     void removeOldLogs();
+    void keepLastLog();
     void openLog();
     void nameLogLocked();
     void logFolder(const std::string& folder);
@@ -898,6 +909,10 @@ private:
     /// copy is a temporary copy beside it while it works, of a solid NSZ, which is said if that's what makes it too much.
     void needRoom(Storage storage, i64 output, i64 copy = 0);
     void needRoomIn(const std::string& folder, i64 output, i64 copy = 0);
+    /// How big the console's storage is, which sets what stays free on it while working (roomToKeepOn), or 0 when it won't say.
+    i64 sizeOf(Storage storage);
+    /// The same for a folder: the SD card's size for one on it, and 0 for a USB drive, where RoomToKeep is what stays free.
+    static i64 cardSizeFor(const std::string& folder);
     bool goesOnConsole(const Row& row) const;
     /// How much memory a solid NSZ's stream read out of order can be kept in: what's spare, less what small sections are kept in.
     static i64 solidMemory();
@@ -1603,6 +1618,9 @@ private:
     bool _logDecided = false;
     /// Why the log can't be written, which gets shown, as there's no log to look at.
     std::string _logProblem;
+    /// Whether the last time's log has been kept as "log before.txt" yet, which is done once, and what went wrong if it couldn't be.
+    bool _lastLogKept = false;
+    std::string _keptLogProblem;
     bool _closedDown = false;
     std::string _saveProblem;
     bool _saveProblemShown = false;
