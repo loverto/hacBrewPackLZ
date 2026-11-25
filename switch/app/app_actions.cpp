@@ -1268,6 +1268,14 @@ static std::string keptToo(i64 kept, i64 total, bool replacing) {
     return format(" %s always stays free there while this app works.%s", keptFree(kept, total).c_str(), replacing ? " Or compress them on a PC." : "");
 }
 
+/// What's said when what more needs to be free is for a game not analyzed yet: what its copy is counted at, and when it helps, what to do.
+static std::string guessSaid(i64 guessed, const std::string& name, bool one, bool tryAgain) {
+    if (guessed <= 0)
+        return "";
+    return format(" %s isn't analyzed yet, so its copy is counted at up to %s.%s", one ? "It" : name.c_str(), formatSize(guessed).c_str(),
+                  tryAgain ? " Try again once it's analyzed." : "");
+}
+
 void App::askToCompress(bool toConsole) {
     if (_workerRunning)
         return;
@@ -1360,8 +1368,10 @@ void App::askToCompress(bool toConsole) {
         if (there.wontFit.size() < plan.wontFit.size()) {
             auto offer = std::make_unique<Dialog>();
             offer->title = "Install to the console instead?";
-            offer->paragraphs.push_back(format("%s: %s more needs to be free on the SD card, and the console has room.%s", someNames(plan.wontFit, 3).c_str(),
-                                               formatSize(plan.mostNeeded).c_str(), keptToo(plan.kept, plan.keptTotal, false).c_str()));
+            offer->paragraphs.push_back(format("%s: %s more needs to be free on the SD card, and the console has room.%s%s", someNames(plan.wontFit, 3).c_str(),
+                                               formatSize(plan.mostNeeded).c_str(),
+                                               guessSaid(plan.guessed, plan.guessedName, plan.wontFit.size() == 1, false).c_str(),
+                                               keptToo(plan.kept, plan.keptTotal, false).c_str()));
             offer->paragraphs.push_back("This is for now. Where games go is Install games to, in Settings.");
             offer->choices.push_back({"Install to the console", [this] { askToCompress(true); }});
             offer->choices.push_back({"Not now", nullptr});
@@ -1409,8 +1419,10 @@ void App::askToCompress(bool toConsole) {
         if (tooLarge)
             showMessage("That won't fit", notFitting + ": " + plan.reason + ". FAT32 stops at 4 GB, so exFAT or NTFS is what it takes.");
         else
-            showMessage("There isn't enough room", format("%s: %s more needs to be free on %s.%s%s", notFitting.c_str(), formatSize(plan.mostNeeded).c_str(), plan.reason.c_str(),
-                                                          plan.countsCopy ? CopyCounted : "", keptToo(plan.kept, plan.keptTotal, replacing).c_str()));
+            showMessage("There isn't enough room", format("%s: %s more needs to be free on %s.%s%s%s", notFitting.c_str(), formatSize(plan.mostNeeded).c_str(), plan.reason.c_str(),
+                                                          plan.countsCopy ? CopyCounted : "",
+                                                          guessSaid(plan.guessed, plan.guessedName, plan.wontFit.size() == 1, true).c_str(),
+                                                          keptToo(plan.kept, plan.keptTotal, replacing).c_str()));
         return;
     }
 
@@ -1438,8 +1450,10 @@ void App::askToCompress(bool toConsole) {
         say(std::string(extracted == 1 ? "An NSP of the extracted game" : "An NSP of each extracted game") + " is saved in " + folder + ", and the folders aren't changed.");
     if (!notFitting.empty())
         say(notFitting + (tooLarge ? ": " + plan.reason + ", so left out."
-                                   : format(": left out, as %s more would have to be free on %s.%s%s", formatSize(plan.mostNeeded).c_str(), plan.reason.c_str(),
-                                            plan.countsCopy ? CopyCounted : "", keptToo(plan.kept, plan.keptTotal, false).c_str())));
+                                   : format(": left out, as %s more would have to be free on %s.%s%s%s", formatSize(plan.mostNeeded).c_str(), plan.reason.c_str(),
+                                            plan.countsCopy ? CopyCounted : "",
+                                            guessSaid(plan.guessed, plan.guessedName, plan.wontFit.size() == 1, true).c_str(),
+                                            keptToo(plan.kept, plan.keptTotal, false).c_str())));
     if (!leftSaid.empty())
         say(leftSaid);
     // A solid NSZ with more to keep aside than there's memory for can take a temporary copy on the SD card, which is said now, as it wears the card.

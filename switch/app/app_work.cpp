@@ -689,6 +689,9 @@ bool App::goesOnConsole(const Row& row) const {
     return _console && (_installNow || _settings.installFiles);
 }
 
+/// An NSZ or XCZ, packed tighter than the console packs.
+static bool packedTighter(const std::string& path) { return endsWithNoCase(path, ".nsz") || endsWithNoCase(path, ".xcz"); }
+
 /// Goes through what's ticked to see what fits, in the order given unless what one game frees is what makes room for another.
 App::RoomPlan App::planRoom() {
     struct Item {
@@ -700,6 +703,8 @@ App::RoomPlan App::planRoom() {
         /// A temporary copy on the SD card while it's worked on, wherever the game goes, which is gone again afterwards.
         i64 copy = 0;
         std::string tooLarge;
+        /// What its copy is counted at when it isn't analyzed yet. Zero once it is.
+        i64 guessed = 0;
     };
 
     std::string folder = nspFolder();
@@ -721,8 +726,15 @@ App::RoomPlan App::planRoom() {
             Item item;
             item.key = row->key;
             item.name = row->name;
-            // Compressed, what's made can't come to much more than what it's made from, and not compressed, it's already been worked out.
-            i64 output = row->hasEstimate ? row->estimate.outputBytes + row->estimate.marginBytes : row->now + row->now / 8;
+            // Compressed, what's made can't come to much more than what it's made from, and not compressed, it's already been worked out. Not
+            // analyzed yet, a game with nothing compressed in it counts 1% more, as what doesn't shrink is stored as it is, and one with
+            // something compressed already counts an eighth more, as an NSZ or XCZ is packed tighter than the console packs. The job measures
+            // each one before it writes anything (the owner, 2026-11-25).
+            bool packed = row->compressedFile || row->compressedPart || row->compressionNotKnown || row->byMakers || row->solidBytes > 0 ||
+                          packedTighter(row->mainFile) || packedTighter(row->updateFile) ||
+                          std::any_of(row->dlcFiles.begin(), row->dlcFiles.end(), packedTighter);
+            i64 output = row->hasEstimate ? row->estimate.outputBytes + row->estimate.marginBytes : row->now + row->now / (packed ? 8 : 100);
+            item.guessed = row->hasEstimate ? 0 : output;
             item.peak = output;
             item.copy = temporaryCopy(*row);
             if (goesOnConsole(*row)) {
@@ -808,6 +820,8 @@ App::RoomPlan App::planRoom() {
         if (missing > plan.mostNeeded && items[i].tooLarge.empty()) {
             plan.kept = keepIn(where);
             plan.keptTotal = sizeIn(where);
+            plan.guessed = items[i].guessed;
+            plan.guessedName = items[i].name;
         }
         plan.mostNeeded = std::max(plan.mostNeeded, missing);
         plan.countsCopy = plan.countsCopy || (where == "SD" && items[i].copy > 0);

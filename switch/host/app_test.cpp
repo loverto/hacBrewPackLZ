@@ -3461,7 +3461,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         i64 most = 0;
         for (auto& row : app.snapshot().all) {
             if (row.tab == 0 && row.ticked)
-                most = std::max(most, row.hasEstimate ? row.afterBytes + row.marginBytes : row.nowBytes + row.nowBytes / 8);
+                most = std::max(most, row.hasEstimate ? row.afterBytes + row.marginBytes : row.nowBytes + row.nowBytes / 100);
         }
         report("there are ticked games to try it with", most > 0);
         std::map<u64, i64> before;
@@ -3525,6 +3525,50 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
                app2.snapshot().dialog + ": " + app2.snapshot().dialogText);
         person2.press(ButtonA);
         tight->setFree(Storage::Sd, -1);
+
+        // A game not analyzed yet counts as its size and 1% more, as a copy of one with nothing compressed in it stores what doesn't shrink
+        // as it is, and what's said names that figure, so the sum can be checked (the owner, 2026-11-25). Its first look is held back.
+        _putenv_s("HBP_TEST_SLOW_LOOK", "600000");
+        {
+            auto held = freshConsole();
+            HostPlatform platform3(root, keys, held.get());
+            App app3(platform3);
+            app3.start();
+            Person person3(app3, shots);
+            person3.waitFor([&] {
+                for (auto& row : app3.snapshot().all)
+                    if (row.tab == 0 && !row.blocked)
+                        return true;
+                return false;
+            }, 60);
+            person3.settle();
+            if (app3.snapshot().tickHint == "Tick all")
+                person3.press(ButtonY);
+            person3.settle();
+            i64 counted = 0;
+            bool analyzed = false;
+            for (auto& row : app3.snapshot().all) {
+                if (row.tab != 0 || !row.ticked || row.blocked)
+                    continue;
+                analyzed = analyzed || row.hasEstimate;
+                counted = std::max(counted, row.nowBytes + row.nowBytes / 100);
+            }
+            report("with first looks held back, the ticked games aren't analyzed yet", counted > 0 && !analyzed, formatSize(counted));
+            held->setFree(Storage::Sd, 32LL << 20);
+            person3.press(ButtonX);
+            person3.waitFor([&] { return !app3.snapshot().dialog.empty(); }, 30);
+            auto s3 = app3.snapshot();
+            i64 missing = counted + roomToKeepOn(64LL << 30) - (32LL << 20);
+            report("not analyzed yet, its copy counts as its size and 1% more, which is said, with what more needs to be free adding up to it",
+                   s3.dialog == "There isn't enough room" && s3.dialogText.find("counted at up to " + formatSize(counted)) != std::string::npos &&
+                       s3.dialogText.find(formatSize(missing) + " more needs to be free") != std::string::npos &&
+                       s3.dialogText.find("Try again once it's analyzed") != std::string::npos,
+                   s3.dialog + ": " + s3.dialogText);
+            person3.shot("room_not_analyzed");
+            person3.press(ButtonA);
+            person3.settle();
+        }
+        _putenv_s("HBP_TEST_SLOW_LOOK", "");
         startOver(root);
     };
 

@@ -755,6 +755,9 @@ private:
         /// What always stays free where it's short, and how big that is, for saying so when it's the 2% of the console's storage.
         i64 kept = 0;
         i64 keptTotal = 0;
+        /// What the copy of the game that needs the most is counted at, when it isn't analyzed yet, said so the sum can be checked. Zero otherwise.
+        i64 guessed = 0;
+        std::string guessedName;
     };
 
     struct LoadedGame;
