@@ -4,6 +4,7 @@ Newest first. Each release's page on [GitLab](https://gitlab.com/ismaellozanoper
 
 ## 1.5.5
 
+- **File names:** Version can be Readable, the version the game shows, as in `[v1.0.2]`. Number, the console's own count, is still where it starts, and Off leaves it out. On the command line it's `--versioninname`.
 - Switch: **Check the SD card**, under Help in the + menu, finds fake cards, which say they hold more than they do, and parts of a card that fail. It also says how fast the card really is. It writes about 1 GB, plus 1 MB for each GB free, and deletes it all afterwards.
 - Switch: while it works, the app leaves 2% of the SD card and of the console's memory free, so neither fills up. With emuMMC the console's own memory is on that card too. A job that would go below that says the card is nearly full first, and **Go on anyway** keeps only 64 MB free, for that job.
 - Switch: before a game is analyzed, its copy counts as the game's size plus 1%, where it was an eighth more, and a message about room gives that figure. A game with something in it compressed already, such as an NSZ, still counts an eighth more.
