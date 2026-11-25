@@ -449,6 +449,8 @@ private:
         /// Which parts a game's new file name has after the game's name (NameParts).
         bool nameId = true;
         bool nameVersion = true;
+        /// With nameVersion on, the version the game shows in place of its number. A settings file from before it has none, so it's off.
+        bool nameReadable = false;
         bool nameDlc = true;
         bool nameLz4 = true;
         /// Where a game that isn't installed yet goes. One that is stays where it is.

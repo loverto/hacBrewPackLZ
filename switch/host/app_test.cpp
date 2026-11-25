@@ -1781,6 +1781,23 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
                                       fileNameForGame(" ... ", 0x01009EA00B714000ULL, 0, 3, true, NameParts{false, false, false, false}), "[01009EA00B714000].nsp"}})
             report(std::string("a file name ") + each.said + ": " + each.wanted, each.got == each.wanted, each.got);
 
+        // The version as the game shows it, Readable, in place of its number, cleaned the same as on the PC (session_check's CheckFileNames
+        // has the same cases), and the number when nothing's left of it.
+        NameParts readable{true, true, true, true, true};
+        auto shown = [&](const char* version, const NameParts& parts) { return fileNameForGame("DAVE THE DIVER", 0x010097F018538000ULL, 3080192, 6, true, parts, version); };
+        for (const Case& each : {Case{"with the version as the game shows it", shown("1.0.6.1267", readable), "DAVE THE DIVER [010097F018538000][v1.0.6.1267][6DLC][LZ4].nsp"},
+                                 Case{"as the number, with the version as a number", shown("1.0.6.1267", NameParts()), "DAVE THE DIVER [010097F018538000][v3080192][6DLC][LZ4].nsp"},
+                                 Case{"with no version, Readable and the version off", shown("1.0.6.1267", NameParts{true, false, true, true, true}),
+                                      "DAVE THE DIVER [010097F018538000][6DLC][LZ4].nsp"},
+                                 Case{"Readable, with no version shown", shown("", readable), "DAVE THE DIVER [010097F018538000][v3080192][6DLC][LZ4].nsp"},
+                                 Case{"Readable, with only dots and spaces shown", shown(" .. ", readable), "DAVE THE DIVER [010097F018538000][v3080192][6DLC][LZ4].nsp"},
+                                 Case{"Readable, with a v of its own and dots and spaces at its ends", shown(" v1.2. ", readable), "DAVE THE DIVER [010097F018538000][v1.2][6DLC][LZ4].nsp"},
+                                 Case{"Readable, with what a file name can't hold", shown("1/2:3?*", readable), "DAVE THE DIVER [010097F018538000][v123][6DLC][LZ4].nsp"},
+                                 Case{"Readable, with brackets and a note", shown("[1.0] (A)", readable), "DAVE THE DIVER [010097F018538000][v1.0 (A)][6DLC][LZ4].nsp"},
+                                 Case{"Readable, with a word first", shown("Ver 2", readable), "DAVE THE DIVER [010097F018538000][vVer 2][6DLC][LZ4].nsp"},
+                                 Case{"Readable, with a letter that isn't plain", shown("\xC3\xA9" "1.0", readable), "DAVE THE DIVER [010097F018538000][v1.0][6DLC][LZ4].nsp"}})
+            report(std::string("a file name ") + each.said + ": " + each.wanted, each.got == each.wanted, each.got);
+
         const char* inputs = getenv("HBP_TEST_DLC_INPUTS");
         if (!inputs || !*inputs || !sys::exists(std::string(inputs) + "/dlc_small2.nsp")) {
             printf("  skipped: a game saved with its DLC needs HBP_TEST_DLC_INPUTS, from make_patch_test.py's dlcs\n");
@@ -1865,12 +1882,72 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             person.settle();
             std::string after = app.snapshot().optionHelp;
             report("Title ID says what a name is like, and nothing on the screen is cut off",
-                   before == "Whether new and renamed files' names have it.\nLike: Horizon Chase Turbo [01009EA00B714000][v1572864][3DLC][LZ4].nsp" && whole, before);
+                   before == "Whether new and renamed files' names have it.\nLike: DAVE THE DIVER [010097F018538000][v3080192][6DLC][LZ4].nsp" && whole, before);
             report("ticked off, it's off, and what a name is like changes with it", optionValue(app, "Title ID") == "Off" &&
-                   after == "Whether new and renamed files' names have it.\nLike: Horizon Chase Turbo [v1572864][3DLC][LZ4].nsp", optionValue(app, "Title ID") + "; " + after);
+                   after == "Whether new and renamed files' names have it.\nLike: DAVE THE DIVER [v3080192][6DLC][LZ4].nsp", optionValue(app, "Title ID") + "; " + after);
             report("which is kept", readText(root + "/data/settings.txt").find("nameid=0") != std::string::npos);
             std::string outcome = doTicked(app, person, "names_without_id");
             report("and the next file is named without it", savedNames() == "LZ Test [v65536][3DLC][LZ4].nsp", outcome + "; " + savedNames());
+        }
+
+        // Version goes through Readable, Number and Off, as on the PC, starting on Number, and Readable names the next file with the version
+        // the game shows. It's kept, and the app opened again still has it.
+        fresh();
+        {
+            SimConsole console(consoleHere, keyset);
+            HostPlatform platform(root, keys, &console);
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            person.waitUntilIdle();
+            openSettings(person, app);
+            person.settle();
+            goToOption(person, app, "Version");
+            person.settle();
+            std::string first = optionValue(app, "Version");
+            std::string help = app.snapshot().optionHelp;
+            person.press(ButtonA);
+            person.settle();
+            std::string next = optionValue(app, "Version");
+            person.press(ButtonA);
+            person.settle();
+            std::string last = optionValue(app, "Version");
+            person.shot("names_version_readable");
+            report("Version starts on Number, then goes to Off and to Readable", first == "Number" && next == "Off" && last == "Readable", first + ", " + next + ", " + last);
+            report("its help says what Readable and Number are, with what a name is like",
+                   help == "Readable is the version the game shows. Number is the one the console counts, for tools that read it from names.\nLike: DAVE THE DIVER "
+                           "[010097F018538000][v3080192][6DLC][LZ4].nsp" &&
+                       app.snapshot().optionHelp.find("Like: DAVE THE DIVER [010097F018538000][v1.0.6.1267][6DLC][LZ4].nsp") != std::string::npos,
+                   help + " | " + app.snapshot().optionHelp);
+            std::string settings = readText(root + "/data/settings.txt");
+            report("Readable is kept", settings.find("nameversion=1") != std::string::npos && settings.find("namereadable=1") != std::string::npos);
+            std::string outcome = doTicked(app, person, "names_readable");
+            report("and the next file is named with the version the game shows", savedNames() == "LZ Test [0100ABCD12340000][v1.0.0][3DLC][LZ4].nsp", outcome + "; " + savedNames());
+        }
+        {
+            SimConsole console(consoleHere, keyset);
+            HostPlatform platform(root, keys, &console);
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            person.waitUntilIdle();
+            openSettings(person, app);
+            person.settle();
+            report("opened again, Version is still Readable", optionValue(app, "Version") == "Readable", optionValue(app, "Version"));
+        }
+        // A settings file from before Readable, with the version turned off, still has it off.
+        fresh();
+        writeText(root + "/data/settings.txt", readText(root + "/data/settings.txt") + "nameversion=0\n");
+        {
+            SimConsole console(consoleHere, keyset);
+            HostPlatform platform(root, keys, &console);
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            person.waitUntilIdle();
+            openSettings(person, app);
+            person.settle();
+            report("a settings file from before, with the version off, says Off", optionValue(app, "Version") == "Off", optionValue(app, "Version"));
         }
         sys::removeTree(games);
         sys::removeTree(consoleHere);

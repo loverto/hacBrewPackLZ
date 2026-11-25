@@ -2039,7 +2039,8 @@ std::string App::copyNameLocked(const Row& row) {
     // made compressing has a mark, so it was named with [LZ4] whatever compressing is set to now.
     if (!game || game->name.empty() || !(game->madeHere || game->mark.originalBytes > 0))
         return {};
-    std::string name = fileNameForGame(game->name, game->id, game->version, dlc, true, NameParts{_settings.nameId, _settings.nameVersion, _settings.nameDlc, _settings.nameLz4});
+    std::string name = fileNameForGame(game->name, game->id, game->version, dlc, true,
+                                       NameParts{_settings.nameId, _settings.nameVersion, _settings.nameDlc, _settings.nameLz4, _settings.nameReadable}, game->displayVersion);
     return name == ".nsp" ? std::string() : name;
 }
 

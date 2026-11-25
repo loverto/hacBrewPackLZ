@@ -2408,10 +2408,13 @@ void App::buildOptions() {
         });
     }, true);
 
-    // Each part of a game's file name, with what a name is like as they're ticked now, which changes as one is.
+    // Each part of a game's file name, with what a name is like as they're ticked now, which changes as one is. The example is the one 1.6.0
+    // shows, with its real values, as on the PC.
     section = "File names";
-    std::string nameHelp = "Whether new and renamed files' names have it.\nLike: " +
-                           fileNameForGame("Horizon Chase Turbo", 0x01009EA00B714000ULL, 1572864, 3, true, NameParts{_settings.nameId, _settings.nameVersion, _settings.nameDlc, _settings.nameLz4});
+    std::string example = fileNameForGame("DAVE THE DIVER", 0x010097F018538000ULL, 3080192, 6, true,
+                                          NameParts{_settings.nameId, _settings.nameVersion, _settings.nameDlc, _settings.nameLz4, _settings.nameReadable}, "1.0.6.1267");
+    std::string nameHelp = "Whether new and renamed files' names have it.\nLike: " + example;
+    std::string versionHelp = "Readable is the version the game shows. Number is the one the console counts, for tools that read it from names.\nLike: " + example;
     auto namePart = [this](bool& setting) {
         return [this, &setting](int) {
             setting = !setting;
@@ -2420,7 +2423,16 @@ void App::buildOptions() {
         };
     };
     add(section, "Title ID", nameHelp.c_str(), onOff(_settings.nameId), namePart(_settings.nameId));
-    add(section, "Version", nameHelp.c_str(), onOff(_settings.nameVersion), namePart(_settings.nameVersion));
+    add(section, "Version", versionHelp.c_str(), [this] { return std::string(!_settings.nameVersion ? "Off" : _settings.nameReadable ? "Readable" : "Number"); },
+        [this](int direction) {
+            // Readable, Number and Off, in turn either way, as the PC's choice goes.
+            int at = !_settings.nameVersion ? 2 : _settings.nameReadable ? 0 : 1;
+            at = (at + (direction < 0 ? 2 : 1)) % 3;
+            _settings.nameVersion = at != 2;
+            _settings.nameReadable = at == 0;
+            saveSettings();
+            _rebuildOptions = true;
+        });
     add(section, "How many DLC", nameHelp.c_str(), onOff(_settings.nameDlc), namePart(_settings.nameDlc));
     add(section, "[LZ4]", nameHelp.c_str(), onOff(_settings.nameLz4), namePart(_settings.nameLz4));
 

@@ -532,7 +532,7 @@ internal sealed class TitleConverter
         string name;
         if (job.IsBaseGame && job.TitleName is { } title)
         {
-            name = FileNames.ForGame(title, job.Main.Meta.TitleId, version, dlcCount, _options.Compress, _options.Name);
+            name = FileNames.ForGame(title, job.Main.Meta.TitleId, version, dlcCount, _options.Compress, _options.Name, job.DisplayVersion);
         }
         else
         {

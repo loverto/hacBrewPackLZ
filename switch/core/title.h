@@ -147,6 +147,8 @@ struct TitleJob {
     std::vector<ContentPair> contents;
     i64 inputBytes = 0;
     std::string titleName;
+    /// The version the game shows, such as 1.0.2, from the same control data as its name. Empty if it shows none.
+    std::string displayVersion;
 
     bool isBaseGame() const { return main->meta.type == Cnmt::MetaApplication; }
     void releaseMemory() const;
@@ -275,7 +277,8 @@ private:
     i64 inputBytesOf(const ItemPtr& main, const ItemPtr& update) const;
     NcaPtr openContent(const TitleItem& item, const ContentMetaRecord& record);
     ItemPtr itemFromContents(const ArchivePtr& archive, const Archive::Entry& metaEntry);
-    std::string readTitleName(const std::vector<ContentPair>& contents);
+    /// The title's name, and with shownVersion, the version it shows, from its control data.
+    std::string readTitleName(const std::vector<ContentPair>& contents, std::string* shownVersion = nullptr);
 
     const Keyset& _keyset;
     TicketStore _tickets;
@@ -286,9 +289,10 @@ private:
 /// 12.0.0, the first system version that reads compressed game data, as a game's record writes a version.
 constexpr u32 CompressionMinSystemVersion = 12u << 26;
 
-/// Which parts a game's file name has after the game's name. All of them to begin with.
+/// Which parts a game's file name has after the game's name. All of them to begin with, the version as its number. Readable puts the version
+/// the game shows in place of the number, while version is on.
 struct NameParts {
-    bool titleId = true, version = true, dlcCount = true, lz4 = true;
+    bool titleId = true, version = true, dlcCount = true, lz4 = true, readable = false;
 };
 
 struct ConvertOptions {
@@ -400,6 +404,8 @@ struct ExtractedGame {
     std::string name;
     u64 titleId = 0;
     u32 version = 0;
+    /// The version the game shows, such as 1.0.2, from its control.nacp. Empty if it shows none.
+    std::string displayVersion;
     i64 inputBytes = 0;
     bool hasRomFs = false;
     bool hasLogo = false;
@@ -481,8 +487,14 @@ private:
 };
 
 /// What a game's new file is called: its name, then each part that's ticked, in brackets, as on the PC (FileNames.ForGame):
-/// Title [TitleID][vVersion][3DLC][LZ4].nsp
-std::string fileNameForGame(const std::string& gameName, u64 titleId, u32 version, int dlcCount, bool compressed, const NameParts& parts);
+/// Title [TitleID][vVersion][3DLC][LZ4].nsp. With readable, shownVersion goes in place of the number, when it has anything left once cleaned.
+std::string fileNameForGame(const std::string& gameName, u64 titleId, u32 version, int dlcCount, bool compressed, const NameParts& parts,
+                            const std::string& shownVersion = std::string());
+
+/// The version a game shows, as it goes in a name, the same as on the PC (FileNames.ReadableVersion): plain letters, digits and marks only,
+/// without what a file name can't hold or brackets, without spaces or dots at its ends, and without a "v" of its own before a digit. Empty
+/// when nothing's left, and the number goes in then.
+std::string readableVersion(const std::string& shown);
 
 /// The output name a rebuilt title gets, holding dlcCount DLC after it. A game with a name is named by fileNameForGame. DLC without their
 /// game, and a game with no name, are named after their file.

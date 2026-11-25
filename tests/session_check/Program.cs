@@ -285,6 +285,33 @@ internal static class Program
         ];
         foreach (var (said, got, wanted) in cases)
             Report($"a file name {said}: {wanted}", got == wanted, got);
+
+        // The version as the game shows it, Readable, in place of its number, cleaned the same as on the Switch (app_test's NAMES has the same
+        // cases), and the number when nothing's left of it.
+        var readable = all with { Readable = true };
+        string Shown(string version, NameParts parts) => FileNames.ForGame("DAVE THE DIVER", 0x010097F018538000, 3080192, 6, true, parts, version);
+        (string said, string got, string wanted)[] shownCases =
+        [
+            ("with the version as the game shows it", Shown("1.0.6.1267", readable), "DAVE THE DIVER [010097F018538000][v1.0.6.1267][6DLC][LZ4].nsp"),
+            ("as the number, with the version as a number", Shown("1.0.6.1267", all), "DAVE THE DIVER [010097F018538000][v3080192][6DLC][LZ4].nsp"),
+            ("with no version, Readable and the version off", Shown("1.0.6.1267", readable with { Version = false }), "DAVE THE DIVER [010097F018538000][6DLC][LZ4].nsp"),
+            ("Readable, with no version shown", Shown("", readable), "DAVE THE DIVER [010097F018538000][v3080192][6DLC][LZ4].nsp"),
+            ("Readable, with only dots and spaces shown", Shown(" .. ", readable), "DAVE THE DIVER [010097F018538000][v3080192][6DLC][LZ4].nsp"),
+            ("Readable, with a v of its own and dots and spaces at its ends", Shown(" v1.2. ", readable), "DAVE THE DIVER [010097F018538000][v1.2][6DLC][LZ4].nsp"),
+            ("Readable, with what a file name can't hold", Shown("1/2:3?*", readable), "DAVE THE DIVER [010097F018538000][v123][6DLC][LZ4].nsp"),
+            ("Readable, with brackets and a note", Shown("[1.0] (A)", readable), "DAVE THE DIVER [010097F018538000][v1.0 (A)][6DLC][LZ4].nsp"),
+            ("Readable, with a word first", Shown("Ver 2", readable), "DAVE THE DIVER [010097F018538000][vVer 2][6DLC][LZ4].nsp"),
+            ("Readable, with a letter that isn't plain", Shown("é1.0", readable), "DAVE THE DIVER [010097F018538000][v1.0][6DLC][LZ4].nsp"),
+        ];
+        foreach (var (said, got, wanted) in shownCases)
+            Report($"a file name {said}: {wanted}", got == wanted, got);
+        bool refused = false;
+        try { Options.Parse(["--versioninname", "Latest"]); }
+        catch (ToolException) { refused = true; }
+        Report("the command line chooses the version, in any case, --noversioninname is Off, and anything else is turned down",
+            Options.Parse(["--versioninname", "readable"]).Name == readable && Options.Parse(["--versioninname", "Number"]).Name == all
+            && Options.Parse(["--versioninname", "OFF"]).Name == all with { Version = false } && Options.Parse(["--noversioninname"]).Name == all with { Version = false }
+            && refused, $"{Options.Parse(["--versioninname", "readable"]).Name}");
         Report("the command line ticks a part off", Options.Parse(["--nodlccountinname", "--nolz4inname"]).Name == all with { DlcCount = false, Lz4 = false }
             && Options.Parse([]).Name == all, $"{Options.Parse(["--nodlccountinname", "--nolz4inname"]).Name}");
 
@@ -294,12 +321,41 @@ internal static class Program
         settings.Set("--nolz4inname", "1");
         string after = settings.HelpOf(lz4);
         Report("the options say what a name is like, as it's ticked",
-            before == "Whether new and renamed files' names have it.\nLike: Horizon Chase Turbo [01009EA00B714000][v1572864][3DLC][LZ4].nsp"
-            && after.EndsWith("\nLike: Horizon Chase Turbo [01009EA00B714000][v1572864][3DLC].nsp", StringComparison.Ordinal)
+            before == "Whether new and renamed files' names have it.\nLike: DAVE THE DIVER [010097F018538000][v3080192][6DLC][LZ4].nsp"
+            && after.EndsWith("\nLike: DAVE THE DIVER [010097F018538000][v3080192][6DLC].nsp", StringComparison.Ordinal)
             && settings.HelpOf(OptionCatalog.AllOptions.First(o => o.Flag == "--verify")) == OptionCatalog.AllOptions.First(o => o.Flag == "--verify").Help,
             $"{before} / {after}");
         Report("and the screens put them under File names", OptionCatalog.GeneralGroups.Any(g => g.Title == "File names"
             && g.Options.Select(o => o.Label).SequenceEqual(["Title ID", "Version", "How many DLC", "[LZ4]"])));
+
+        // Version is a choice of Readable, Number and Off, as on the Switch, starting on Number, and its help says which is which.
+        var version = OptionCatalog.AllOptions.First(o => o.Flag == "--versioninname");
+        var choosing = new Settings();
+        string asNumber = choosing.HelpOf(version);
+        choosing.Set("--versioninname", "Readable");
+        string asReadable = choosing.HelpOf(version);
+        Report("Version is a choice of Readable, Number and Off, starting on Number, and its example follows it",
+            version.Kind == OptionKind.Choice && version.Choices.SequenceEqual(["Readable", "Number", "Off"]) && version.Default == "Number"
+            && asNumber == "Readable is the version the game shows. Number is the one the console counts, for tools that read it from names.\nLike: DAVE THE DIVER [010097F018538000][v3080192][6DLC][LZ4].nsp"
+            && asReadable.EndsWith("\nLike: DAVE THE DIVER [010097F018538000][v1.0.6.1267][6DLC][LZ4].nsp", StringComparison.Ordinal),
+            $"{asNumber} / {asReadable}");
+
+        // A settings file from before, with the version turned off, still has it off.
+        string? kept = Environment.GetEnvironmentVariable("HACBREWPACKLZ_SETTINGS");
+        string old = Path.Combine(Path.GetTempPath(), $"hbplz-old-settings-{Environment.ProcessId}.txt");
+        File.WriteAllText(old, "--noversioninname=1\n--nolz4inname=1\n");
+        Environment.SetEnvironmentVariable("HACBREWPACKLZ_SETTINGS", old);
+        try
+        {
+            var loaded = Settings.Load();
+            Report("a settings file from before, with the version off, reads as Off", loaded.Get("--versioninname") == "Off" && loaded.Get("--nolz4inname") == "1",
+                $"{loaded.Get("--versioninname")}");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("HACBREWPACKLZ_SETTINGS", kept);
+            File.Delete(old);
+        }
     }
 
     private static void CheckCopyMarks()
@@ -448,10 +504,20 @@ internal static class Program
         {
             case 13:
             {
-                // A part of a file name ticked off or on, then a copy this run made renamed to match: never a file it was given.
-                string[] parts = ["--noidinname", "--noversioninname", "--nodlccountinname", "--nolz4inname"];
+                // A part of a file name ticked off or on, or the version chosen another way, then a copy this run made renamed to match: never
+                // a file it was given.
+                string[] parts = ["--noidinname", "--versioninname", "--nodlccountinname", "--nolz4inname"];
                 string flag = parts[random.Next(parts.Length)];
-                Set(session, flag, session.Settings.Get(flag) == "1" ? "" : "1");
+                if (flag == "--versioninname")
+                {
+                    string now = session.Settings.Get(flag) is { Length: > 0 } chosen ? chosen : "Number";
+                    var others = FileNames.VersionChoices.Where(c => c != now).ToArray();
+                    Set(session, flag, others[random.Next(others.Length)]);
+                }
+                else
+                {
+                    Set(session, flag, session.Settings.Get(flag) == "1" ? "" : "1");
+                }
                 // Read again, as the next time it opens, so a game compressed this run is its copy rather than its original.
                 session.ReloadKeys();
                 WaitUntilIdle(session);

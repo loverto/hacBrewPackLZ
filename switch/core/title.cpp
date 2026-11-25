@@ -683,7 +683,7 @@ void TitleSet::addJob(const ItemPtr& main, const ItemPtr& update) {
         job.main = main;
         job.update = update;
         job.inputBytes = inputBytesOf(main, update);
-        job.titleName = readTitleName(contents);
+        job.titleName = readTitleName(contents, &job.displayVersion);
         job.contents = std::move(contents);
         jobs.push_back(std::move(job));
     } catch (const ToolError& e) {
@@ -868,7 +868,7 @@ NcaPtr TitleSet::openContent(const TitleItem& item, const ContentMetaRecord& rec
     return nca;
 }
 
-std::string TitleSet::readTitleName(const std::vector<ContentPair>& contents) {
+std::string TitleSet::readTitleName(const std::vector<ContentPair>& contents, std::string* shownVersion) {
     try {
         for (auto& control : contents) {
             if (control.type != Cnmt::ContentTypeControl)
@@ -890,6 +890,8 @@ std::string TitleSet::readTitleName(const std::vector<ContentPair>& contents) {
                     continue;
                 Bytes nacp((size_t)std::min<i64>(file.size, Nacp::Size));
                 image->read(file.offset, nacp.data(), nacp.size());
+                if (shownVersion)
+                    *shownVersion = Nacp::displayVersion(nacp.data(), nacp.size());
                 return Nacp::choose(Nacp::titles(nacp.data(), nacp.size())).name;
             }
             return "";
@@ -1077,8 +1079,25 @@ Bytes readTitleIcon(const TitleJob& job, bool verify) {
     return {};
 }
 
-std::string fileNameForGame(const std::string& gameName, u64 titleId, u32 version, int dlcCount, bool compressed, const NameParts& parts) {
-    std::string brackets = (parts.titleId ? format("[%016llX]", (unsigned long long)titleId) : std::string()) + (parts.version ? format("[v%u]", version) : std::string()) +
+std::string readableVersion(const std::string& shown) {
+    static const std::string notInNames = "\\/:*?\"<>|[]";
+    std::string kept;
+    for (char c : shown) {
+        if (c >= ' ' && c <= '~' && notInNames.find(c) == std::string::npos)
+            kept += c;
+    }
+    size_t start = kept.find_first_not_of(" ."), end = kept.find_last_not_of(" .");
+    std::string version = start == std::string::npos ? std::string() : kept.substr(start, end - start + 1);
+    if (version.size() > 1 && (version[0] == 'v' || version[0] == 'V') && version[1] >= '0' && version[1] <= '9')
+        version.erase(0, 1);
+    return version;
+}
+
+std::string fileNameForGame(const std::string& gameName, u64 titleId, u32 version, int dlcCount, bool compressed, const NameParts& parts,
+                            const std::string& shownVersion) {
+    std::string readable = parts.readable ? readableVersion(shownVersion) : std::string();
+    std::string versionPart = !parts.version ? std::string() : !readable.empty() ? "[v" + readable + "]" : format("[v%u]", version);
+    std::string brackets = (parts.titleId ? format("[%016llX]", (unsigned long long)titleId) : std::string()) + versionPart +
                            (parts.dlcCount && dlcCount > 0 ? format("[%dDLC]", dlcCount) : std::string()) + (parts.lz4 && compressed ? "[LZ4]" : "");
     std::string name = LocalNames::forOutputName(gameName);
     // Windows takes Con.nsp for a device, and ".nsp" is no name at all, so such a name has the title ID whatever's ticked.
@@ -1092,7 +1111,7 @@ std::string fileNameForGame(const std::string& gameName, u64 titleId, u32 versio
 std::string outputFileName(const TitleJob& job, const TitleSet& set, const ConvertOptions& options, int dlcCount) {
     u32 version = job.update ? job.update->meta.version : job.main->meta.version;
     if (job.isBaseGame() && !job.titleName.empty())
-        return fileNameForGame(job.titleName, job.main->meta.titleId, version, dlcCount, options.compress, options.name);
+        return fileNameForGame(job.titleName, job.main->meta.titleId, version, dlcCount, options.compress, options.name, job.displayVersion);
     // DLC without their game, and a game with no name, are named after their file.
     std::string stem = job.stem(version, set.sharesFile(job));
     std::string suffix = !options.compress ? "" : (!stem.empty() && stem.back() == ']') ? "[LZ4]" : " [LZ4]";

@@ -1,5 +1,5 @@
 // The engine on a PC, with just enough of a command line to hold it against the C# tool:
-//   hbptool convert  -k keys [--nosignncasig2] [--nocompress] [--level N] [--blocksize N] [--separatedlc] [--noidinname] [--noversioninname]
+//   hbptool convert  -k keys [--nosignncasig2] [--nocompress] [--level N] [--blocksize N] [--separatedlc] [--noidinname] [--noversioninname] [--versioninname V]
 //                    [--nodlccountinname] [--nolz4inname] --nspdir out inputs...
 //   hbptool analyze  -k keys inputs...
 //   hbptool extract  -k keys --outdir out inputs...
@@ -84,7 +84,16 @@ Args parse(int argc, char** argv) {
         else if (arg == "--noidinname")
             a.options.name.titleId = false;
         else if (arg == "--noversioninname")
-            a.options.name.version = false;
+            a.options.name.version = a.options.name.readable = false;
+        else if (arg == "--versioninname") {
+            std::string choice = value();
+            for (char& c : choice)
+                c = (char)tolower((unsigned char)c);
+            if (choice != "readable" && choice != "number" && choice != "off")
+                throw ToolError("--versioninname takes Readable, Number, Off");
+            a.options.name.version = choice != "off";
+            a.options.name.readable = choice == "readable";
+        }
         else if (arg == "--nodlccountinname")
             a.options.name.dlcCount = false;
         else if (arg == "--nolz4inname")

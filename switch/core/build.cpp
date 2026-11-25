@@ -425,6 +425,7 @@ ExtractedGame ExtractedGame::open(const std::string& folder) {
         throw ToolError("'" + nacpPath + "' is too small to be a NACP");
     auto titles = Nacp::titles(nacp.data(), nacp.size());
     game.name = Nacp::choose(titles).name;
+    game.displayVersion = Nacp::displayVersion(nacp.data(), nacp.size());
     bool hasPublisher = std::any_of(titles.begin(), titles.end(), [](const NacpTitle& title) { return !title.publisher.empty(); });
     if (game.name.empty())
         throw ToolError("There's no title name in '" + nacpPath + "'");
@@ -468,7 +469,7 @@ ExtractedGame ExtractedGame::open(const std::string& folder) {
 int ExtractedGame::contentCount() const { return 2 + (hasHtmlDoc ? 1 : 0) + (hasLegalInfo ? 1 : 0); }
 
 std::string ExtractedGame::outputFileName(const ConvertOptions& options) const {
-    return fileNameForGame(name, titleId, version, 0, options.compress, options.name);
+    return fileNameForGame(name, titleId, version, 0, options.compress, options.name, displayVersion);
 }
 
 Bytes ExtractedGame::readIcon(const std::string& folder) {

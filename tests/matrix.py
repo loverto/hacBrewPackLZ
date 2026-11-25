@@ -507,6 +507,8 @@ def section_engine():
     # Named the same with each part of a name left out.
     for flag in ('--noidinname', '--noversioninname', '--nodlccountinname', '--nolz4inname'):
         compare(d, f'dlcs, a game and its DLC in one file, {flag}', inputs, flag, files=1)
+    # And with the version as the game shows it.
+    compare(d, 'dlcs, a game and its DLC in one file, --versioninname Readable', inputs, '--versioninname', 'Readable', files=1)
     compare(d, 'dlcs, each DLC in a file of its own, none left out', inputs, '--separatedlc', '--minsaving', '5', files=3)
     compare(d, 'dlcs, a merged file', [os.path.join(d, 'merged.nsp')], files=1)
     compare(d, 'dlcs, DLC without their game in one file', inputs[:1] + inputs[3:], files=1)
@@ -1755,6 +1757,11 @@ def section_names():
         report(f'names: {flag} leaves that part out', got == [wanted], str(got))
     got = named('--noidinname', '--noversioninname', '--nodlccountinname', '--nolz4inname')
     report('names: and with all four, it is the game name alone', got == ['LZ Test.nsp'], str(got))
+    # The version as a choice: Readable gives the one the game shows, Number today's, and Off none, in any case.
+    for choice, wanted in (('Readable', 'LZ Test [0100ABCD12340000][v1.0.0][3DLC][LZ4].nsp'), ('number', 'LZ Test [0100ABCD12340000][v65536][3DLC][LZ4].nsp'),
+                           ('OFF', 'LZ Test [0100ABCD12340000][3DLC][LZ4].nsp')):
+        got = named('--versioninname', choice)
+        report(f'names: --versioninname {choice} gives {wanted}', got == [wanted], str(got))
 
     # A game called Con with all four left out keeps its title ID, as Windows takes Con.nsp for a device. Both engines name it so.
     con = os.path.join(d, 'built Con')
