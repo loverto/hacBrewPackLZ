@@ -1887,7 +1887,8 @@ App::ResultLine App::resultFor(const Row& row) {
 }
 
 /// Each game in turn, for what doesn't need anything more than doing something to it and saying how that went.
-void App::workThrough(const std::vector<std::string>& keys, const char* whenItFails, const std::function<void(const Row&, ResultLine&)>& work, const std::function<std::string(int, double)>& summary) {
+void App::workThrough(const std::vector<std::string>& keys, const char* whenItFails, const std::function<void(const Row&, ResultLine&)>& work,
+                      const std::function<std::string(int, double)>& summary, bool writesALot) {
     double started = sys::now();
     bool stopped = false, damaged = false, damagedData = false;
     int failed = 0;
@@ -1897,7 +1898,7 @@ void App::workThrough(const std::vector<std::string>& keys, const char* whenItFa
             stopped = true;
             break;
         }
-        lowBattery = batteryTooLow();
+        lowBattery = writesALot ? batteryTooLow() : std::string();
         if (!lowBattery.empty()) {
             logLine(lowBattery);
             stopped = true;
@@ -1995,7 +1996,7 @@ void App::extract(const std::vector<std::string>& keys) {
         });
         result.outcome = format("%s extracted", formatSize(bytes).c_str());
         result.after = bytes;
-    }, [&](int, double seconds) { return format("Extracted to %s, in %s.", output.c_str(), formatElapsed(seconds).c_str()); });
+    }, [&](int, double seconds) { return format("Extracted to %s, in %s.", output.c_str(), formatElapsed(seconds).c_str()); }, true);
     closeOpenJob();
     forgetFileScan();
 }

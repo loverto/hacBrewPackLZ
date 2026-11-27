@@ -2001,9 +2001,10 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             return all;
         };
         // The app open on Game files, with the pointer on the first game.
-        auto withApp = [&](const std::function<void(App&, Person&)>& use) {
+        auto withApp = [&](const std::function<void(App&, Person&)>& use, int battery = 80) {
             SimConsole console(consoleHere, keyset);
             HostPlatform platform(root, keys, &console);
+            platform.battery = battery;
             App app(platform);
             app.start();
             Person person(app, shots);
@@ -2056,6 +2057,14 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             std::string offered = renameOffered(app, person);
             report("an original isn't offered for renaming", offered.empty() && listed(app).find("Original by hand.nsp") != std::string::npos, offered + listed(app));
         });
+
+        // On a battery under 15%, renaming still goes ahead: it only changes a name, where a job that writes a lot stops before the next game.
+        fresh();
+        std::string lowExpected = copyAs(from + "/base.nsp", "Copy renamed on a low battery.nsp");
+        withApp([&](App& app, Person& person) {
+            std::string outcome = renameWith(app, person, "Rename the file", asked);
+            report("on a 9% battery, renaming still goes ahead", outcome.rfind("Finished |", 0) == 0 && names() == lowExpected, outcome + "; " + names());
+        }, 9);
 
         // A copy named by hand.
         fresh();
@@ -6652,6 +6661,15 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         app.start();
         Person person(app, shots);
         person.waitUntilIdle();
+        // Extracting writes each game out in full, so a battery under 15% stops it before the next game, as it does compressing.
+        platform.battery = 9;
+        chooseInMenu(person, app, "Extract the ticked");
+        person.waitUntilIdle();
+        report("on a 9% battery, extracting stops before the next game", app.snapshot().resultsDetail.find("battery") != std::string::npos,
+               app.snapshot().resultsTitle + " " + app.snapshot().resultsDetail);
+        person.press(ButtonA);
+        person.waitUntilIdle();
+        platform.battery = 80;
         chooseInMenu(person, app, "Extract the ticked");
         person.shot("real_extracting");
         person.waitUntilIdle();
@@ -7994,6 +8012,13 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         person.shot("real_checked_damaged");
         report("damage gets found", app.snapshot().resultsTitle.find("problems") != std::string::npos, app.snapshot().resultsTitle + " " + app.snapshot().resultsDetail);
         person.press(ButtonA);
+
+        // Checking only reads, so it goes ahead on a battery under 15%.
+        platform.battery = 9;
+        checkAll();
+        report("on a 9% battery, checking still goes ahead", app.snapshot().resultsTitle == "Finished", app.snapshot().resultsTitle + " " + app.snapshot().resultsDetail);
+        person.press(ButtonA);
+        platform.battery = 80;
     }
 
     // An extracted game gets built into an NSP again.

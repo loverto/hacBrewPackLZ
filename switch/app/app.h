@@ -980,7 +980,10 @@ private:
                   bool remake, const std::vector<u64>& needFile, ResultLine& result);
     void deleteInstalledFiles(const std::vector<std::string>& installed, std::string& detail);
     static ResultLine resultFor(const Row& row);
-    void workThrough(const std::vector<std::string>& keys, const char* whenItFails, const std::function<void(const Row&, ResultLine&)>& work, const std::function<std::string(int, double)>& summary);
+    /// writesALot: it stops before the next game on a low battery (batteryTooLow), as compressing does. Renaming, fixing and removing take a
+    /// moment and write next to nothing, and checking only reads, so they go ahead.
+    void workThrough(const std::vector<std::string>& keys, const char* whenItFails, const std::function<void(const Row&, ResultLine&)>& work,
+                     const std::function<std::string(int, double)>& summary, bool writesALot = false);
     void forEachTitle(const Row& row, const std::function<void(const TitleJob&, const TitleSet&)>& work);
     void extract(const std::vector<std::string>& keys);
     void check(const std::vector<std::string>& keys);
