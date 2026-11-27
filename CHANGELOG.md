@@ -11,6 +11,7 @@ Newest first. Each release's page on [GitLab](https://gitlab.com/ismaellozanoper
 - Switch: when something it has just written comes back damaged, the whole job stops there and says to check the card, as going on would only write more to a failing card.
 - Switch: if the console turns down a game's new home menu entry, the old one goes back, so the game stays on the home menu. A swap cut short whose new copy has since gone keeps the old copy.
 - Switch: the last time's log is kept as `log before.txt`, and a report has the end of it.
+- Switch: renaming, fixing, removing and checking for damage go ahead with the battery under 15%. Only compressing, installing and extracting stop then.
 
 ## 1.5.4
 
