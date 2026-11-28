@@ -442,7 +442,7 @@ SourcePtr buildRomFsImageOf(const std::map<std::string, Bytes>& files, const std
 SourcePtr buildPfs0FromFolder(const std::string& folder, const std::map<std::string, Bytes>& replacements = {});
 
 /// The version written into what's made, which the PC writes too, as its own version. tools/set_version.py sets it with the rest.
-constexpr const char* EngineVersion = "1.5.5";
+constexpr const char* EngineVersion = "1.5.6";
 
 /// Rebuilds a title as a new Application or DLC with no ticket needed. Program and Data RomFS sections are stored compressed, an
 /// update is applied onto its base, and everything else is decrypted and re-encrypted byte for byte.

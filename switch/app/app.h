@@ -13,7 +13,7 @@
 
 namespace hbp {
 
-constexpr const char* AppVersion = "1.5.5";
+constexpr const char* AppVersion = "1.5.6";
 
 enum Button : u32 {
     ButtonA = 1u << 0,
