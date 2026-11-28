@@ -171,8 +171,10 @@ std::string plainReason(const std::string& failure) {
     if (has("damaged") || has("hash check failed") || has("doesn't match") || has("lies outside") || has("cut short") || has("BKTR") ||
         has("ended earlier than expected"))
         return "Damaged: dump or download it again.";
-    return "Something went wrong. Its details say what.";
+    return NoPlainReason;
 }
+
+const char* const NoPlainReason = "Something went wrong. Its details say what.";
 
 std::string withNextStep(const std::string& failure) {
     auto has = [&](const char* text) { return failure.find(text) != std::string::npos; };

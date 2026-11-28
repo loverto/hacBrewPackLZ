@@ -202,6 +202,8 @@ std::string withNextStep(const std::string& failure);
 /// What went wrong in a few plain words, for the list, where a failure as it's said, with its files, offsets and codes, doesn't tell people
 /// much. The failure itself is under About this game. The same sentences as the PC's (Help.PlainReason).
 std::string plainReason(const std::string& failure);
+/// What plainReason says when it has no plainer words for a failure.
+extern const char* const NoPlainReason;
 
 /// What a row says of a game compressed before that analyzing finds worth making again, and of one its developer or another tool compressed,
 /// in the same words as the PC's (TitleRow.SmallerAgain, TitleRow.UpdatesNeedOriginal). Who made it is for the log and Details.

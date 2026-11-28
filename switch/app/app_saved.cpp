@@ -222,12 +222,14 @@ int App::saveTwice(const char* name, const char* what, const std::string& text) 
     return saved;
 }
 
-/// Said on the screen, once, as it's the sort of thing nobody would otherwise find out about until it's all been lost.
+/// Said on the screen, once, as it's the sort of thing nobody would otherwise find out about until it's all been lost. In the words the lists
+/// use where there are some, and the system's own where there aren't, as this message has no Details to put them behind. The log has both.
 void App::noteSaveProblem(const std::string& what, const std::string& why) {
     logLine("Couldn't save " + what + ": " + why);
+    std::string plain = plainReason(why);
     sys::Lock lock(_logMutex);
     if (_saveProblem.empty() && !_saveProblemShown)
-        _saveProblem = "Couldn't save " + what + ". " + why;
+        _saveProblem = "Couldn't save " + what + ". " + (plain == NoPlainReason ? why : plain);
 }
 
 // -------------------------------------------------------------------------------------------------------------------

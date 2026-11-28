@@ -157,8 +157,11 @@ void App::shutdown() {
         _working = false;
         _platform.setWorking(false, false);
     }
-    if (!_closedDown && _log) {
+    // A log that couldn't be written a moment ago, as when the card's link has just closed and come back over a new one, is tried once more
+    // now, so that what it kept meanwhile isn't lost.
+    if (!_closedDown && (_log || !_logUnwritten.empty())) {
         _closedDown = true;
+        _logRetryAt = 0;
         logLine("Closing");
         logFolder(_platform.dataFolder());
     }
@@ -170,17 +173,8 @@ void App::shutdown() {
 void App::logLine(const std::string& text) {
     sys::Lock lock(_logMutex);
     std::string line = format("[%7.1f] %s\n", sys::now(), text.c_str());
-    constexpr size_t RecentLines = 3000;
-    _recentLog.push_back(line);
-    if (_recentLog.size() > RecentLines)
-        _recentLog.pop_front();
-    if (!_logDecided) {
-        _earlyLog.push_back(line);
-        return;
-    }
-    if (_logPath.empty())
-        return;
-    // Said as soon as it's known rather than at the end, which a console that goes down never gets to.
+    // Said as soon as it's known rather than at the end, which a console that goes down never gets to. What's kept in memory for a report
+    // has it too, as the card may have stopped answering by then (askCard in nx_sys.cpp).
     sys::Refusals refused = sys::refusals();
     if (refused.total() > _refusalsLogged) {
         _refusalsLogged = refused.total();
@@ -192,6 +186,16 @@ void App::logLine(const std::string& text) {
     // Each one in detail, the first few times, for working out why it happens.
     for (auto& detail : sys::takeRefusalDetails())
         line += format("[%7.1f] %s\n", sys::now(), detail.c_str());
+    constexpr size_t RecentLines = 3000;
+    _recentLog.push_back(line);
+    if (_recentLog.size() > RecentLines)
+        _recentLog.pop_front();
+    if (!_logDecided) {
+        _earlyLog.push_back(line);
+        return;
+    }
+    if (_logPath.empty())
+        return;
     // Kept until the card lets it be written, a few hundred KB at most, the newest.
     constexpr size_t MostUnwritten = 256 << 10;
     _logUnwritten += line;
