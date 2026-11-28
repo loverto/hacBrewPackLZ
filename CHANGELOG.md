@@ -2,6 +2,10 @@
 
 Newest first. Each release's page on [GitLab](https://gitlab.com/ismaellozanoperezserrano/hacbrewpacklz/-/releases) has its downloads.
 
+## 1.5.6, 2026-11-28
+
+- Switch: when the system stops letting the app reach the SD card partway through (2001-0123), the app opens the card again and carries on, where before nothing more could be saved until it was opened again. If that doesn't work either, the message about what couldn't be saved says the SD card stopped answering, and Report a problem still sends what the app did up to then.
+
 ## 1.5.5
 
 - Switch: **Check the SD card**, under Help in the + menu, finds fake cards and parts of a card that fail, and says how fast the card really is. It writes about 1 GB, plus 1 MB for each GB free, and deletes it all afterwards.
