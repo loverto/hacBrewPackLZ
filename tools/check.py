@@ -6,8 +6,9 @@
 
 full is for before a build goes to the console or to anyone, and for the end of a batch of changes. It builds the Windows programs as they
 ship (native), the Switch app and the PC build of the Switch app. Then it runs app_test demo, real and check seeds 1 to 4 with all 12 inputs,
-replace_test --once on a game with two programs, replace_test cutting the power while it replaces a game, its update and its DLC, app_test
-installing from a PC that runs send, session_check (plain, versions, seeds 1 to 4), every matrix section, update_chain.py on the games in
+replace_test --once on a game with two programs, replace_test cutting the power while it replaces a game, its update and its DLC, and
+closing the SD card's link at every request about the journal while it replaces the game with two programs, app_test installing from a PC
+that runs send, session_check (plain, versions, seeds 1 to 4), every matrix section, update_chain.py on the games in
 local.json's update_chain, look_check, the report tests (report_test.py, the report service's own tests,
 and problems_test.py), and last the tests that open windows: console_screen, gui_shots and gui_drop. --skip takes any of: demo real check
 session matrix look home gui nro power pc chain reports drop (real also leaves out replace_test --once).
@@ -22,7 +23,8 @@ quick is for after each change. It runs only what it's given, and builds only wh
     --matrix a,b         matrix sections
     --look, --home, --gui    look_check, console_screen, gui_shots
     --power [N]          replace_test cutting the power: at every Nth step while the game is copied (16 if no N, as full does) and at
-                         every step of the last 80, the swap (about 27 minutes); --power 1 cuts at every step, which should take over an hour
+                         every step of the last 80, the swap (about 27 minutes); --power 1 cuts at every step, which should take over an hour;
+                         then replace_test --closing, the SD card's link closing at every request about the journal (about 20 minutes)
     --pc                 app_test installing from a PC, with send running on this PC (HBP_TEST_ONLY_PC)
     --chain              update_chain.py on the games in local.json's update_chain
     --reports            report_test.py, the report service's own tests and problems_test.py (which opens windows for a moment)
@@ -461,6 +463,24 @@ class Check:
         return self.test(name, [self.path('host', 'replace_test.exe'), '-k', fwd(self.prod_keys), fwd(work), '--stride', str(stride),
                                 *[fwd(p) for p in self.inputs[:3]]], needs=['host'], clear=[work])
 
+    def replace_closing(self):
+        """replace_test --closing on programs.nsp: the SD card's link closed from the other end (2001-0123) at every request about the
+        journal while it's replaced, done or not first, with a new link to the card working or not. --once does every fourth."""
+        name = "replace_test the card's link closing (every request)"
+        source = os.path.join(self.tree, 'switch', 'host', 'replace_test.cpp')
+        text = ''
+        if os.path.exists(source):
+            with open(source, encoding='utf-8', errors='replace') as code:
+                text = code.read()
+        if '"--closing"' not in text:
+            return self.record(name, 'skipped', detail=["this copy's replace_test has no --closing"])
+        folder = self.made('programs')
+        if not folder:
+            return False
+        work = os.path.join(self.out, 'replace_closing')
+        return self.test(name, [self.path('host', 'replace_test.exe'), '-k', fwd(self.prod_keys), fwd(work), '--closing',
+                                fwd(os.path.join(folder, 'programs.nsp'))], needs=['host'], clear=[work])
+
     def pc_install(self):
         """app_test installing from a PC: this check runs send on the first three inputs' copies, unannounced and over the network on this
         PC alone, and app_test reads the game, its update and its DLC from it (HBP_TEST_ONLY_PC)."""
@@ -676,6 +696,7 @@ def full(check):
         check.replace_once()
     if 'power' not in skip:
         check.replace_power(POWER_STRIDE)
+        check.replace_closing()
     if 'pc' not in skip:
         check.pc_install()
     if 'check' not in skip:
@@ -730,6 +751,7 @@ def quick(check):
         check.replace_once()
     if a.power:
         check.replace_power(a.power)
+        check.replace_closing()
     if a.pc:
         check.pc_install()
     if a.only:

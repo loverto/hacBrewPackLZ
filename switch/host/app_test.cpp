@@ -1458,6 +1458,211 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         sys::removeTree(turnedDown);
     };
 
+    // The card's link to the system closed from the other end (2001-0123), as two testers' consoles had it. The first time, the card is
+    // opened again over a new link and what was asked goes through (host_sys.cpp does as askCard in nx_sys.cpp); where that doesn't work,
+    // or it closes again, what couldn't be saved says why in plain words, and settings that couldn't be read aren't saved over.
+    auto cardStopsAnswering = [&] {
+        wipeData(root);
+        std::string games = root + "/sd/games", saved = root + "/sd/stopped", consoleHere = root + "/console_stopped", keptAside = root + "/games kept aside";
+        sys::removeTree(keptAside);
+        if (sys::isDirectory(games))
+            sys::renameFile(games, keptAside);
+        sys::removeTree(games);
+        sys::removeTree(saved);
+        sys::removeTree(consoleHere);
+        sys::makeDirectories(games);
+        sys::makeDirectories(saved);
+        {
+            Bytes bytes = readWhole(nsps.size() > 2 ? nsps[2] : nsps[0]);
+            sys::File out(games + "/Stopped Test.nsp", sys::File::Mode::Create);
+            out.write(0, bytes.data(), bytes.size());
+        }
+        sys::makeDirectories(root + "/data");
+        sys::makeDirectories(root + "/config");
+        // More settings is open from the start, as opening it is a save of its own.
+        writeText(root + "/data/settings.txt", "welcomed=1\nproblemsasked=1\nmoresettings=1\nmeasureall=0\ndeleteasked=1\ninstallgamefiles=0\nminimumsaving=0\ncheckwritten=0\n"
+                                               "hidecompressed=0\nwritelog=1\nfrompcnetwork=0\nfrompccable=0\nfilesfolder=" + games + "\nnspfolder=" + saved + "\nend\n");
+        writeText(root + "/config/settings.txt", readText(root + "/data/settings.txt"));
+        auto closes = [](const char* at) { _putenv_s("HBP_TEST_CARD_CLOSES", at); };
+        auto noNewLink = [](bool none) { _putenv_s("HBP_TEST_NO_NEW_LINK", none ? "1" : ""); };
+        closes("");
+        noNewLink(false);
+        const std::string plainly = "Couldn't save the settings. The SD card stopped answering. Open the app again.";
+        auto faster = [](App& app) { return optionValue(app, "Run the processor faster"); };
+        auto flip = [](Person& person, App& app) {
+            goToOption(person, app, "Run the processor faster");
+            person.press(ButtonRight);
+            person.settle();
+            person.waitUntilIdle();
+            // Back to the list, unless something's being said, which B would put away.
+            if (app.snapshot().dialog.empty()) {
+                goToTab(person, app, 0);
+                person.settle();
+            }
+        };
+        // What the settings are the next time the app opens, with a link that works.
+        auto savedFaster = [&] {
+            closes("");
+            noNewLink(false);
+            auto console = std::make_unique<SimConsole>(consoleHere, keyset);
+            HostPlatform platform(root, keys, console.get());
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            person.waitUntilIdle();
+            return faster(app);
+        };
+        auto dialogOf = [](App& app) { return app.snapshot().dialog + ": " + app.snapshot().dialogText; };
+        std::string log;
+        // One run of the app, with the card's link closing as set once it's up, or from the start with a ! first, and the log it left on the
+        // card, which a new link lets it go on writing.
+        auto run = [&](const char* closing, bool none, const std::function<void(App&, Person&, HostPlatform&)>& work) {
+            bool fromStart = closing[0] == '!';
+            if (fromStart) {
+                closes(closing + 1);
+                noNewLink(none);
+            }
+            {
+                auto console = std::make_unique<SimConsole>(consoleHere, keyset);
+                HostPlatform platform(root, keys, console.get());
+                App app(platform);
+                app.start();
+                Person person(app, shots);
+                person.waitUntilIdle();
+                person.settle();
+                if (!fromStart) {
+                    closes(closing);
+                    noNewLink(none);
+                }
+                work(app, person, platform);
+            }
+            closes("");
+            noNewLink(false);
+            log = sys::exists(root + "/data/log.txt") ? readText(root + "/data/log.txt") : std::string();
+        };
+
+        // While the settings are being saved: they're saved over a new link, and nothing is said on the screen.
+        std::string was = savedFaster(), now;
+        run("settings.txt|1", false, [&](App& app, Person& person, HostPlatform& platform) {
+            flip(person, app);
+            now = faster(app);
+            report("the card's link closing while the settings are saved isn't said on the screen", app.snapshot().dialog.empty(), dialogOf(app));
+        });
+        report("they're saved over a new link", now != was && savedFaster() == now, was + " -> " + now);
+        report("and the log says when and what over", log.find("The SD card stopped answering (2001-0123), when asked to") != std::string::npos &&
+               log.find("A new link to it worked") != std::string::npos, log.substr(log.size() > 2000 ? log.size() - 2000 : 0));
+
+        // Done, and the answer lost: asked again over the new link, the file's there already (2002-0002), and the next try saves it whole.
+        was = now;
+        run("settings.txt|1|done", false, [&](App& app, Person& person, HostPlatform& platform) {
+            flip(person, app);
+            now = faster(app);
+            report("a save done just as the link closes isn't said on the screen either", app.snapshot().dialog.empty(), dialogOf(app));
+        });
+        report("and it's saved whole", now != was && savedFaster() == now && readText(root + "/data/settings.txt").find("\nend\n") != std::string::npos, was + " -> " + now);
+
+        // No new link either: said in plain words, and nothing's written.
+        was = now;
+        run("settings.txt|1", true, [&](App& app, Person& person, HostPlatform& platform) {
+            flip(person, app);
+            person.waitFor([&] { return !app.snapshot().dialog.empty(); }, 10);
+            report("with no new link, not being able to save is said in plain words", app.snapshot().dialog == "That couldn't be saved" && app.snapshot().dialogText.find(plainly) != std::string::npos, dialogOf(app));
+            person.shot("real_card_stopped");
+        });
+        report("and the settings saved before stay as they were", savedFaster() == was, savedFaster());
+
+        // Closing a second time: no third link, and it's said.
+        run("settings.txt|1", false, [&](App& app, Person& person, HostPlatform& platform) {
+            flip(person, app);
+            report("closing once is worked round", app.snapshot().dialog.empty(), dialogOf(app));
+            closes("settings.txt|2");
+            flip(person, app);
+            person.waitFor([&] { return !app.snapshot().dialog.empty(); }, 10);
+            report("closing again is said in plain words", app.snapshot().dialog == "That couldn't be saved" && app.snapshot().dialogText.find(plainly) != std::string::npos, dialogOf(app));
+            person.press(ButtonA);
+            person.settle();
+            goToTab(person, app, 0);
+            person.settle();
+            // Report a problem sends what the app said from memory, as the card's no help now (a stand-in for the service, here).
+            const char* site = getenv("HBP_TEST_REPORT_SITE");
+            std::string siteWas = site ? site : "none";
+            _putenv_s("HBP_TEST_REPORT_SITE", "https://reports.test");
+            platform.online = true;
+            platform.typed = "It can't save anything";
+            platform.posted.clear();
+            chooseInMenu(person, app, "Report a problem");
+            person.waitFor([&] { return app.snapshot().dialog == "Send this report?"; }, 30);
+            if (app.snapshot().dialog == "Send this report?")
+                person.press(ButtonA);
+            person.waitFor([&] { return !platform.posted.empty(); }, 30);
+            std::string sent = platform.posted.empty() ? "" : platform.posted.back().second;
+            report("and a report made then has what happened, from memory", sent.find("The SD card's new link closed too (2001-0123)") != std::string::npos &&
+                   sent.find("Nothing more is tried until the app opens again") != std::string::npos && sent.find("A new link to it worked") != std::string::npos &&
+                   sent.find("Couldn't save the settings: ") != std::string::npos, sent.size() > 1500 ? sent.substr(sent.size() - 1500) : sent);
+            person.waitFor([&] { return app.snapshot().dialog == "Report sent"; }, 30);
+            if (!app.snapshot().dialog.empty())
+                person.press(ButtonA);
+            _putenv_s("HBP_TEST_REPORT_SITE", siteWas.c_str());
+        });
+
+        // As the app opens, while the settings are read: they're read over the new link, as they were.
+        was = savedFaster();
+        run("!settings.txt|1", false, [&](App& app, Person&, HostPlatform&) {
+            report("the link closing while the settings are read at the start reads them over a new link", faster(app) == was && app.snapshot().screen != "Welcome",
+                   faster(app) + " " + app.snapshot().screen);
+        });
+        // And with no new link: the app opens on its defaults, and the settings saved stay as they were, even after something's changed.
+        std::string before = readText(root + "/data/settings.txt");
+        run("!settings.txt|1", true, [&](App& app, Person& person, HostPlatform& platform) {
+            report("with no new link either, the welcome doesn't come back", app.snapshot().screen != "Welcome", app.snapshot().screen);
+            // The keys can't be read either, so it's the keys screen, with the card's error under it, as it was before there was a new link.
+            person.shot("real_card_stopped_at_start");
+        });
+        report("and the settings saved before aren't saved over", readText(root + "/data/settings.txt") == before && savedFaster() == was, savedFaster());
+
+        // In the middle of a job, partway through reading the game: the job opens the file again for what comes next, over the new link, and
+        // goes through, or fails in plain words where it can't. Either way the next one goes through.
+        std::string first, second;
+        run("", false, [&](App& app, Person& person, HostPlatform& platform) {
+            auto doTicked = [&] {
+                goToTab(person, app, 1);
+                person.waitUntilIdle();
+                person.settle();
+                person.press(ButtonX);
+                person.waitFor([&] { return !app.snapshot().dialog.empty(); }, 60);
+                person.press(ButtonA);
+                person.waitUntilIdle();
+                std::string outcome = app.snapshot().resultsTitle;
+                for (auto& line : app.snapshot().results)
+                    outcome += " | " + line;
+                if (app.snapshot().screen == "Results")
+                    person.press(ButtonA);
+                person.settle();
+                return outcome;
+            };
+            // Once the game's on the list, as going through the folder can still be under way when the app looks idle.
+            goToTab(person, app, 1);
+            person.waitFor([&] { return !app.snapshot().rows.empty(); }, 60);
+            person.waitUntilIdle();
+            closes("Stopped Test.nsp|3|open");
+            first = doTicked();
+            person.shot("real_card_stopped_job");
+            second = doTicked();
+        });
+        report("the card's link closing partway through a job is said in the log", log.find("The SD card stopped answering (2001-0123), when asked to") != std::string::npos);
+        report("and the job goes through over the new link, or says plainly why it didn't",
+               first.rfind("Finished |", 0) == 0 || (first.rfind("Finished, with problems", 0) == 0 && first.find("The SD card stopped answering") != std::string::npos), first);
+        report("and the next job goes through over the new link", second.rfind("Finished |", 0) == 0, second);
+        closes("");
+        noNewLink(false);
+        sys::removeTree(games);
+        sys::removeTree(saved);
+        sys::removeTree(consoleHere);
+        if (sys::isDirectory(keptAside))
+            sys::renameFile(keptAside, games);
+        wipeData(root);
+    };
+
     // A game file installed from here is done, until its game goes from the console, whether it's uninstalled from here or from anywhere else:
     // then it's to do again, ticked, without the list being looked for again. It used to stay as installed until then.
     auto goneFromConsole = [&] {
@@ -5617,6 +5822,13 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         return g_failures > 0 ? 1 : 0;
     }
 
+    // Only the card's link closing, for when that's all that needs trying.
+    if (getenv("HBP_TEST_ONLY_STOPPED")) {
+        cardStopsAnswering();
+        printf("%d passed, %d failed\n", g_passes, g_failures);
+        return g_failures > 0 ? 1 : 0;
+    }
+
     // Only that, for when that's all that needs trying.
     if (getenv("HBP_TEST_ONLY_WAITING")) {
         waitingOnPc();
@@ -6369,6 +6581,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         healthy(*restarted, "after a power cut");
     }
     refusedAtStart();
+    cardStopsAnswering();
     goneFromConsole();
     bringBackTest();
     savedUnderAFreeName();

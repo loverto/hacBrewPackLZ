@@ -1,6 +1,8 @@
 // Replaces installed games on the pretend console, and pulls the plug at every step along the way.
 //   replace_test -k keys folder base.nsp update.nsp [dlc.nsp...]
-//   replace_test -k keys folder --once file.nsp [more.nsp...]   one replace, no power cuts: for a game that's too big or slow to cut at every step
+//   replace_test -k keys folder --once file.nsp [more.nsp...]   one replace, no power cuts: for a game that's too big or slow to cut at every step;
+//                                                               then the card's link closing at every fourth request about the journal
+//   replace_test -k keys folder --closing file.nsp               the card's link closing at every request about the journal, and nothing else
 //   replace_test -k keys folder --archived base.nsp update.nsp dlc.nsp   installing over an archived game only, which the first form does last
 //   replace_test -k keys folder --room base.nsp update.nsp dlc.nsp       the card never filled past what has to stay free, which it does last too
 //
@@ -553,13 +555,15 @@ int main(int argc, char** argv) {
     std::string keys, folder, highRequired;
     std::vector<std::string> inputs;
     int stride = 1;
-    bool once = false, archivedOnly = false, roomOnly = false;
+    bool once = false, archivedOnly = false, roomOnly = false, closingOnly = false;
     for (int i = 1; i < argc; i++) {
         std::string arg = argv[i];
         if (arg == "-k")
             keys = argv[++i];
         else if (arg == "--once")
             once = true;
+        else if (arg == "--closing")
+            closingOnly = true;
         else if (arg == "--archived")
             archivedOnly = true;
         else if (arg == "--room")
@@ -606,6 +610,70 @@ int main(int argc, char** argv) {
         return g_failures > 0 ? 1 : 0;
     }
 
+    // The card's link closing at each request about the journal, as two testers' consoles had it (2001-0123): with the request done or not
+    // before it closed, and a new link to the card working or not (host_sys.cpp). Whatever the job got to, the game is whole once the next job
+    // has run, after the app has opened again where there was no new link, with nothing left lying around and no journal.
+    auto linkClosing = [&](u64 app, int every) {
+        int closings = 0;
+        for (const char* name : {"journal.txt", "journal.new"})
+            for (const char* how : {"", "|done"})
+                for (bool newLink : {true, false})
+                    for (int at = 1;; at += every) {
+                        std::string said = format("the link closing at %s request %d%s%s", name, at, how, newLink ? "" : " with no new link");
+                        auto console = freshConsole("closing");
+                        setTestEnv("HBP_TEST_NO_NEW_LINK", newLink ? "" : "1");
+                        setTestEnv("HBP_TEST_CARD_CLOSES", format("%s|%d%s", name, at, how));
+                        std::string error;
+                        try {
+                            replaceAll(*console, keyset, journal, app, options);
+                        } catch (const ToolError& e) {
+                            error = e.what();
+                        }
+                        bool happened = !error.empty() || !sys::takeRefusalDetails().empty();
+                        setTestEnv("HBP_TEST_NO_NEW_LINK", "");
+                        if (!happened) {
+                            setTestEnv("HBP_TEST_CARD_CLOSES", "");
+                            break;
+                        }
+                        closings++;
+                        if (!newLink) {
+                            // Opened again, with a link that works: what the last time left is dealt with first.
+                            setTestEnv("HBP_TEST_CARD_CLOSES", "");
+                            console = std::make_unique<SimConsole>(folder + "/closing", keyset);
+                            Replacer(*console, journal).recover();
+                            sys::removeTree(options.tempDir);
+                        }
+                        // The next job, in the same run where the new link worked.
+                        std::string again;
+                        try {
+                            replaceAll(*console, keyset, journal, app, options);
+                        } catch (const ToolError& e) {
+                            again = e.what();
+                        }
+                        setTestEnv("HBP_TEST_CARD_CLOSES", "");
+                        report(said + ": the next job goes through", again.empty(), again + " (the first: " + error + ")");
+                        std::string problem = console->checkConsistent(keyset);
+                        report(said + ": and the game is whole", problem.empty(), problem);
+                        auto stray = console->strayFiles();
+                        report(said + ": with nothing left lying around", stray.empty(), stray.empty() ? "" : stray[0] + " (the first: " + error + ")");
+                        report(said + ": and no journal", !sys::exists(journal + "/journal.txt") && !sys::exists(journal + "/journal.new"));
+                    }
+        printf("  the card's link closed at %d different requests\n", closings);
+        report("the card's link closed at requests about the journal", closings > 32 / every, format("%d", closings));
+    };
+
+    // The card's link closing at every request about the journal, which takes a while.
+    if (closingOnly) {
+        auto console = freshConsole("closing");
+        auto list = console->listApplications();
+        report("the game is installed", list.size() == 1);
+        console.reset();
+        if (!list.empty())
+            linkClosing(list.at(0), 1);
+        printf("%d passed, %d failed\n", g_passes, g_failures);
+        return g_failures > 0 ? 1 : 0;
+    }
+
     // One replace and the checks that come with it, for a game too big to cut the power at every step.
     if (once) {
         auto console = freshConsole("once");
@@ -622,6 +690,9 @@ int main(int argc, char** argv) {
         report("and leaves it whole", problem.empty(), problem);
         auto stray = console->strayFiles();
         report("with nothing lying around", stray.empty(), stray.empty() ? "" : stray[0]);
+        // Every fourth request here, which is quick enough for each change; --closing has every one.
+        if (!list.empty())
+            linkClosing(list.at(0), 4);
         printf("%d passed, %d failed\n", g_passes, g_failures);
         return g_failures > 0 ? 1 : 0;
     }

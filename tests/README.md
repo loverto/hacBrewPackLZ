@@ -28,8 +28,8 @@ python tools\check.py setup
 - `quick` runs only what it's given: app_test real with some `HBP_TEST_ONLY_` switches, app_test check seeds, session_check seeds, matrix sections, the window tests, and the parts below that have flags of their own. It builds only what changed since last time. With `--real` it runs `replace_test --once` on a game with two programs as well.
 - `full` builds the Windows programs as they ship, the Switch app and its PC build. Then it runs:
   - app_test demo, real and check seeds 1 to 4;
-  - `replace_test --once` on a game with two programs;
-  - `replace_test` cutting the power while it replaces the first three checker inputs, at every 16th step while the game is copied and at every step of the swap (`--power`, or `--power 1` for every step). The run ends by installing over a game the system archived and by keeping 64 MB free on the card however much a copy comes to, which `replace_test --archived` and `--room` run on their own;
+  - `replace_test --once` on a game with two programs, which then closes the SD card's link (2001-0123) at every fourth request about the journal;
+  - `replace_test` cutting the power while it replaces the first three checker inputs, at every 16th step while the game is copied and at every step of the swap (`--power`, or `--power 1` for every step). The run ends by installing over a game the system archived and by keeping 64 MB free on the card however much a copy comes to, which `replace_test --archived` and `--room` run on their own. `--power` then runs `replace_test --closing`, which closes the card's link at every request about the journal, with each request done or not first and a new link working or not, and checks the game is whole and nothing is left once the next job has run;
   - app_test installing from a PC, with `hacbrewpacklz send` running on this PC (`--pc`);
   - session_check plain, versions and seeds 1 to 4;
   - every matrix section;
