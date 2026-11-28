@@ -22,6 +22,10 @@ using namespace hbp;
 namespace hbp {
 bool startSockets();
 void stopSockets();
+namespace sys {
+/// The SD card's own link, opened when libnx's was closed from the other end (nx_sys.cpp).
+void closeNewLink();
+}
 }
 
 namespace {
@@ -143,6 +147,8 @@ public:
             psmExit();
         if (_setsys)
             setsysExit();
+        // Last, as the app (closed before this) may have used it to the end.
+        hbp::sys::closeNewLink();
     }
 
     ConsoleApi* console() override { return _console.get(); }

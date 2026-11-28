@@ -204,6 +204,8 @@ public:
     std::vector<std::string> recover();
 
 private:
+    void finishLeftOver();
+
     ConsoleApi& _console;
     std::string _journalFolder;
 };

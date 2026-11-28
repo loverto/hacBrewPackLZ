@@ -941,6 +941,8 @@ std::unique_ptr<FirmwareView> readLogoOf(const SourcePtr& raw, const std::string
 void Replacer::checkConsole(Storage storage, const ConvertOptions& options, const Keyset& keyset) {
     constexpr const char* Label = "Checking this console can read compressed games";
     constexpr int Attempts = 2;
+    // Its journal would take the place of one a failed job left.
+    finishLeftOver();
     for (int attempt = 1;; attempt++) {
         Journal journal;
         journal.storage = storage;
@@ -1047,7 +1049,18 @@ static u32 recordedRequiredSystem(ConsoleApi& console, const InstalledGame& game
     return recorded;
 }
 
+/// A journal still there now was left by a job that failed partway and couldn't tidy up after itself, as when the card stopped answering for a
+/// moment and came back over a new link (askCard in nx_sys.cpp). A new journal would take its place, so what it says is finished first. Only
+/// read when there's none, and if there's no telling, recover() says so and nothing is replaced.
+void Replacer::finishLeftOver() {
+    if (sys::presence(journalPath(_journalFolder)) == sys::Presence::Missing && sys::presence(journalTempPath(_journalFolder)) == sys::Presence::Missing)
+        return;
+    for (auto& note : recover())
+        sink().message(note);
+}
+
 ReplaceResult Replacer::run(const InstalledGame& game, const TitleJob& job, const ConvertOptions& options, const Keyset& keyset, Storage installTo) {
+    finishLeftOver();
     ConvertOptions inPlace = options;
     inPlace.consoleRequiredSystem = recordedRequiredSystem(_console, game, job);
     ReplaceResult result = replaceTitle(
@@ -1060,6 +1073,7 @@ ReplaceResult Replacer::run(const InstalledGame& game, const TitleJob& job, cons
 }
 
 ReplaceResult Replacer::run(const InstalledGame& game, const ExtractedGame& extracted, const ConvertOptions& options, const Keyset& keyset, Storage installTo) {
+    finishLeftOver();
     ReplaceResult result = replaceTitle(
         _console, _journalFolder, game, extracted.titleId, Cnmt::MetaApplication, extracted.titleId + 0x800, options, installTo,
         [&](const ConvertOptions& own, TitleOutput& output) { TitleConverter(own, keyset).build(extracted, output); },
