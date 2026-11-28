@@ -4,14 +4,11 @@ Newest first. Each release's page on [GitLab](https://gitlab.com/ismaellozanoper
 
 ## 1.5.5
 
-- **File names:** Version can be Readable, the version the game shows, as in `[v1.0.2]`. Number, the console's own count, is still where it starts, and Off leaves it out. On the command line it's `--versioninname`.
-- Switch: **Check the SD card**, under Help in the + menu, finds fake cards, which say they hold more than they do, and parts of a card that fail. It also says how fast the card really is. It writes about 1 GB, plus 1 MB for each GB free, and deletes it all afterwards.
-- Switch: while it works, the app leaves 2% of the SD card and of the console's memory free, so neither fills up. With emuMMC the console's own memory is on that card too. A job that would go below that says the card is nearly full first, and **Go on anyway** keeps only 64 MB free, for that job.
-- Switch: before a game is analyzed, its copy counts as the game's size plus 1%, where it was an eighth more, and a message about room gives that figure. A game with something in it compressed already, such as an NSZ, still counts an eighth more.
-- Switch: when something it has just written comes back damaged, the whole job stops there and says to check the card, as going on would only write more to a failing card.
-- Switch: if the console turns down a game's new home menu entry, the old one goes back, so the game stays on the home menu. A swap cut short whose new copy has since gone keeps the old copy.
-- Switch: the last time's log is kept as `log before.txt`, and a report has the end of it.
-- Switch: renaming, fixing, removing and checking for damage go ahead with the battery under 15%. Only compressing, installing and extracting stop then.
+- Switch: **Check the SD card**, under Help in the + menu, finds fake cards and parts of a card that fail, and says how fast the card really is. It writes about 1 GB, plus 1 MB for each GB free, and deletes it all afterwards.
+- Switch: while it works, the app keeps 2% of the SD card and of the console's memory free. A job that would go below that says the card is nearly full first, and **Go on anyway** keeps only 64 MB free, for that job. A game not analyzed yet counts as its size plus 1%, and messages about room give that figure.
+- Switch: when something it has just written comes back damaged, the job stops there and says to check the card.
+- **File names:** Version can be Readable, the version the game shows, as in `[v1.0.2]`. Number is still where it starts. On the command line it's `--versioninname`.
+- Switch fixes: a game whose new home menu entry the console turns down keeps its old one; renaming, fixing, removing and checking go ahead on a low battery; the last log is kept as `log before.txt`.
 
 ## 1.5.4
 
