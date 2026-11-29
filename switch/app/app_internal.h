@@ -43,6 +43,10 @@ constexpr const char* RememberedFailure = "failed ";
 /// After a game's remembered answer, what says its one file, with its DLC or with the other DLC of a game that isn't there, was found damaged
 /// as it was saved.
 constexpr const char* OneFileFailure = "|one file";
+/// After a game's remembered answer, what says the file of a DLC with none of its own, made beside this tool's copy of its game with Game and
+/// DLC in one file off, was found damaged as it was saved. It's kept apart from OneFileFailure, so a failure with the setting on doesn't come
+/// back once it's turned off, as the app suggests.
+constexpr const char* DlcFileFailure = "|dlc file";
 
 /// What every remembered answer starts with. It changes when answers from before can't be gone by, because more games can be read than could be
 /// then, or because they weren't right, and they all get worked out again.

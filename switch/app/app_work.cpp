@@ -1305,7 +1305,7 @@ void App::compress(const std::vector<std::string>& keys) {
                 _listChanged = true;
             }
             // Done now, it isn't remembered as damaged any more.
-            if (state == RowState::Done && _cache.erase(cacheKey(*found) + OneFileFailure) > 0)
+            if (state == RowState::Done && _cache.erase(cacheKey(*found) + OneFileFailure) + _cache.erase(cacheKey(*found) + DlcFileFailure) > 0)
                 saveCacheSoonLocked();
             if (leftOut) {
                 judgeLocked(*found, convertOptions());
@@ -1316,12 +1316,14 @@ void App::compress(const std::vector<std::string>& keys) {
                 if (cantBeUsed(result.message))
                     found->ticked = false;
                 // Saved in one file with its DLC, or with the other DLC of a game that isn't there, a file found damaged would only be written
-                // and thrown away again each time this opens, so that's remembered. Trouble with the card, the room, memory or a PC may go
-                // another way next time.
+                // and thrown away again each time this opens, so that's remembered. So is the file of a DLC with none of its own, made with
+                // the setting off. Trouble with the card, the room, memory or a PC may go another way next time.
                 std::string plain = plainReason(result.message);
-                if (found->tab == TabFiles && !found->dlcFiles.empty() && _settings.dlcInGameFile && !goesOnConsole(copy) &&
+                bool oneFile = _settings.dlcInGameFile && !found->dlcFiles.empty();
+                bool dlcApart = !_settings.dlcInGameFile && !found->dlcWithoutFile.empty();
+                if (found->tab == TabFiles && (oneFile || dlcApart) && !goesOnConsole(copy) &&
                     (plain.rfind("A DLC is damaged", 0) == 0 || plain == "Damaged: dump or download it again.")) {
-                    _cache[cacheKey(*found) + OneFileFailure] = RememberedFailure + result.message;
+                    _cache[cacheKey(*found) + (oneFile ? OneFileFailure : DlcFileFailure)] = RememberedFailure + result.message;
                     saveCacheSoonLocked();
                 }
             } else if (state == RowState::Done && copy.tab == TabInstalled && !frees) {

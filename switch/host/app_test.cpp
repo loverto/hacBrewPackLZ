@@ -3174,6 +3174,41 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
                    read.one && read.mainFile == games + "/a copy.nsp" && didRead.empty() && filesHere() == was, read.said + "done: " + didRead + "; " + savedSaid());
         }
 
+        // With it off, a DLC damaged inside the merged original, where it has no file of its own, fails as its file is written. That's
+        // remembered, so each time the app opens again its row says it's damaged and isn't ticked, and the file isn't written and thrown away
+        // once more.
+        fresh();
+        copyOf(games + "/a copy.nsp", {});
+        {
+            Bytes merged = readWhole(from + "/merged.nsp"), alone = readWhole(from + "/dlc.nsp");
+            FileArchive dlcFile(from + "/dlc.nsp"), mergedFile(from + "/merged.nsp");
+            const Archive::Entry* biggest = nullptr;
+            for (auto& entry : dlcFile.entries())
+                if (endsWithNoCase(entry.name, ".nca") && (!biggest || entry.size > biggest->size))
+                    biggest = &entry;
+            const Archive::Entry* inMerged = biggest ? mergedFile.find(biggest->name) : nullptr;
+            bool found = inMerged && inMerged->size == biggest->size && inMerged->size > 60000 &&
+                         memcmp(&merged[(size_t)inMerged->offset], &alone[(size_t)biggest->offset], (size_t)biggest->size) == 0;
+            report("the DLC's game data is found in the merged original", found);
+            if (found)
+                merged[(size_t)(inMerged->offset + inMerged->size - 30000)] ^= 0xFF;
+            sys::File out(games + "/merged.nsp", sys::File::Mode::Create);
+            out.write(0, merged.data(), merged.size());
+        }
+        settingsWith("installgamefiles=0\ndlcingamefile=0\n");
+        {
+            SimConsole console(consoleHere, keyset);
+            outcome = doTicked(console, 1, "dlcfile_merged_damaged");
+        }
+        report("off, a DLC damaged in the merged original fails as its file is written, leaving nothing",
+               outcome.find("damaged") != std::string::npos && savedFiles().empty(), outcome + "; " + savedSaid());
+        for (int launch = 2; launch <= 3; launch++) {
+            auto [again, did] = openedAgain(format("dlcfile_merged_damaged_%d", launch));
+            report(format("opened a %s time, it's failed and unticked, saying it's damaged, and doing what's ticked writes nothing", launch == 2 ? "second" : "third"),
+                   again.one && again.state == "Failed" && !again.ticked && again.second == "Damaged: dump or download it again." && did.empty() && savedFiles().empty(),
+                   again.said + "done: " + did + "; " + savedSaid());
+        }
+
         // An installed game with its DLC, saved as an NSP, the same: one file with it on, and with it off, a file each.
         fresh();
         std::string kept = root + "/sd/dlc one file";
