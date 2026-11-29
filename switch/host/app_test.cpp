@@ -5263,7 +5263,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         }
         Bytes npdm = readWhole(from + "/exefs/main.npdm"), nacp = readWhole(from + "/control/control.nacp");
         size_t aci0 = (size_t)rdi32(&npdm[0x70]);
-        for (int i = 0; i < Many; i++) {
+        auto makeGame = [&](int i) {
             std::string name = format("Ticks Game %03d", i), folder = games + "/" + name;
             for (auto& entry : std::filesystem::recursive_directory_iterator(std::filesystem::u8path(from))) {
                 std::string inside = std::filesystem::relative(entry.path(), std::filesystem::u8path(from)).generic_u8string();
@@ -5285,7 +5285,10 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             }
             sys::File(folder + "/exefs/main.npdm", sys::File::Mode::Create).write(0, id.data(), id.size());
             sys::File(folder + "/control/control.nacp", sys::File::Mode::Create).write(0, named.data(), named.size());
-        }
+            return name;
+        };
+        for (int i = 0; i < Many; i++)
+            makeGame(i);
         auto console = std::make_unique<SimConsole>(consoleHere, keyset);
 
         // A first look at each, Quick, and then each answer made into one that can't vouch for it: it would save nothing.
@@ -5388,6 +5391,15 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             report("ticks: ticking by hand again, the note isn't said a second time", toast != ticksNote, toast);
             report("ticks: the list looked for again keeps whose ticks they are, and games measured afterwards aren't ticked",
                    measuredMore && tickedOn(app, 1) == held, format("measured %d more; ticked ", measuredMore) + listOf(tickedOn(app, 1)) + "; held " + listOf(held));
+
+            // A game that comes onto the list afterwards is judged as before: its first look finds it worth it, so it's ticked.
+            std::string added = makeGame(Many);
+            chooseInMenu(person, app, "Refresh the list");
+            bool looked = person.waitFor([&] { return fullRow(app, 1, added).hasEstimate; }, 120);
+            std::set<std::string> withAdded = held;
+            withAdded.insert(added);
+            report("ticks: a game that comes onto the list later is ticked by itself, and the rest stay as they were", looked && tickedOn(app, 1) == withAdded,
+                   format("looked at %d; ticked ", looked) + listOf(tickedOn(app, 1)));
         }
     };
 
