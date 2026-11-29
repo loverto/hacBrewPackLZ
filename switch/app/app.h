@@ -366,6 +366,8 @@ private:
         /// With Game and DLC in one file off, while game files are saved as NSPs: beside this tool's copy of its game, its DLC with no file of
         /// their own, such as one only inside a merged original. Saving gives each one, whatever that saves, and until then the row is to do.
         std::vector<u64> dlcWithoutFile;
+        /// Then, the size of the game's copy, which saving leaves as it is, so it takes no room.
+        i64 keptBytes = 0;
         /// It's known to be there as described, rather than only remembered from last time.
         bool ready = false;
         bool ticked = true;
@@ -929,6 +931,8 @@ private:
     static i64 solidMemory();
     /// What of a row's solid streams may not fit in that memory, and so may go in a temporary copy on the SD card while it's worked on.
     static i64 temporaryCopy(const Row& row);
+    /// The room saving a row's files needs, from what it's estimated to come to.
+    static i64 savingNeeds(const Row& row, const SizeEstimate& estimate);
     bool onTheSdCard(const std::string& path);
     bool replacesInstalled() const { return _settings.replaceInstalled; }
     Storage installTarget() const { return _settings.installToConsole || _consoleOnce ? Storage::Nand : Storage::Sd; }

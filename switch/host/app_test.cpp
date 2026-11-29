@@ -3209,6 +3209,64 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
                    again.said + "done: " + did + "; " + savedSaid());
         }
 
+        // With it off, saving beside this tool's copy of the game only gives a DLC a file of its own, and the copy stays as it is, so only that
+        // file counts for room. On a nearly full card, and on a FAT32 drive that can't hold a file as big as the copy, the DLC's file is made,
+        // with no warning and no refusal for the whole game's size. HBP_TEST_LARGEST_FILE stands in for FAT32's 4 GB, scaled to these games.
+        for (bool fat32 : {false, true}) {
+            fresh();
+            copyOf(games + "/a copy.nsp", {});
+            copyTo(from + "/merged.nsp", games + "/merged.nsp");
+            {
+                TitleSet set(keyset);
+                set.add(std::make_shared<FileArchive>(from + "/dlc.nsp"));
+                set.group();
+                ConvertOptions options;
+                NspOutput nsp(games + "/" + outputFileName(set.jobs.at(0), set, options, 0), (int)set.jobs.at(0).contents.size(), 0, true);
+                TitleConverter(options, keyset).run(set.jobs.at(0), nsp);
+            }
+            settingsWith("installgamefiles=0\ndlcingamefile=0\n");
+            std::string where = fat32 ? "on a FAT32 drive" : "on a nearly full card";
+            i64 slack = 2 * (i64)readWhole(from + "/dlc_small.nsp").size() + (2LL << 20);
+            SimConsole console(consoleHere, keyset);
+            HostPlatform platform(root, keys, &console);
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            person.waitUntilIdle();
+            goToTab(person, app, 1);
+            person.waitUntilIdle();
+            person.settle();
+            if (app.snapshot().tickHint == "Tick all")
+                person.press(ButtonY);
+            i64 counted = 0;
+            for (auto& row : app.snapshot().all) {
+                if (row.tab == 1 && row.ticked)
+                    counted = std::max(counted, row.afterBytes + row.marginBytes);
+            }
+            report("off, " + where + ", the copy and its DLC count for far more than the DLC alone", counted > slack + (4LL << 20), formatSize(counted));
+            // Room for the DLC's file, or a file that size, and what's kept free, but not for the whole game.
+            if (fat32) {
+                _putenv_s("HBP_TEST_LARGEST_FILE", std::to_string(slack + (4LL << 20)).c_str());
+            } else {
+                console.setFree(Storage::Sd, roomToKeepOn(console.totalBytes(Storage::Sd)) + slack);
+                _putenv_s("HBP_TEST_FREE_SPACE", std::to_string(RoomToKeep + slack).c_str());
+            }
+            person.press(ButtonX);
+            person.waitFor([&] { return !app.snapshot().dialog.empty(); }, 60);
+            std::string asked = app.snapshot().dialog + ": " + app.snapshot().dialogText;
+            bool going = app.snapshot().dialog.find("this game?") != std::string::npos;
+            person.press(ButtonA);
+            person.waitUntilIdle();
+            person.shot(fat32 ? "dlcfile_merged_off_fat32" : "dlcfile_merged_off_nearly_full");
+            outcome = app.snapshot().resultsTitle;
+            for (auto& line : app.snapshot().results)
+                outcome += " | " + line;
+            _putenv_s("HBP_TEST_LARGEST_FILE", "");
+            _putenv_s("HBP_TEST_FREE_SPACE", "");
+            report("off, " + where + ", the DLC's file alone is made, as there's room for it",
+                   going && wentThrough(outcome) && savedHeld() == std::vector<std::vector<u64>>{{smallDlc}}, asked + " / " + outcome + "; " + savedSaid());
+        }
+
         // An installed game with its DLC, saved as an NSP, the same: one file with it on, and with it off, a file each.
         fresh();
         std::string kept = root + "/sd/dlc one file";

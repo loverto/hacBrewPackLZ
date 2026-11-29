@@ -1155,6 +1155,8 @@ std::vector<App::Row> App::rowsFromIndexLocked(const std::vector<std::string>& p
                 if (withoutFile.count(dlc.title->id))
                     rows.back().dlcWithoutFile.push_back(dlc.title->id);
             }
+            if (!rows.back().dlcWithoutFile.empty())
+                rows.back().keptBytes = main.title->bytes;
         }
         // Made again or not, what this tool made only grows repacked with compression off.
         rows.back().compressedFile = compressed;

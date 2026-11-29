@@ -494,7 +494,11 @@ i64 totalSpace(const std::string& path) {
     return error ? 0 : (i64)info.capacity;
 }
 
-i64 largestFile(const std::string&) { return INT64_MAX; }
+i64 largestFile(const std::string&) {
+    // For the tests: a drive that, like FAT32, can't hold a file this large, scaled down to the tests' games.
+    const char* test = getenv("HBP_TEST_LARGEST_FILE");
+    return test && *test ? strtoll(test, nullptr, 10) : INT64_MAX;
+}
 
 i64 spareMemory() {
     // There's only as much as a test asks for.

@@ -676,6 +676,16 @@ i64 App::solidMemory() { return std::max<i64>(sys::spareMemory() - (256LL << 20)
 
 i64 App::temporaryCopy(const Row& row) { return row.solidBytes > 0 ? std::max<i64>(row.solidBytes - solidMemory(), 0) : 0; }
 
+/// The game's copy that saving leaves as it is (keptBytes) takes no room. What's left is never counted at less than its size now and an eighth
+/// more, as an estimate from a PC, or one remembered from before Game and DLC in one file was changed, can count the copy smaller than it is.
+i64 App::savingNeeds(const Row& row, const SizeEstimate& estimate) {
+    i64 output = estimate.outputBytes + estimate.marginBytes;
+    if (row.keptBytes <= 0)
+        return output;
+    i64 rest = row.now - row.keptBytes;
+    return std::max(output - row.keptBytes, rest + rest / 8);
+}
+
 /// Somewhere on the SD card, where a temporary copy goes, rather than on a USB drive.
 bool App::onTheSdCard(const std::string& path) {
     if (remote::isRemote(path))
@@ -734,7 +744,12 @@ App::RoomPlan App::planRoom() {
             bool packed = row->compressedFile || row->compressedPart || row->compressionNotKnown || row->byMakers || row->solidBytes > 0 ||
                           packedTighter(row->mainFile) || packedTighter(row->updateFile) ||
                           std::any_of(row->dlcFiles.begin(), row->dlcFiles.end(), packedTighter);
-            i64 output = row->hasEstimate ? row->estimate.outputBytes + row->estimate.marginBytes : row->now + row->now / (packed ? 8 : 100);
+            // Saved, the game's copy beside a DLC given a file of its own stays as it is (savingNeeds). Installed, it's written too.
+            bool saving = !goesOnConsole(*row);
+            i64 rest = row->now - (saving ? row->keptBytes : 0);
+            i64 output = !row->hasEstimate ? rest + rest / (packed ? 8 : 100)
+                       : saving            ? savingNeeds(*row, row->estimate)
+                                           : row->estimate.outputBytes + row->estimate.marginBytes;
             item.guessed = row->hasEstimate ? 0 : output;
             item.peak = output;
             item.copy = temporaryCopy(*row);
@@ -1666,7 +1681,7 @@ void App::compressFiles(const Row& row, const SizeEstimate& estimate, const Conv
     if (installing)
         needRoom(installTarget(), estimate.outputBytes, besideIt ? copy : 0);
     else
-        needRoomIn(folder, estimate.outputBytes + estimate.marginBytes, besideIt ? copy : 0);
+        needRoomIn(folder, savingNeeds(row, estimate), besideIt ? copy : 0);
     if (copy > 0 && !besideIt)
         needRoom(Storage::Sd, 0, copy);
     if (!installing) {
