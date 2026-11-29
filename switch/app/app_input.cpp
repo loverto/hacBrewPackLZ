@@ -808,6 +808,7 @@ App::Snapshot App::snapshot() {
             full.inDone = inViewLocked(row, View::Done);
             full.ticked = row.ticked;
             full.byHand = row.byHand;
+            full.yours = row.yours;
             full.blocked = !row.blocked.empty();
             full.state = states[(int)row.state];
             ShownRow shown = shownLocked(row);

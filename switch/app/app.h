@@ -169,6 +169,8 @@ public:
         bool inToDo = false, inDone = false;
         bool ticked = false;
         bool byHand = false;
+        /// Its list's ticks are the person's (Row::yours).
+        bool yours = false;
         bool blocked = false;
         std::string state;
         /// What the row says, as drawn: the line under the name, the sizes, and anything said in place of them.
@@ -368,6 +370,11 @@ private:
         bool ready = false;
         bool ticked = true;
         bool byHand = false;
+        /// Its list's ticks are the person's: a game on it has been ticked or unticked by hand since this one came onto it. Nothing ticks or
+        /// unticks it by itself then, and ticked, it's done whatever it saves. Worth it only hands the list back.
+        bool yours = false;
+        /// Its tick is the person's, as they gave it or as their list's.
+        bool chosen() const { return byHand || yours; }
         bool hasEstimate = false;
         SizeEstimate estimate;
         /// This tool's copy, made by an older version or at other settings, which its analysis says could be made again: its row says what that
@@ -872,6 +879,7 @@ private:
     void closeOpenJob();
     ExtractedGame openExtracted(const std::string& path);
     void judgeLocked(Row& row, const ConvertOptions& options);
+    static bool worthTicking(const Row& row);
     void judgeAllLocked();
     void judgeFilesOfLocked(u64 application);
     void installedGoneLocked(const std::set<u64>& applications);
@@ -1048,10 +1056,11 @@ private:
     void judgeUpdateOver(InstalledGame& game);
     /// Throws, saying what it takes, if an update to be made part of a game installed as a copy this compressed doesn't fit it.
     void checkUpdateFits(const TitleJob& job, bool installedOverIt);
-    void showToast(const std::string& text);
+    void showToast(const std::string& text, double seconds = 2.2, const char* button = nullptr, size_t buttonAt = 0);
     void showAbout();
     void toggleRow(int index);
-    void tickAll(bool ticked);
+    bool tickAll(bool ticked);
+    bool takeTicksLocked(const Row* changed);
     void tickWorthIt();
     int tickActionCount() const;
     bool tickActionChangesLocked(TickAction action);
@@ -1722,6 +1731,13 @@ private:
     std::vector<Hit> _hits;
     std::string _toast;
     double _toastUntil = 0;
+    /// A button the message names, drawn as it looks at the bottom of the screen before the words at _toastButtonAt, while the message is
+    /// still the one it was given with.
+    const char* _toastButton = nullptr;
+    size_t _toastButtonAt = 0;
+    std::string _toastButtonWith;
+    /// The note that ticks have become the person's has been said since the app opened.
+    bool _ticksNoted = false;
     double _time = 0;
     /// How long the last frame took to draw, for the tests to find the slow ones.
     double _lastDrawMs = 0;

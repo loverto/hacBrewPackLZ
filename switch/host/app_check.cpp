@@ -391,7 +391,8 @@ void Checker::compare(const App::Snapshot& running, const App::Snapshot& fresh, 
             }
             if (row->status != f.status)
                 differ(name + " shows \"" + row->status + "\", but \"" + f.status + "\" after a fresh start");
-            if (!row->byHand && row->ticked != f.ticked)
+            // A tick that's the person's, as they gave it or as their list's, is only known to this run.
+            if (!row->byHand && !row->yours && row->ticked != f.ticked)
                 differ(name + format(" is %s (%s), but %s (%s) after a fresh start", row->ticked ? "ticked" : "unticked", row->second.c_str(), f.ticked ? "ticked" : "unticked", f.second.c_str()));
         }
     }

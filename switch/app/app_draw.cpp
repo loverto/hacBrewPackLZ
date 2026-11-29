@@ -267,7 +267,12 @@ void App::drawToast(Canvas& c) {
     const Theme& t = _dark ? DarkTheme : LightTheme;
     constexpr float Size = 17;
     constexpr int PadX = 22, Height = 42;
-    int width = (int)_font.measure(_toast, Size) + PadX * 2;
+    // A button it names goes in as the hints at the bottom draw it.
+    constexpr float Radius = 11, ButtonGap = 6;
+    bool button = _toastButton && _toast == _toastButtonWith && _toastButtonAt <= _toast.size();
+    std::string before = button ? _toast.substr(0, _toastButtonAt) : _toast, after = button ? _toast.substr(_toastButtonAt) : "";
+    float beforeW = _font.measure(before, Size), buttonW = button ? Radius * 2 + ButtonGap : 0;
+    int width = (int)(beforeW + buttonW + _font.measure(after, Size)) + PadX * 2;
     double shown = easeOut((_time - _toastSince) / FadeTime);
     if (_toastUntil > 0)
         shown = std::min(shown, std::max(0.0, (_toastUntil - _time) / 0.2));
@@ -277,7 +282,14 @@ void App::drawToast(Canvas& c) {
     Rect pill{(ScreenW - width) / 2, FooterY - Height - 12 + (int)((1 - shown) * 8), width, Height};
     c.shadow(pill, 14, 14, Color{0, 0, 0, (u8)(70 * shown)});
     c.fillRound(pill, Height / 2, t.raised.withAlpha(alpha));
-    c.textCenter(_font, ScreenW / 2.0f, pill.y + 27.0f, _toast, Size, t.text.withAlpha(alpha));
+    if (!button) {
+        c.textCenter(_font, ScreenW / 2.0f, pill.y + 27.0f, _toast, Size, t.text.withAlpha(alpha));
+        return;
+    }
+    float x = (float)pill.x + PadX;
+    c.text(_font, x, pill.y + 27.0f, before, Size, t.text.withAlpha(alpha));
+    drawButtonGlyph(c, x + beforeW + Radius, pill.y + Height / 2.0f, _toastButton, Radius, t.text.withAlpha(alpha), t.raised.withAlpha(alpha));
+    c.text(_font, x + beforeW + buttonW, pill.y + 27.0f, after, Size, t.text.withAlpha(alpha));
 }
 
 void App::drawButtonGlyph(Canvas& c, float cx, float cy, const char* name, float radius, Color fill, Color ink) {

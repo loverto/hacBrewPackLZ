@@ -526,7 +526,8 @@ void App::workOutOne(const std::string& key, bool measuring, int& tab) {
                 _focus[_tab]++;
         }
     } else {
-        if (!found->byHand)
+        // A tick that's the person's stays, unless the game can't be done at all.
+        if (!found->chosen() || cantBeUsed(failure))
             found->ticked = false;
         // Reading a game in full that turns out damaged would only go the same way each time the app opened, after minutes of reading,
         // so that's remembered too, until it's analyzed again by hand or the game changes.
@@ -839,7 +840,7 @@ App::RoomPlan App::planRoom() {
 std::vector<const char*> App::stepsFor(const Row& row) const {
     std::vector<const char*> steps = stepsOfWorkFor(row);
     // One a first look can't vouch for is read in full first, to know whether it's worth it.
-    if (_settings.compress && row.hasEstimate && row.notSure && !row.byHand)
+    if (_settings.compress && row.hasEstimate && row.notSure && !row.chosen())
         steps.insert(steps.begin(), StepMeasure);
     return steps;
 }
@@ -890,7 +891,7 @@ void App::workPlannedFor(const Row& row, JobKind kind, i64 (&planned)[2]) const 
     if (goesOnConsole(row) || (_settings.compress && gameData > 0))
         planned[1] = output;
     // One a first look can't vouch for is read in full first, as reading a copy back does.
-    if (_settings.compress && row.hasEstimate && row.notSure && !row.byHand)
+    if (_settings.compress && row.hasEstimate && row.notSure && !row.chosen())
         planned[1] += row.estimate.romFsBytes > 0 ? row.estimate.romFsBytes : row.now;
 }
 
@@ -1310,6 +1311,10 @@ void App::compress(const std::vector<std::string>& keys) {
                 judgeLocked(*found, convertOptions());
             } else if (state == RowState::Failed) {
                 found->message = result.message;
+                // A game that can't be done at all loses its tick. Anything else, such as a full or busy card, may go another way, so it stays
+                // ticked for X to try again.
+                if (cantBeUsed(result.message))
+                    found->ticked = false;
                 // Saved in one file with its DLC, or with the other DLC of a game that isn't there, a file found damaged would only be written
                 // and thrown away again each time this opens, so that's remembered. Trouble with the card, the room, memory or a PC may go
                 // another way next time.
@@ -1491,8 +1496,8 @@ void App::compressOne(const Row& row, ResultLine& result, bool& leftOut) {
         return;
     }
     // Asking for it to be installed is asking for it to be installed, whatever it would gain. One a first look can't vouch for is read in full
-    // first, and one ticked by hand is done whatever it saves.
-    if (!row.byHand && !_installNow) {
+    // first, and one whose tick is the person's is done whatever it saves.
+    if (!row.chosen() && !_installNow) {
         // One its developer or another tool compressed is made again only when it's ticked by hand, as its updates would then need the original
         // game. It's never ticked by itself, but an installed game is only known to be one once it's analyzed.
         if (options.compress && !options.keepCompressed && estimate.byMakers && !estimate.alreadyCompressed) {

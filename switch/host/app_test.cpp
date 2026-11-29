@@ -5133,6 +5133,467 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         startOver(root);
     };
 
+    // Ticks stay yours: once a game on a list is ticked or unticked, nothing on that list is ticked or unticked by itself, and every game ticked
+    // there is done whatever it saves. Worth it only hands ticking back. A note says so once, when something would have ticked itself.
+    const std::string ticksNote = "Nothing else gets ticked by itself now. Worth it only turns that back on.";
+    auto tickedOn = [](App& app, int tab) {
+        std::set<std::string> ticked;
+        for (auto& row : app.snapshot().all) {
+            if (row.tab == tab && row.ticked)
+                ticked.insert(row.name);
+        }
+        return ticked;
+    };
+    auto measuredOn = [](App& app, int tab) {
+        int measured = 0;
+        for (auto& row : app.snapshot().all)
+            measured += row.tab == tab && row.measured ? 1 : 0;
+        return measured;
+    };
+    auto listOf = [](const std::set<std::string>& names) {
+        std::string all;
+        for (auto& name : names)
+            all += (all.empty() ? "" : ", ") + name;
+        return all.empty() ? std::string("none") : all;
+    };
+    auto fullRow = [](App& app, int tab, const std::string& name) {
+        for (auto& row : app.snapshot().all) {
+            if (row.tab == tab && row.name == name)
+                return row;
+        }
+        return App::FullRow();
+    };
+    // Every answer in analysis.txt changed as given, field by field.
+    auto changeAnswers = [&](const std::function<void(std::vector<long long>&)>& change) {
+        std::string answers = readText(root + "/data/analysis.txt"), changed;
+        size_t position = 0;
+        while (position < answers.size()) {
+            size_t end = answers.find('\n', position);
+            std::string line = answers.substr(position, end == std::string::npos ? std::string::npos : end - position);
+            position = end == std::string::npos ? answers.size() : end + 1;
+            size_t tab = line.find('\t');
+            std::vector<long long> fields;
+            if (tab != std::string::npos) {
+                const char* at = line.c_str() + tab + 1;
+                char* next = nullptr;
+                for (long long value = strtoll(at, &next, 10); next != at; value = strtoll(at, &next, 10)) {
+                    fields.push_back(value);
+                    at = next;
+                }
+            }
+            if (fields.size() >= 7) {
+                change(fields);
+                line = line.substr(0, tab + 1);
+                for (size_t i = 0; i < fields.size(); i++)
+                    line += (i ? " " : "") + std::to_string(fields[i]);
+            }
+            changed += line + "\n";
+        }
+        writeText(root + "/data/analysis.txt", changed);
+    };
+    auto pressUntilHint = [](Person& person, App& app, const std::string& hint) {
+        for (int i = 0; i < 4 && app.snapshot().tickHint != hint; i++)
+            person.press(ButtonY);
+        return app.snapshot().tickHint == hint;
+    };
+    // X, and yes to whatever it asks, until the results are up.
+    auto doTheTicked = [](Person& person, App& app) {
+        person.press(ButtonX);
+        person.waitFor([&] { return !app.snapshot().dialog.empty(); }, 60);
+        App::Snapshot asked = app.snapshot();
+        for (int i = 0; i < 4 && !app.snapshot().dialog.empty() && app.snapshot().screen == "Main"; i++)
+            person.press(ButtonA);
+        person.waitFor([&] { return app.snapshot().screen == "Results"; }, 600);
+        return asked;
+    };
+    auto linkOrCopy = [](const std::string& from, const std::string& to) {
+        std::error_code error;
+        std::filesystem::create_hard_link(std::filesystem::u8path(from), std::filesystem::u8path(to), error);
+        if (error)
+            std::filesystem::copy_file(std::filesystem::u8path(from), std::filesystem::u8path(to), error);
+    };
+
+    // Hundreds of game folders on Game files that a first look can't vouch for, read in full one by one: one ticked by hand is all that's done.
+    auto ticksWhileMeasured = [&] {
+        std::string games = root + "/sd/ticks", saved = root + "/sd/ticks saved", model = root + "/ticks_model", consoleHere = root + "/console_ticks";
+        for (auto& folder : {games, saved, model, consoleHere})
+            sys::removeTree(folder);
+        // However it ends, once the app has closed.
+        struct Tidy {
+            std::function<void()> then;
+            ~Tidy() { then(); }
+        } tidy{[&] {
+            _putenv_s("HBP_TEST_SLOW_MEASURE", "");
+            for (auto& folder : {games, saved, model, consoleHere})
+                sys::removeTree(folder);
+            startOver(root);
+        }};
+        sys::makeDirectories(games);
+        sys::makeDirectories(saved);
+        wipeData(root);
+        // Without the copy the app saved last, which it would go by, as this one has no end line.
+        auto settingsWith = [&](const std::string& more) {
+            sys::removeFile(root + "/config/settings.txt");
+            writeText(root + "/data/settings.txt", "welcomed=1\nproblemsasked=1\ndeleteasked=1\ninstallgamefiles=0\nminimumsaving=0\ncheckwritten=0\nhidecompressed=0\n"
+                                                   "moresettings=1\nwritelog=1\nfrompcnetwork=0\nfrompccable=0\nfilesfolder=" + games + "\nnspfolder=" + saved + "\n" + more);
+        };
+        // Each a folder as an extracted game is, made from one, with its own title ID and name, and 2 MB of game data that compresses well. What
+        // they share is linked rather than copied.
+        constexpr int Many = 200;
+        std::string from;
+        {
+            TitleSet set(keyset);
+            set.add(std::make_shared<FileArchive>(nsps.size() > 2 ? nsps[2] : nsps[0]));
+            set.group();
+            from = extractTitle(set.jobs.at(0), set, model).path;
+        }
+        sys::removeTree(from + "/romfs");
+        sys::makeDirectories(from + "/romfs");
+        {
+            Bytes data(2 << 20);
+            u64 state = 0x9E3779B97F4A7C15ull;
+            for (size_t at = 0; at < data.size(); at++) {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                data[at] = at < data.size() / 2 ? (u8)"Ticks stay yours. "[at % 18] : (u8)state;
+            }
+            sys::File out(from + "/romfs/data.bin", sys::File::Mode::Create);
+            out.write(0, data.data(), data.size());
+        }
+        Bytes npdm = readWhole(from + "/exefs/main.npdm"), nacp = readWhole(from + "/control/control.nacp");
+        size_t aci0 = (size_t)rdi32(&npdm[0x70]);
+        for (int i = 0; i < Many; i++) {
+            std::string name = format("Ticks Game %03d", i), folder = games + "/" + name;
+            for (auto& entry : std::filesystem::recursive_directory_iterator(std::filesystem::u8path(from))) {
+                std::string inside = std::filesystem::relative(entry.path(), std::filesystem::u8path(from)).generic_u8string();
+                std::string to = folder + "/" + inside;
+                if (entry.is_directory())
+                    sys::makeDirectories(to);
+                else if (inside != "exefs/main.npdm" && inside != "control/control.nacp")
+                    linkOrCopy(entry.path().u8string(), to);
+            }
+            Bytes id = npdm, named = nacp;
+            wr64(&id[aci0 + 0x10], 0x0100ABCDE0000000ULL + ((u64)i << 16));
+            // Sixteen languages, each a name of 0x200 bytes and a publisher of 0x100.
+            for (size_t language = 0; language < 16; language++) {
+                u8* title = named.data() + language * 0x300;
+                if (title[0]) {
+                    memset(title, 0, 0x200);
+                    memcpy(title, name.data(), name.size());
+                }
+            }
+            sys::File(folder + "/exefs/main.npdm", sys::File::Mode::Create).write(0, id.data(), id.size());
+            sys::File(folder + "/control/control.nacp", sys::File::Mode::Create).write(0, named.data(), named.size());
+        }
+        auto console = std::make_unique<SimConsole>(consoleHere, keyset);
+
+        // A first look at each, Quick, and then each answer made into one that can't vouch for it: it would save nothing.
+        settingsWith("measureall=0\n");
+        {
+            HostPlatform platform(root, keys, console.get());
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            person.waitUntilIdle();
+            goToTab(person, app, 1);
+            person.waitUntilIdle();
+            int looked = 0;
+            for (auto& row : app.snapshot().all)
+                looked += row.tab == 1 && row.hasEstimate ? 1 : 0;
+            report(format("ticks: %d game folders on Game files, each with a first look", Many), looked == Many, format("%d", looked));
+        }
+        changeAnswers([](std::vector<long long>& f) {
+            f[1] = f[0];
+            f[6] = 0;
+        });
+
+        // Thorough, each read in full slowly enough to tick a game while the rest wait.
+        settingsWith("measureall=1\n");
+        _putenv_s("HBP_TEST_SLOW_MEASURE", "1500");
+        {
+            HostPlatform platform(root, keys, console.get());
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            goToTab(person, app, 1);
+            bool measuring = person.waitFor([&] { return app.snapshot().measuring && app.snapshot().tab == 1; }, 240);
+            App::Snapshot s = app.snapshot();
+            report("ticks: hundreds of games a first look can't vouch for are being measured, none ticked yet", measuring && (int)s.rows.size() == Many && tickedOn(app, 1).empty(),
+                   format("measuring %d, %d rows, ticked: ", measuring, (int)s.rows.size()) + listOf(tickedOn(app, 1)));
+            if (!measuring || s.rows.empty())
+                return;
+            std::string chosen = s.rows[(size_t)std::max(s.focus, 0)].name;
+            person.press(ButtonA);
+            App::Snapshot noted = app.snapshot();
+            person.shot("ticks_note");
+            report("ticks: ticking a game while others are measured says that nothing else gets ticked by itself", noted.toast == ticksNote, noted.toast);
+            // Another ticked and unticked again: nothing more is said.
+            person.waitFor([&] { return app.snapshot().toast.empty(); }, 15);
+            person.press(ButtonDown);
+            person.press(ButtonA);
+            std::string second = app.snapshot().toast;
+            person.press(ButtonA);
+            std::string third = app.snapshot().toast;
+            report("ticks: the note is said once, not for each game ticked or unticked after it", second.empty() && third.empty(), second + " / " + third);
+
+            int measuredBefore = measuredOn(app, 1);
+            bool more = person.waitFor([&] { return measuredOn(app, 1) >= measuredBefore + 4; }, 120);
+            // Measured worth it, other than the two ticked or unticked by hand.
+            int worth = 0;
+            for (auto& row : app.snapshot().all)
+                worth += row.tab == 1 && row.measured && row.inToDo && row.state == "Ready" && !row.byHand ? 1 : 0;
+            std::set<std::string> ticked = tickedOn(app, 1);
+            report("ticks: while hundreds are measured, only the game ticked by hand is ticked, though others measured since are worth it",
+                   more && worth >= 2 && ticked == std::set<std::string>{chosen}, format("%d measured since, %d others worth it; ticked: ", measuredOn(app, 1) - measuredBefore, worth) + listOf(ticked));
+
+            App::Snapshot asked = doTheTicked(person, app);
+            report("ticks: compressing asks about that one game, and doesn't say more may get ticked",
+                   asked.dialog == "Compress this game?" && asked.dialogText.find("still to be measured") == std::string::npos, asked.dialog + ": " + asked.dialogText);
+            App::Snapshot done = app.snapshot();
+            report("ticks: and the job is that one game", done.screen == "Results" && done.results.size() == 1 && startsWith(done.results[0], chosen + ": Saved as "),
+                   hbp::app::joined(done.results, "; "));
+            person.press(ButtonB);
+            person.settle();
+            report("ticks: a game the job has done is unticked afterwards, and nothing else was ticked meanwhile", tickedOn(app, 1).empty(), listOf(tickedOn(app, 1)));
+
+            // Worth it only ticks what's worth compressing now, and hands ticking back.
+            bool offered = pressUntilHint(person, app, "Worth it only");
+            person.press(ButtonY);
+            App::Snapshot back = app.snapshot();
+            std::set<std::string> expected, tickedNow;
+            for (auto& row : back.all) {
+                if (row.tab != 1)
+                    continue;
+                if (row.measured && row.inToDo && row.state == "Ready")
+                    expected.insert(row.name);
+                if (row.ticked)
+                    tickedNow.insert(row.name);
+            }
+            report("ticks: Worth it only ticks what's measured worth it, and nothing else", offered && !expected.empty() && tickedNow == expected,
+                   format("offered %d; ticked %d, worth it %d", offered, (int)tickedNow.size(), (int)expected.size()));
+            int measuredAt = measuredOn(app, 1);
+            bool later = person.waitFor([&] { return measuredOn(app, 1) >= measuredAt + 2; }, 120);
+            report("ticks: and from then on, games measured tick themselves again", later && tickedOn(app, 1).size() >= tickedNow.size() + 2,
+                   format("%d ticked, %d before", (int)tickedOn(app, 1).size(), (int)tickedNow.size()));
+
+            // Ticked by hand again, the list is the person's again, and stays so when it's looked for again and its rows are made anew.
+            person.press(ButtonA);
+            std::string toast = app.snapshot().toast;
+            std::set<std::string> held = tickedOn(app, 1);
+            chooseInMenu(person, app, "Refresh the list");
+            person.waitFor([&] { return !app.snapshot().scanning; }, 120);
+            int measuredThen = measuredOn(app, 1);
+            bool measuredMore = person.waitFor([&] { return measuredOn(app, 1) >= measuredThen + 2; }, 120);
+            report("ticks: ticking by hand again, the note isn't said a second time", toast != ticksNote, toast);
+            report("ticks: the list looked for again keeps whose ticks they are, and games measured afterwards aren't ticked",
+                   measuredMore && tickedOn(app, 1) == held, format("measured %d more; ticked ", measuredMore) + listOf(tickedOn(app, 1)) + "; held " + listOf(held));
+        }
+    };
+
+    // Installed games: no note with nothing to tick by itself; the minimum raised on a list that's yours; compression off; a job that fails for
+    // the card's sake; a game found damaged; Untick all and a few ticked to extract while the rest are measured.
+    auto ticksOnInstalled = [&] {
+        std::string files = root + "/sd/ticks files", saved = root + "/sd/ticks saved";
+        // What's extracted goes in the app's output folder, which the list of game files takes in, so that's put back as it was afterwards.
+        std::string output = root + "/output", keptAside = root + "/output kept aside for ticks";
+        sys::removeTree(keptAside);
+        if (sys::isDirectory(output))
+            sys::renameFile(output, keptAside);
+        auto settingsWith = [&](const std::string& more) {
+            sys::removeTree(files);
+            sys::makeDirectories(files);
+            linkOrCopy(nsps.size() > 2 ? nsps[2] : nsps[0], files + "/Ticks File.nsp");
+            sys::removeFile(root + "/config/settings.txt");
+            writeText(root + "/data/settings.txt", "welcomed=1\nproblemsasked=1\ndeleteasked=1\ninstallgamefiles=0\nminimumsaving=0\ncheckwritten=0\nhidecompressed=0\n"
+                                                   "moresettings=1\nwritelog=1\nfrompcnetwork=0\nfrompccable=0\nfilesfolder=" + files + "\nnspfolder=" + saved + "\n" + more);
+        };
+        auto bothTabs = [&](Person& person, App& app) {
+            person.waitUntilIdle();
+            goToTab(person, app, 1);
+            person.waitUntilIdle();
+            goToTab(person, app, 0);
+            person.settle();
+        };
+        // The game that has the focus, and another.
+        auto twoGames = [](App& app, std::string& first, std::string& other) {
+            App::Snapshot s = app.snapshot();
+            int focus = std::max(s.focus, 0);
+            first = s.rows.size() > (size_t)focus ? s.rows[(size_t)focus].name : "";
+            other = s.rows.size() > 1 ? s.rows[focus == 0 ? 1 : 0].name : "";
+            return !first.empty() && !other.empty();
+        };
+
+        // Each game made to save 20%, as measured, and then the minimum raised to 50%.
+        {
+            auto console = freshConsole();
+            settingsWith("measureall=0\n");
+            {
+                HostPlatform platform(root, keys, console.get());
+                App app(platform);
+                app.start();
+                Person person(app, shots);
+                bothTabs(person, app);
+            }
+            changeAnswers([](std::vector<long long>& f) {
+                f[1] = f[0] * 8 / 10;
+                f[6] = 1;
+            });
+            HostPlatform platform(root, keys, console.get());
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            bothTabs(person, app);
+            std::string first, other;
+            bool two = twoGames(app, first, other);
+            report("ticks: untouched, the app ticks what's worth it on both lists", two && tickedOn(app, 0).size() == 2 && tickedOn(app, 1).size() == 1,
+                   listOf(tickedOn(app, 0)) + " / " + listOf(tickedOn(app, 1)));
+            person.press(ButtonA);
+            std::string said = app.snapshot().toast;
+            person.press(ButtonA);
+            report("ticks: with nothing measured or waiting for a first look, ticking says nothing", said.empty() && app.snapshot().toast.empty(), said + " / " + app.snapshot().toast);
+            goToOption(person, app, "Minimum saving");
+            for (int i = 0; i < 8; i++)
+                person.press(ButtonRight);
+            std::string minimum = optionValue(app, "Minimum saving");
+            goToTab(person, app, 0);
+            person.settle();
+            App::FullRow theirs = fullRow(app, 0, other), file;
+            for (auto& row : app.snapshot().all) {
+                if (row.tab == 1)
+                    file = row;
+            }
+            report("ticks: the minimum raised, a game the app ticked on a list that's yours stays ticked, saying why it isn't worth it",
+                   minimum == "50%" && theirs.ticked && startsWith(theirs.second, "Not worth it"), minimum + ": " + theirs.name + format(" ticked %d, ", theirs.ticked) + theirs.second);
+            report("ticks: and the other list, untouched, unticks its game by itself", !file.ticked && startsWith(file.second, "Not worth it"), file.name + ": " + file.second);
+            doTheTicked(person, app);
+            person.press(ButtonB);
+            person.settle();
+            App::FullRow mine = fullRow(app, 0, first);
+            theirs = fullRow(app, 0, other);
+            report("ticks: compressing does both, whatever they save, and they're unticked once done", mine.state == "Done" && theirs.state == "Done" && !mine.ticked && !theirs.ticked,
+                   mine.state + " / " + theirs.state + " / " + hbp::app::joined(app.snapshot().results, "; "));
+        }
+
+        // Compression off: Untick all, and every game analyzed again, leaves the list as it was.
+        {
+            auto console = freshConsole();
+            settingsWith("measureall=0\ncompress=0\n");
+            HostPlatform platform(root, keys, console.get());
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            bothTabs(person, app);
+            bool both = tickedOn(app, 0).size() == 2;
+            bool offered = pressUntilHint(person, app, "Untick all");
+            person.press(ButtonY);
+            std::string said = app.snapshot().toast;
+            report("ticks: with compression off, Untick all says only that, as there's no Worth it only", both && offered && said == "Nothing ticked", said);
+            chooseInMenu(person, app, "Analyze every game again");
+            person.waitUntilIdle();
+            report("ticks: with compression off, every game analyzed again leaves them unticked, as they were left", tickedOn(app, 0).empty(), listOf(tickedOn(app, 0)));
+        }
+
+        // A job that fails for the card's sake leaves its games ticked, for X to try them again, the list looked for again or not.
+        auto console = freshConsole();
+        {
+            settingsWith("measureall=0\n");
+            HostPlatform platform(root, keys, console.get());
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            bothTabs(person, app);
+            std::string first, other;
+            twoGames(app, first, other);
+            person.press(ButtonA);
+            person.press(ButtonA);
+            _putenv_s("HBP_TEST_PROBLEM", "job");
+            doTheTicked(person, app);
+            _putenv_s("HBP_TEST_PROBLEM", "");
+            std::string results = hbp::app::joined(app.snapshot().results, "; ");
+            person.press(ButtonB);
+            chooseInMenu(person, app, "Refresh the list");
+            person.waitUntilIdle();
+            App::FullRow theirs = fullRow(app, 0, other);
+            report("ticks: a game whose job failed for the card's sake stays ticked on a list that's yours, saying why", theirs.state == "Failed" && theirs.ticked && !theirs.second.empty() &&
+                   theirs.second.find("amaged") == std::string::npos, theirs.name + format(": %s, ticked %d, ", theirs.state.c_str(), theirs.ticked) + theirs.second + " / " + results);
+        }
+
+        // Untick all while both are measured, then both ticked by hand: the one found damaged loses its tick, and extracting does the other. That
+        // one is a game alone, without its update, with a byte in the middle of its game data changed, which a first look reads past and reading
+        // it in full doesn't.
+        std::string damagedHere = root + "/console_ticks";
+        sys::removeTree(damagedHere);
+        if (nsps.size() > 2) {
+            auto gamesHere = std::make_unique<SimConsole>(damagedHere, keyset);
+            gamesHere->install({nsps[0], nsps[1]}, Storage::Sd);
+            gamesHere->install({nsps[2]}, Storage::Sd);
+            appearance(*gamesHere);
+            u64 damagedId = 0;
+            {
+                TitleSet set(keyset);
+                set.add(std::make_shared<FileArchive>(nsps[2]));
+                set.group();
+                damagedId = set.jobs.at(0).main->meta.titleId;
+            }
+            for (auto& meta : gamesHere->describe(damagedId).metas) {
+                for (auto& content : meta.contents) {
+                    if (meta.key.type != Cnmt::MetaApplication || content.type != Cnmt::ContentTypeProgram)
+                        continue;
+                    sys::File file(gamesHere->contentPath(meta.storage, content.id), sys::File::Mode::Update);
+                    u8 byte = 0;
+                    file.read(content.size / 2, &byte, 1);
+                    byte ^= 0x40;
+                    file.write(content.size / 2, &byte, 1);
+                }
+            }
+            settingsWith("measureall=1\n");
+            _putenv_s("HBP_TEST_SLOW_MEASURE", "4000");
+            HostPlatform platform(root, keys, gamesHere.get());
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            goToTab(person, app, 0);
+            bool measuring = person.waitFor([&] { return app.snapshot().measuring && app.snapshot().tab == 0; }, 120);
+            bool offered = pressUntilHint(person, app, "Untick all");
+            person.press(ButtonY);
+            std::string said = app.snapshot().toast;
+            report("ticks: Untick all while games are measured gives the note", measuring && offered && said == ticksNote, said);
+            int rows = (int)app.snapshot().rows.size();
+            for (int i = 0; i < rows; i++)
+                person.press(ButtonUp);
+            for (int i = 0; i < rows; i++) {
+                person.press(ButtonA);
+                person.press(ButtonDown);
+            }
+            std::string damaged, whole;
+            for (auto& row : app.snapshot().all) {
+                if (row.tab == 0)
+                    (row.key == format("%016llx", (unsigned long long)damagedId) ? damaged : whole) = row.name;
+            }
+            bool read = person.waitFor([&] { return fullRow(app, 0, damaged).state == "Failed" && fullRow(app, 0, whole).measured; }, 180);
+            App::FullRow broken = fullRow(app, 0, damaged), fine = fullRow(app, 0, whole);
+            report("ticks: a game ticked by hand that's found damaged loses its tick, and says why", read && !broken.ticked && broken.second == "Damaged: dump or download it again.",
+                   broken.name + format(": %s, ticked %d, ", broken.state.c_str(), broken.ticked) + broken.second);
+            report("ticks: the other, measured, stays ticked as it was left", fine.ticked && fine.measured, fine.name + format(": ticked %d, measured %d", fine.ticked, fine.measured));
+            chooseInMenu(person, app, "Extract the ticked games");
+            for (int i = 0; i < 4 && !app.snapshot().dialog.empty() && app.snapshot().screen == "Main"; i++)
+                person.press(ButtonA);
+            person.waitFor([&] { return app.snapshot().screen == "Results"; }, 600);
+            std::vector<std::string> results = app.snapshot().results;
+            report("ticks: extracting does only the game still ticked", results.size() == 1 && startsWith(results[0], whole + ": "), hbp::app::joined(results, "; "));
+            person.press(ButtonB);
+            _putenv_s("HBP_TEST_SLOW_MEASURE", "");
+        }
+        sys::removeTree(damagedHere);
+        sys::removeTree(files);
+        sys::removeTree(saved);
+        sys::removeTree(output);
+        if (sys::isDirectory(keptAside))
+            sys::renameFile(keptAside, output);
+        startOver(root);
+    };
+
     // Details and Look inside: an installed game's facts, then what it's made of, its icon as a picture, a file of another kind as its bytes
     // and on the whole screen, saving it to the SD card, finding a file by name, and a game file looked inside too.
     auto lookingInside = [&] {
@@ -5706,6 +6167,13 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         measuringWaitsForFirstLooks();
         analyzedAgainJoinsTheReading();
         turnedOffWhileLooking();
+        printf("%d passed, %d failed\n", g_passes, g_failures);
+        return g_failures > 0 ? 1 : 0;
+    }
+
+    if (getenv("HBP_TEST_ONLY_TICKS")) {
+        ticksWhileMeasured();
+        ticksOnInstalled();
         printf("%d passed, %d failed\n", g_passes, g_failures);
         return g_failures > 0 ? 1 : 0;
     }
@@ -6608,6 +7076,8 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
     measuringWaitsForFirstLooks();
     analyzedAgainJoinsTheReading();
     turnedOffWhileLooking();
+    ticksWhileMeasured();
+    ticksOnInstalled();
 
     // The rule, and ticking by hand.
     {

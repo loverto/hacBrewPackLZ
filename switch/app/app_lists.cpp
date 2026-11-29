@@ -202,6 +202,7 @@ void App::bringIn(Row row, std::map<std::string, Row>* previous) {
             row.bigIcon = before->second.bigIcon;
             row.ticked = before->second.ticked;
             row.byHand = before->second.byHand;
+            row.yours = before->second.yours;
             row.state = before->second.state;
             row.message = before->second.message;
             row.freed = before->second.freed;
@@ -212,7 +213,7 @@ void App::bringIn(Row row, std::map<std::string, Row>* previous) {
     bool recalled = recallEstimateLocked(row);
     if (recalled)
         _sortedByGain[row.tab] = true;
-    else if (!row.blocked.empty() || (row.state == RowState::Failed && !row.byHand))
+    else if (!row.blocked.empty() || (row.state == RowState::Failed && (!row.chosen() || cantBeUsed(row.message))))
         row.ticked = false;
     _listChanged = _listChanged || row.tab == TabInstalled;
     _rows.push_back(std::move(row));
@@ -1577,9 +1578,16 @@ void App::judgeLocked(Row& row, const ConvertOptions& options) {
             row.belowMinimum = "Nothing to gain: no update to make part of it";
         }
     }
-    if (!row.byHand)
-        row.ticked = row.belowMinimum.empty() && !row.notSure && row.blocked.empty() && row.state != RowState::Done && row.state != RowState::Failed &&
-                     !row.byMakers && !(row.hasEstimate && row.estimate.byMakers && !row.estimate.alreadyCompressed);
+    // A tick that's the person's stays as they left it.
+    if (!row.chosen())
+        row.ticked = worthTicking(row);
+}
+
+/// What the app ticks by itself, as it's judged: what's settled as worth doing and still to do. Not what its developer or another tool
+/// compressed, as its updates would then need the original game.
+bool App::worthTicking(const Row& row) {
+    return row.belowMinimum.empty() && !row.notSure && row.blocked.empty() && row.state != RowState::Done && row.state != RowState::Failed && !row.byMakers &&
+           !(row.hasEstimate && row.estimate.byMakers && !row.estimate.alreadyCompressed);
 }
 
 /// Whether a game file is done, and so ticked, depends on how its game is installed, which can change after it's been judged: once the

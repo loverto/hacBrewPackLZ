@@ -20,10 +20,12 @@ void App::showMessage(const std::string& title, const std::string& text) {
     _dirty = true;
 }
 
-void App::showToast(const std::string& text) {
-    constexpr double ToastSeconds = 2.2;
+void App::showToast(const std::string& text, double seconds, const char* button, size_t buttonAt) {
     _toast = text;
-    _toastUntil = _time + ToastSeconds;
+    _toastUntil = _time + seconds;
+    _toastButton = button;
+    _toastButtonAt = buttonAt;
+    _toastButtonWith = button ? text : std::string();
     _dirty = true;
 }
 
@@ -55,10 +57,12 @@ void App::toggleRow(int index) {
     row.ticked = !row.ticked;
     row.byHand = true;
     row.tickedAt = _time;
+    takeTicksLocked(&row);
     _dirty = true;
 }
 
-void App::tickAll(bool ticked) {
+/// True if it said the note about ticks, rather than leave the button to say what it did.
+bool App::tickAll(bool ticked) {
     sys::Lock lock(_mutex);
     for (auto* row : visibleRowsLocked(_tab)) {
         if (row->blocked.empty()) {
@@ -67,12 +71,40 @@ void App::tickAll(bool ticked) {
         }
     }
     _dirty = true;
+    return takeTicksLocked(nullptr);
 }
 
+/// A game ticked or unticked by hand makes the ticks on its list the person's (Row::yours), Installed games and Game files each on their own.
+/// The first time after the app opens that this stops a game being ticked by itself, as one is still waiting for its first look or to be read
+/// in full, a note says so, with Y drawn before Worth it only. Not with compression off, when Y has no Worth it only. True if it's said.
+bool App::takeTicksLocked(const Row* changed) {
+    bool wouldTick = false;
+    for (auto& row : _rows) {
+        if (row.tab != _tab)
+            continue;
+        bool firstLook = !(_settings.hideSmall && row.tiny) && row.ready && !row.hasEstimate && row.blocked.empty() && row.state == RowState::Ready;
+        bool waiting = firstLook || (_settings.thorough && unmeasuredLocked(row));
+        wouldTick = wouldTick || (&row != changed && !row.yours && !row.ticked && waiting);
+        row.yours = true;
+    }
+    if (!wouldTick || _ticksNoted || !_settings.compress)
+        return false;
+    _ticksNoted = true;
+    const std::string note = "Nothing else gets ticked by itself now. Worth it only turns that back on.";
+    showToast(note, 5, "Y", note.find("Worth it only"));
+    return true;
+}
+
+/// Ticks what's worth it, and hands ticking on the list back to the app, until a game on it is ticked or unticked by hand again.
 void App::tickWorthIt() {
     sys::Lock lock(_mutex);
-    for (auto* row : visibleRowsLocked(_tab))
-        row->byHand = false;
+    for (auto& row : _rows) {
+        if (row.tab != _tab)
+            continue;
+        row.yours = false;
+        if (!leftOffListLocked(row))
+            row.byHand = false;
+    }
     judgeAllLocked();
 }
 
@@ -80,7 +112,7 @@ bool App::tickActionChangesLocked(TickAction action) {
     for (auto* row : visibleRowsLocked(_tab)) {
         if (!row->blocked.empty())
             continue;
-        bool wanted = action == TickAction::All || (action == TickAction::WorthIt && row->belowMinimum.empty() && !row->notSure && row->state != RowState::Done);
+        bool wanted = action == TickAction::All || (action == TickAction::WorthIt && worthTicking(*row));
         if (row->ticked != wanted)
             return true;
     }
@@ -123,12 +155,12 @@ void App::cycleTicks() {
     }
     switch (action) {
         case TickAction::All:
-            tickAll(true);
-            showToast("Everything ticked");
+            if (!tickAll(true))
+                showToast("Everything ticked");
             break;
         case TickAction::None:
-            tickAll(false);
-            showToast("Nothing ticked");
+            if (!tickAll(false))
+                showToast("Nothing ticked");
             break;
         case TickAction::WorthIt:
             tickWorthIt();
@@ -836,7 +868,8 @@ void App::analyzeAgain() {
             if (row->state == RowState::Failed)
                 row->state = RowState::Ready;
             row->message.clear();
-            if (!anyTicked)
+            // Ticks that are the person's stay as they left them.
+            if (!anyTicked && !row->yours)
                 row->ticked = row->state != RowState::Done;
             count++;
         }
@@ -1156,12 +1189,13 @@ std::string App::nothingToGainReason(const Row& row, const SizeEstimate& estimat
 }
 
 /// What's compressed already by this version, or has no game data to compress, has nothing to gain whoever ticked it. One ticked by itself
-/// that's settled as not worth it is left out too, as the job would leave it out. One ticked by hand otherwise is done whatever it saves.
+/// that's settled as not worth it is left out too, as the job would leave it out. One whose tick is the person's otherwise is done whatever it
+/// saves.
 std::string App::leftAsItIsLocked(const Row& row) {
     if (!_settings.compress || !row.hasEstimate)
         return "";
     std::string why = nothingToGainReason(row, row.estimate);
-    if (why.empty() && !row.byHand && !_installNow && !row.notSure && !row.belowMinimum.empty() && !compressedToInstallLocked(row))
+    if (why.empty() && !row.chosen() && !_installNow && !row.notSure && !row.belowMinimum.empty() && !compressedToInstallLocked(row))
         why = row.belowMinimum;
     return why;
 }
@@ -1483,12 +1517,12 @@ void App::askToCompress(bool toConsole) {
     else if (developer > 1)
         say(format("%d of them: once one is %s here, its updates need the original game file.", developer, again));
     // Only what's ticked is done. Thorough, the games a first look can't vouch for that are still to be read in full may be ticked afterwards,
-    // which is worth knowing before pressing it, unless they were unticked by hand. Not when what's ticked is to be installed as it is.
+    // which is worth knowing before pressing it, unless their ticks are the person's. Not when what's ticked is to be installed as it is.
     int toMeasure = 0;
     if (_settings.compress && _settings.thorough && !_installNow) {
         sys::Lock lock(_mutex);
         for (auto& row : _rows)
-            toMeasure += row.tab == _tab && row.notSure && !row.ticked && !row.byHand && unmeasuredLocked(row) ? 1 : 0;
+            toMeasure += row.tab == _tab && row.notSure && !row.ticked && !row.chosen() && unmeasuredLocked(row) ? 1 : 0;
     }
     if (toMeasure == 1)
         say("Another game may save more, and is still to be measured: it's ticked if it's worth it.");

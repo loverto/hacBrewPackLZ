@@ -205,6 +205,14 @@ std::string plainReason(const std::string& failure);
 /// What plainReason says when it has no plainer words for a failure.
 extern const char* const NoPlainReason;
 
+/// The game itself can't be done as it is: it's damaged, an update isn't for it, or the keys or its ticket can't open it. It loses its tick,
+/// whoever gave it. Trouble with the card, the room, memory or a PC may go another way next time.
+inline bool cantBeUsed(const std::string& failure) {
+    std::string plain = plainReason(failure);
+    auto has = [&](const char* text) { return plain.find(text) != std::string::npos; };
+    return wantsKeys(failure) || (!has("SD card") && (has("amaged") || has("keys") || has("ticket") || has("different copy") || has("needs the")));
+}
+
 /// What a row says of a game compressed before that analyzing finds worth making again, and of one its developer or another tool compressed,
 /// in the same words as the PC's (TitleRow.SmallerAgain, TitleRow.UpdatesNeedOriginal). Who made it is for the log and Details.
 constexpr const char* SmallerAgain = "Smaller if compressed again";
