@@ -3212,6 +3212,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         // With it off, saving beside this tool's copy of the game only gives a DLC a file of its own, and the copy stays as it is, so only that
         // file counts for room. On a nearly full card, and on a FAT32 drive that can't hold a file as big as the copy, the DLC's file is made,
         // with no warning and no refusal for the whole game's size. HBP_TEST_LARGEST_FILE stands in for FAT32's 4 GB, scaled to these games.
+        i64 slack = 2 * (i64)readWhole(from + "/dlc_small.nsp").size() + (2LL << 20);
         for (bool fat32 : {false, true}) {
             fresh();
             copyOf(games + "/a copy.nsp", {});
@@ -3226,7 +3227,6 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             }
             settingsWith("installgamefiles=0\ndlcingamefile=0\n");
             std::string where = fat32 ? "on a FAT32 drive" : "on a nearly full card";
-            i64 slack = 2 * (i64)readWhole(from + "/dlc_small.nsp").size() + (2LL << 20);
             SimConsole console(consoleHere, keyset);
             HostPlatform platform(root, keys, &console);
             App app(platform);
@@ -3266,6 +3266,56 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             report("off, " + where + ", the DLC's file alone is made, as there's room for it",
                    going && wentThrough(outcome) && savedHeld() == std::vector<std::vector<u64>>{{smallDlc}}, asked + " / " + outcome + "; " + savedSaid());
         }
+
+        // The same before its first look, with a copy an older version made, which isn't known to stay as it is until then: the copy still
+        // doesn't count, and the rest counts an eighth more, so X asks to go on rather than warn that the card is nearly full.
+        fresh();
+        _putenv_s("HBP_TEST_MADE_BY", "1.4.3");
+        copyOf(games + "/a copy.nsp", {});
+        _putenv_s("HBP_TEST_MADE_BY", "");
+        copyTo(from + "/merged.nsp", games + "/merged.nsp");
+        {
+            TitleSet set(keyset);
+            set.add(std::make_shared<FileArchive>(from + "/dlc.nsp"));
+            set.group();
+            ConvertOptions options;
+            NspOutput nsp(games + "/" + outputFileName(set.jobs.at(0), set, options, 0), (int)set.jobs.at(0).contents.size(), 0, true);
+            TitleConverter(options, keyset).run(set.jobs.at(0), nsp);
+        }
+        settingsWith("installgamefiles=0\ndlcingamefile=0\n");
+        _putenv_s("HBP_TEST_SLOW_LOOK", "600000");
+        {
+            SimConsole console(consoleHere, keyset);
+            HostPlatform platform(root, keys, &console);
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            goToTab(person, app, 1);
+            person.waitFor([&] { return app.snapshot().scanned[1] && gameIn(app.snapshot()).one; }, 60);
+            person.settle();
+            if (app.snapshot().tickHint == "Tick all")
+                person.press(ButtonY);
+            i64 now = 0;
+            bool analyzed = false;
+            for (auto& row : app.snapshot().all) {
+                if (row.tab != 1 || !row.ticked)
+                    continue;
+                analyzed = analyzed || row.hasEstimate;
+                now = std::max(now, row.nowBytes);
+            }
+            report("off, before its first look, an older copy and its DLC aren't analyzed yet, and come to far more than the DLC alone",
+                   !analyzed && now > slack + (4LL << 20), formatSize(now));
+            console.setFree(Storage::Sd, roomToKeepOn(console.totalBytes(Storage::Sd)) + slack);
+            _putenv_s("HBP_TEST_FREE_SPACE", std::to_string(RoomToKeep + slack).c_str());
+            person.press(ButtonX);
+            person.waitFor([&] { return !app.snapshot().dialog.empty(); }, 60);
+            std::string asked = app.snapshot().dialog + ": " + app.snapshot().dialogText;
+            report("and on a nearly full card, X asks to save it, as only the DLC is counted", app.snapshot().dialog.find("this game?") != std::string::npos, asked);
+            person.press(ButtonB);
+            person.settle();
+            _putenv_s("HBP_TEST_FREE_SPACE", "");
+        }
+        _putenv_s("HBP_TEST_SLOW_LOOK", "");
 
         // An installed game with its DLC, saved as an NSP, the same: one file with it on, and with it off, a file each.
         fresh();
