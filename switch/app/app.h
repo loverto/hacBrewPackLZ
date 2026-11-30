@@ -897,8 +897,7 @@ private:
     void judgeAllLocked();
     void judgeFilesOfLocked(u64 application);
     void installedGoneLocked(const std::set<u64>& applications);
-    /// With followFocus, the game that has the focus keeps it even at the top of the list.
-    void sortRowsLocked(bool followFocus = false);
+    void sortRowsLocked();
     /// Where a game goes in a sort by gain: those with a figure, then those measured first, then those left out, then those with no answer yet.
     static int gainRank(const Row& row) { return !row.hasEstimate ? 3 : !row.belowMinimum.empty() ? 2 : row.notSure ? 1 : 0; }
     Row* findLocked(const std::string& key);

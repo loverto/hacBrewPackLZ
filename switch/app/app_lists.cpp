@@ -1687,15 +1687,15 @@ void App::judgeAllLocked() {
     _dirty = true;
 }
 
-void App::sortRowsLocked(bool followFocus) {
-    // Whatever has the focus stays under the eye, unless it was at the top, which is where the best one now is. Sorted while someone may be
-    // about to press A on it, it stays on that game wherever it is.
+void App::sortRowsLocked() {
+    // Whatever has the focus stays under the eye, unless it was at the top of a list the app still ticks, which is where the best one now is.
+    // On a list whose ticks are the person's, it stays on that game at the top too, as they may be about to press A on it.
     std::string focused[TabCount];
     int seen[TabCount] = {};
     for (auto& row : _rows) {
         if (leftOffListLocked(row))
             continue;
-        if (seen[row.tab]++ == _focus[row.tab] && (_focus[row.tab] > 0 || followFocus))
+        if (seen[row.tab]++ == _focus[row.tab] && (_focus[row.tab] > 0 || _listYours[row.tab]))
             focused[row.tab] = row.key;
     }
 

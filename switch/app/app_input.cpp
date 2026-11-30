@@ -57,7 +57,7 @@ void App::update(const InputState& input, double dt) {
     if (_resortWanted && _time - _lastPressAt >= 2 && !_dialog && !_menu) {
         _resortWanted = false;
         sys::Lock lock(_mutex);
-        sortRowsLocked(true);
+        sortRowsLocked();
         _dirty = true;
     }
 

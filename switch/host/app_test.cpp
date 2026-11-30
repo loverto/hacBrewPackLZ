@@ -5906,8 +5906,9 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             });
         }
 
-        // One game at the top of the list, a first look unable to vouch for it, and the other still to have its first look, which puts it at
-        // the top: sorted again while nothing's pressed, the pointer stays on the game it was on, and X on that game's Details does it.
+        // One game at the top of the list, a first look unable to vouch for it, ticked by hand, and the other still to have its first look,
+        // which puts it at the top: sorted again while nothing's pressed, the pointer stays on the game it was on, and X on that game's Details
+        // does it.
         {
             auto console = freshConsole();
             ticksSettings("measureall=0\nreplace=0\n");
@@ -5937,6 +5938,11 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
                 goToTab(person, app, 0);
                 person.waitFor([&] { return app.snapshot().scanned[0] && app.snapshot().rows.size() == 2; }, 120);
                 bool atTop = app.snapshot().rows.size() == 2 && app.snapshot().rows[0].name == top && app.snapshot().focus == 0;
+                // Ticked by hand, so the list is the person's.
+                if (fullRow(app, 0, top).ticked)
+                    person.press(ButtonA);
+                person.press(ButtonA);
+                atTop = atTop && fullRow(app, 0, top).ticked && fullRow(app, 0, top).byHand;
                 bool opened = !details;
                 if (details && goToMenuRow(person, app, "Details")) {
                     person.press(ButtonA);
@@ -5962,7 +5968,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             };
             std::string said;
             bool kept = racing(false, said);
-            report("ticks: the list sorted again while nothing's pressed, the pointer stays on the game it was on, at the top as well", kept, said);
+            report("ticks: on a list that's yours, sorted again while nothing's pressed, the pointer stays on the game it was on, at the top as well", kept, said);
             bool done = racing(true, said);
             report("ticks: X on a game's Details does that game, wherever the list has moved it meanwhile", done, top + ": " + said);
         }

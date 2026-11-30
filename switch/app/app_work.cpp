@@ -400,12 +400,12 @@ void App::analyze(const std::vector<std::string>& keys, bool measuring) {
     struct Sorted {
         App& app;
         int& tab;
-        // However it ended, what's known by now goes in order, with the pointer on the game it was on, as someone may be about to press A on it.
+        // However it ended, what's known by now goes in order.
         ~Sorted() {
             sys::Lock lock(app._mutex);
             if (tab >= 0)
                 app._sortedByGain[tab] = true;
-            app.sortRowsLocked(true);
+            app.sortRowsLocked();
             if (app._cacheChanged)
                 app.saveCacheLocked();
             app.closeOpenJob();
