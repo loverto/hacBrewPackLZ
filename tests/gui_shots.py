@@ -1003,6 +1003,167 @@ def walk_minimum(tool, keys, nsp):
     write_settings()
 
 
+TICKS_NOTE = ('Nothing else gets ticked by itself now.', 'Worth it only turns that back on.')
+
+
+def inside(part, area):
+    x, y, w, h = part
+    ax, ay, aw, ah = area
+    return w > 0 and h > 0 and x >= ax and y >= ay and x + w <= ax + aw and y + h <= ay + ah
+
+
+def ticks(layout):
+    """Each game's tick on the list, by its name: True if it's ticked."""
+    found, i = {}, 0
+    while (said := layout.text(f'tick_{i}')) is not None:
+        state, _, name = said.partition(' ')
+        found[name] = state == 'ticked'
+        i += 1
+    return found
+
+
+def tick_box(layout, name):
+    i = 0
+    while (said := layout.text(f'tick_{i}')) is not None:
+        if said.partition(' ')[2] == name:
+            return layout.middle(f'tick_{i}')
+        i += 1
+    raise AssertionError(f'{name} has no tick box')
+
+
+def arrow_fits(layout, where):
+    """The arrow beside the tick box at the top of the list sits between the box and the views."""
+    if layout.text('tick_menu') is None or layout.text('tick_all') is None:
+        report(f'the arrow sits between the tick box and the views {where}', False, 'no arrow or no tick box')
+        return
+    bx, _, bw, _ = layout.where('tick_all')
+    ax, _, aw, _ = layout.where('tick_menu')
+    views = layout.where('view_todo')[0] - layout.s(3)
+    report(f'the arrow sits between the tick box and the views {where}', bx + bw <= ax and ax + aw <= views,
+           f'box ends at {bx + bw}, arrow {ax} to {ax + aw}, views from {views}')
+
+
+def menu_items(popup, layout):
+    """How many items a menu has, from how tall it is."""
+    return (client_size(popup)[1] - layout.s(8)) // layout.s(32)
+
+
+def walk_ticks(tool, keys, nsp, large, work):
+    """Ticks stay yours. The arrow beside the tick box at the top of the list opens Tick all, Untick all and Worth it only, each there only
+    when it would change something, and a right click on the box opens the same. The first tick that stops another game being ticked by
+    itself says so in the status line, once, with Worth it only drawn as its item on that menu, and all of it shows in the smallest window.
+    The arrow fits between the box and the views at every size, and at 150%."""
+    folder = os.path.join(work, 'ticks')
+    os.makedirs(folder, exist_ok=True)
+    # Both games come in under the minimum, so neither is ticked after its first look, and the big one, which looks the better, is read in full
+    # first. Stopped then, both are still to be read in full, which is when ticking one by hand stops the other being ticked by itself.
+    write_settings('--minsaving=75%', f'--nspdir={folder}')
+    process, window = open_gui(tool, keys, [nsp, large])
+    if not window:
+        report('the main window opens for ticking', False)
+        return
+    layout = Layout(window)
+    wait_until(lambda: layout.text('analyze') is not None, 15)
+    report('the tick box at the top of the list has an arrow beside it', wait_for_name(layout, 'tick_menu', 3))
+    arrow_fits(layout, 'as it opens')
+    shot(window, 'ticks_arrow')
+    click(window, *layout.analyze())
+    measuring = wait_until(lambda: layout.text('measuring') is not None, 90)
+    if layout.text('stop') is not None:
+        click(window, *layout.stop())
+    idle = wait_until(lambda: layout.text('stop') is None and layout.text('measuring') is None, 20)
+    time.sleep(0.5)
+    now = ticks(layout)
+    report('under the minimum, neither game is ticked after its first look', measuring and idle and len(now) == 2 and not any(now.values()),
+           f'measuring {measuring}, stopped {idle}, {now}')
+    small = next((name for name in now if 'Hollow Knight' not in name), None)
+    if small is None:
+        report('the small game is on the list', False, str(now))
+        finish(process, window)
+        return
+
+    # Ticked by hand while the big one is still to be read in full: the note, once.
+    click(window, *tick_box(layout, small))
+    shown = wait_until(lambda: (layout.text('status_first'), layout.text('status')) == TICKS_NOTE, 3)
+    report('ticking a game while another is still to be read in full says so in the status line', shown,
+           f"{layout.text('status_first')!r} / {layout.text('status')!r}")
+    item = layout.text('ticks_note_item')
+    report('with Worth it only drawn apart, inside the status line', item == 'Worth it only' and inside(layout.where('ticks_note_item'), layout.where('status')),
+           f"{item!r} at {layout.where('ticks_note_item') if item is not None else '-'} in {layout.where('status') if layout.text('status') is not None else '-'}")
+    shot(window, 'ticks_note')
+    user32.SetWindowPos(window, None, 0, 0, 676, 499, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE)
+    time.sleep(0.4)
+    still = (layout.text('status_first'), layout.text('status')) == TICKS_NOTE and layout.text('ticks_note_item') is not None
+    _, _, needs, given = layout.where('status_first') if still else (0, 0, 0, 0)
+    report('in the smallest window, all of the note shows', still and inside(layout.where('ticks_note_item'), layout.where('status'))
+           and (needs <= layout.where('status')[2] or given > layout.s(22)), f'{still}, first line needs {needs} by {given}')
+    arrow_fits(layout, 'in the smallest window')
+    shot(window, 'ticks_note_small')
+    user32.SetWindowPos(window, None, 0, 0, 1020, 680, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE)
+    report('the note goes by itself after a few seconds', wait_until(lambda: layout.text('status_first') != TICKS_NOTE[0], 15), str(layout.text('status_first')))
+    report('the ticks are as left: the one ticked by hand, and the other still unticked', ticks(layout) == {**now, small: True}, str(ticks(layout)))
+
+    # The arrow: on a list whose ticks are yours, with one ticked, all three.
+    popup = None
+    if layout.text('tick_menu') is not None:
+        click(window, *layout.middle('tick_menu'))
+        popup = find(POPUP_CLASS, '', 3)
+    report('the arrow opens Tick all, Untick all and Worth it only', bool(popup) and menu_items(popup, layout) == 3,
+           f'{menu_items(popup, layout) if popup else 0} items')
+    if popup:
+        hover(popup, 60, layout.s(4 + 2 * 32 + 16))
+        shot(popup, 'ticks_menu')
+        click(popup, 60, layout.s(4 + 2 * 32 + 16))
+    report('Worth it only ticks what is worth it now: neither, as both are under the minimum', wait_until(lambda: ticks(layout) == now, 3), str(ticks(layout)))
+
+    # Handed back, nothing is ticked and nothing would change but ticking them all, which is all a right click on the box offers.
+    bx, by = layout.middle('tick_all')
+    user32.PostMessageW(window, WM_RBUTTONUP, 0, lparam(bx, by))
+    popup = find(POPUP_CLASS, '', 3)
+    report('a right click on the tick box opens the same menu, with only what would change something', bool(popup) and menu_items(popup, layout) == 1,
+           f'{menu_items(popup, layout) if popup else 0} items')
+    if popup:
+        user32.PostMessageW(popup, WM_KEYDOWN, VK_ESCAPE, 0)
+        time.sleep(0.2)
+    click(window, bx, by)
+    report('the tick box itself ticks them all', wait_until(lambda: ticks(layout) == {name: True for name in now}, 3), str(ticks(layout)))
+    time.sleep(0.5)
+    report('and the note is said only once', layout.text('status_first') != TICKS_NOTE[0], str(layout.text('status_first')))
+    report('closes after ticking from the arrow', finish(process, window))
+
+    # At 150%, with compression off: the arrow still fits, there's no Worth it only, and no note.
+    write_settings('--nocompress=1', f'--nspdir={folder}')
+    process, window = open_gui(tool, keys, [nsp, large], HACBREWPACKLZ_GUI_DPI='144')
+    if window:
+        layout = Layout(window, 1.5)
+        wait_until(lambda: layout.text('tick_menu') is not None and len(ticks(layout)) == 2, 15)
+        arrow_fits(layout, 'at 150%')
+        first = next(iter(ticks(layout)), None)
+        if first is not None:
+            click(window, *tick_box(layout, first))
+        time.sleep(0.5)
+        report('with compression off, ticking by hand says nothing about Worth it only', layout.text('status_first') != TICKS_NOTE[0], str(layout.text('status_first')))
+        popup = None
+        if layout.text('tick_menu') is not None:
+            click(window, *layout.middle('tick_menu'))
+            popup = find(POPUP_CLASS, '', 3)
+        report('and the arrow has Tick all and Untick all, with no Worth it only', bool(popup) and menu_items(popup, layout) == 2,
+               f'{menu_items(popup, layout) if popup else 0} items')
+        if popup:
+            shot(popup, 'ticks_menu_no_compression')
+            user32.PostMessageW(popup, WM_KEYDOWN, VK_ESCAPE, 0)
+            time.sleep(0.2)
+        user32.SetWindowPos(window, None, 0, 0, 676, 499, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE)
+        time.sleep(0.4)
+        arrow_fits(layout, 'at 150% in the smallest window')
+        shot(window, 'ticks_dpi150_small')
+        report('closes at 150%', finish(process, window))
+    else:
+        report('the main window opens at 150%', False)
+    write_settings()
+    shutil.rmtree(folder, ignore_errors=True)
+
+
 def walk_measuring(tool, keys, large, work):
     """Measuring goes on behind the list, so a game's Details still open while it does, as on the home screen and Android."""
     # An empty folder for its copies, so none made before has it on Done.
@@ -1286,6 +1447,7 @@ def main():
         walk_pick_compressed(tool, keys, work)
         walk_rename(tool, keys, work)
         walk_minimum(tool, keys, nsp)
+        walk_ticks(tool, keys, nsp, large, work)
         walk_themes(tool, keys, nsp)
         walk_measuring(tool, keys, large, work)
         walk_stop(tool, keys, large, work)
