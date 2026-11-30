@@ -6396,16 +6396,25 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             size_t shownThen = app.snapshot().rows.size();
             bool still = !app.snapshot().scanned[1];
             std::string first = some ? app.snapshot().rows[0].name : std::string();
+            std::set<std::string> shownAtFirst;
+            for (auto& row : app.snapshot().rows)
+                shownAtFirst.insert(row.name);
             person.press(ButtonA);
             bool cameUp = person.waitFor([&] { return app.snapshot().scanned[1]; }, 240);
             _putenv_s("HBP_TEST_SLOW_LIST_MS", "");
             int measuredThen = measuredOn(app, 1);
-            bool measured = person.waitFor([&] { return measuredOn(app, 1) >= measuredThen + 4; }, 120);
+            // Every one measured, those that came on later too, and found worth it.
+            bool measured = person.waitFor([&] { return measuredOn(app, 1) == (int)many.size(); }, 300);
             _putenv_s("HBP_TEST_SLOW_MEASURE", "");
             std::set<std::string> ticked = tickedOn(app, 1);
+            std::string notHeld;
+            for (auto& row : app.snapshot().all) {
+                if (row.tab == 1 && !shownAtFirst.count(row.name) && (!row.yours || row.ticked))
+                    notHeld += row.name + format(" (yours %d, ticked %d); ", row.yours, row.ticked);
+            }
             report("ticks: games that come onto the list after it's yours, while it's still coming up the first time, aren't ticked by measuring later",
-                   some && still && shownThen < many.size() && cameUp && measured && ticked == std::set<std::string>{first},
-                   format("%d shown then, came up %d, %d measured since; ticked ", (int)shownThen, cameUp, measuredOn(app, 1) - measuredThen) + listOf(ticked));
+                   some && still && shownThen < many.size() && cameUp && measured && notHeld.empty() && ticked == std::set<std::string>{first},
+                   format("%d shown then, came up %d, %d measured since; ", (int)shownThen, cameUp, measuredOn(app, 1) - measuredThen) + notHeld + "ticked " + listOf(ticked));
         }
         sys::removeTree(slow);
         sys::removeTree(root + "/console_ticks_more");
@@ -6518,7 +6527,8 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             goToTab(person, app, 1);
             person.waitFor([&] { return app.snapshot().scanned[1] && app.snapshot().rows.size() == 1; }, 120);
             person.settle();
-            bool waiting = !app.snapshot().all.empty() && !fullRow(app, 1, app.snapshot().rows[0].name).hasEstimate && app.snapshot().rows[0].ticked;
+            std::string name = app.snapshot().rows.empty() ? std::string() : app.snapshot().rows[0].name;
+            bool waiting = !name.empty() && !fullRow(app, 1, name).hasEstimate && fullRow(app, 1, name).ticked;
             person.press(ButtonX);
             person.waitFor([&] { return !app.snapshot().dialog.empty(); }, 30);
             std::string asked = app.snapshot().dialog;
@@ -6528,13 +6538,26 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
                 person.press(ButtonA);
             for (int i = 0; i < 2 && !app.snapshot().dialog.empty(); i++)
                 person.press(ButtonA);
+            bool taken = fullRow(app, 1, name).yours;
             _putenv_s("HBP_TEST_SLOW_LOOK", "");
             person.waitUntilIdle();
             chooseInMenu(person, app, "Analyze every game again");
             person.waitUntilIdle();
             person.settle();
+            App::FullRow row = fullRow(app, 1, name);
             report("ticks: with compression off, a game unticked from X's question isn't ticked again when every game is analyzed again",
-                   waiting && untick && tickedOn(app, 1).empty(), asked + format(": waiting %d, untick %d; ticked ", waiting, untick) + listOf(tickedOn(app, 1)));
+                   waiting && untick && taken && (row.byHand || row.yours) && tickedOn(app, 1).empty(),
+                   asked + format(": waiting %d, untick %d, the list then yours %d, by hand %d, yours %d; ticked ", waiting, untick, taken, row.byHand, row.yours) +
+                       listOf(tickedOn(app, 1)));
+            // Nor once compression is on again.
+            goToOption(person, app, "Compression");
+            person.press(ButtonRight);
+            std::string compression = optionValue(app, "Compression");
+            goToTab(person, app, 1);
+            person.waitUntilIdle();
+            person.settle();
+            report("ticks: nor once compression is turned on", compression == "On" && tickedOn(app, 1).empty(),
+                   compression + "; ticked " + listOf(tickedOn(app, 1)) + "; " + fullRow(app, 1, name).second);
         }
         sys::removeTree(root + "/console_ticks_more");
         ticksTidy();
