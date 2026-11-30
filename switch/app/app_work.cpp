@@ -684,7 +684,7 @@ i64 App::savingNeeds(const Row& row, const SizeEstimate& estimate) {
     if (row.keptBytes <= 0)
         return output;
     i64 rest = row.now - row.keptBytes;
-    return std::max(output - row.keptBytes, rest + rest / 8);
+    return std::min(output, std::max(output - row.keptBytes, rest + rest / 8));
 }
 
 /// Somewhere on the SD card, where a temporary copy goes, rather than on a USB drive.

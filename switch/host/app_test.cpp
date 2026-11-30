@@ -3303,6 +3303,94 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
                    going && wentThrough(outcome) && savedHeld() == std::vector<std::vector<u64>>{{smallDlc}}, asked + " / " + outcome + "; " + savedSaid());
         }
 
+        // A DLC that compresses well, bigger than this tool's small copy of its game beside it: saving its file never counts for more than the
+        // copy and its DLC come to together, as 1.5.6 counted. With just that much room, or a FAT32 drive that can hold a file just that size,
+        // its file is made, with no warning and no refusal. Both DLC are in one file another tool packed, so neither has a file of its own.
+        std::string smallGame = root + "/dlc small game";
+        for (bool fat32 : {false, true}) {
+            fresh();
+            sys::removeTree(smallGame);
+            {
+                TitleSet set(keyset);
+                set.add(std::make_shared<FileArchive>(from + "/base.nsp"));
+                set.group();
+                std::string folder = extractTitle(set.jobs.at(0), set, smallGame).path;
+                sys::removeTree(folder + "/romfs");
+                sys::makeDirectories(folder + "/romfs");
+                std::string text;
+                for (int i = 0; i < 2000; i++)
+                    text += "A small game. ";
+                writeText(folder + "/romfs/small.txt", text);
+                ExtractedGame smallGameFolder = ExtractedGame::open(folder);
+                NspOutput nsp(games + "/a small copy.nsp", smallGameFolder.contentCount(), 0, true);
+                TitleConverter(ConvertOptions(), keyset).build(smallGameFolder, nsp);
+            }
+            sys::removeTree(smallGame);
+            {
+                TitleSet set(keyset);
+                set.add(std::make_shared<FileArchive>(from + "/dlc.nsp"));
+                set.add(std::make_shared<FileArchive>(from + "/dlc_small.nsp"));
+                set.group();
+                std::vector<const TitleJob*> titles;
+                int contents = 0;
+                for (auto& job : set.jobs) {
+                    titles.push_back(&job);
+                    contents += (int)job.contents.size();
+                }
+                std::sort(titles.begin(), titles.end(), [](const TitleJob* a, const TitleJob* b) { return a->main->meta.titleId < b->main->meta.titleId; });
+                ConvertOptions options;
+                options.compress = false;
+                NspOutput nsp(games + "/dlc pack.nsp", contents, 0, true, (int)titles.size());
+                TitleConverter converter(options, keyset);
+                for (auto* title : titles)
+                    converter.run(*title, nsp);
+            }
+            settingsWith("installgamefiles=0\ndlcingamefile=0\n");
+            std::string where = fat32 ? "on a FAT32 drive" : "on a nearly full card";
+            SimConsole console(consoleHere, keyset);
+            HostPlatform platform(root, keys, &console);
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            person.waitUntilIdle();
+            goToTab(person, app, 1);
+            person.waitUntilIdle();
+            person.settle();
+            if (app.snapshot().tickHint == "Tick all")
+                person.press(ButtonY);
+            i64 counted = 0, now = 0;
+            for (auto& row : app.snapshot().all) {
+                if (row.tab == 1 && row.ticked) {
+                    counted = std::max(counted, row.afterBytes + row.marginBytes);
+                    now = std::max(now, row.nowBytes);
+                }
+            }
+            i64 copyBytes = (i64)readWhole(games + "/a small copy.nsp").size(), dlcBytes = (i64)readWhole(from + "/dlc.nsp").size();
+            std::string sizes = "counted " + formatSize(counted) + ", now " + formatSize(now) + ", the copy " + formatSize(copyBytes) + ", the DLC " + formatSize(dlcBytes);
+            i64 room = counted + (64 << 10);
+            if (fat32) {
+                _putenv_s("HBP_TEST_LARGEST_FILE", std::to_string(room).c_str());
+            } else {
+                console.setFree(Storage::Sd, roomToKeepOn(console.totalBytes(Storage::Sd)) + room);
+                _putenv_s("HBP_TEST_FREE_SPACE", std::to_string(RoomToKeep + room).c_str());
+            }
+            person.press(ButtonX);
+            person.waitFor([&] { return !app.snapshot().dialog.empty(); }, 60);
+            std::string asked = app.snapshot().dialog + ": " + app.snapshot().dialogText;
+            bool going = app.snapshot().dialog.find("this game?") != std::string::npos;
+            person.press(ButtonA);
+            person.waitUntilIdle();
+            person.shot(fat32 ? "dlcfile_small_copy_fat32" : "dlcfile_small_copy_nearly_full");
+            outcome = app.snapshot().resultsTitle;
+            for (auto& line : app.snapshot().results)
+                outcome += " | " + line;
+            _putenv_s("HBP_TEST_LARGEST_FILE", "");
+            _putenv_s("HBP_TEST_FREE_SPACE", "");
+            report("off, " + where + ", a DLC that compresses well beside a smaller copy counts no more than both together, so its file is made",
+                   counted > 0 && copyBytes < dlcBytes && going && wentThrough(outcome) && savedHeld() == std::vector<std::vector<u64>>{{dlc}, {smallDlc}},
+                   sizes + "; " + asked + " / " + outcome + "; " + savedSaid());
+        }
+
         // The same before its first look, with a copy an older version made, which isn't known to stay as it is until then: the copy still
         // doesn't count, and the rest counts an eighth more, so X asks to go on rather than warn that the card is nearly full.
         fresh();
