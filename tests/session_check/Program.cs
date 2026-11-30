@@ -105,6 +105,7 @@ internal static class Program
         for (int i = 1; i <= steps; i++)
         {
             s_ticksTouched = false;
+            s_touched.Clear();
             string did = Step(session, random, ref jobs);
             WaitUntilIdle(session);
             bool compressingNow = session.Settings.Get("--nocompress") != "1";
@@ -261,6 +262,18 @@ internal static class Program
             string got = Help.PlainReason(failure, "The info button says what.");
             Report($"\"{failure[..Math.Min(50, failure.Length)]}...\" says \"{said}\"", got == said, $"says \"{got}\"");
         }
+        // A DLC that stops its game's file makes the game one that can't be used only when what stopped it says so: damage, the keys or its
+        // ticket. A disk that stops giving it may go another way next time. As cantBeUsed on the Switch (app_test's plain words).
+        (string failure, bool cant)[] dlcFailures =
+        [
+            ("Its DLC 0100ABCD12341001 in 'dlc.nsp': Program section 0: hash check failed at offset 0x10000. The file is damaged", true),
+            ("Its DLC 0100ABCD12341001 in 'dlc.nsp': 0100ABCD12341001 needs a title key, and its ticket isn't there", true),
+            ("Its DLC 0100ABCD12341001 in 'dlc.nsp': The specified network name is no longer available.", false),
+            ("Its DLC 0100ABCD12341001 in 'dlc.nsp': The process cannot access the file because another process has locked a portion of the file.", false),
+        ];
+        foreach (var (failure, cant) in dlcFailures)
+            Report($"a DLC that stopped its game's file with \"{failure[(failure.IndexOf("': ", StringComparison.Ordinal) + 3)..]}\" {(cant ? "can't be used" : "may go another way")}",
+                Help.CantBeUsed(failure) == cant);
         CheckSendingWhileShown();
         CheckCopyMarks();
         CheckFileNames();
@@ -596,21 +609,23 @@ internal static class Program
                 if (rows.Length == 0)
                     return "nothing to tick";
                 var row = rows[random.Next(rows.Length)];
-                s_ticksTouched = true;
+                s_touched.Add(row.Key);
                 session.Toggle(row);
                 return $"ticked or unticked {row.Name}";
             case 5:
-                // Tick all, Untick all, or Worth it only, which hands ticking back to the app.
-                s_ticksTouched = true;
+                // Tick all or Untick all, on the games shown, or Worth it only, which hands ticking back to the app.
                 switch (random.Next(3))
                 {
                     case 0:
+                        s_touched.UnionWith(rows.Select(r => r.Key));
                         session.SelectAll(true);
                         return "ticked all";
                     case 1:
+                        s_touched.UnionWith(rows.Select(r => r.Key));
                         session.SelectAll(false);
                         return "unticked all";
                     default:
+                        s_ticksTouched = true;
                         return session.TickWorthIt() ? "ticked only what's worth it" : "no Worth it only, as compression is off";
                 }
             case 6:
@@ -1596,6 +1611,82 @@ internal static class Program
                 listed is null ? "no row" : $"{listed.State}, {(listed.Selected ? "ticked" : "unticked")}, {listed.Failure}");
             Close(checking);
 
+            // A game ticked by hand whose DLC can't go into its file as the disk it's on stops giving it, as a drive pulled out does, isn't
+            // damaged: it keeps its tick for Compress to try again. One whose DLC is found damaged loses it, and Game and DLC in one file turned
+            // off, as its row says to, makes it to do again, with its tick back.
+            string? patchDlc = s_inputs.FirstOrDefault(p => Path.GetFileName(p) == "dlc.nsp");
+            string? dlcBase = s_inputs.FirstOrDefault(p => Path.GetFileName(p) == "base.nsp");
+            if (dlcBase is not null && patchDlc is not null)
+            {
+                var withDlc = Open([dlcBase, patchDlc], "--minsaving=Off", "--measure=0");
+                TitleRow? Game() => Everything(withDlc).FirstOrDefault();
+                string DlcSaid(TitleRow? row) => row is null ? "no row"
+                    : $"{Everything(withDlc).Length} rows; {row.State}, {(row.Selected ? "ticked" : "unticked")}, {(row.Failure is { } failure ? Help.PlainReason(failure, null) : "")}";
+                if (Game() is { } given)
+                {
+                    withDlc.Toggle(given);
+                    withDlc.Toggle(Game()!);
+                }
+                TitleRow? Compressed(string problem)
+                {
+                    Environment.SetEnvironmentVariable("HACBREWPACKLZ_TEST_PROBLEM", problem);
+                    withDlc.Compress();
+                    WaitUntilIdle(withDlc);
+                    Environment.SetEnvironmentVariable("HACBREWPACKLZ_TEST_PROBLEM", null);
+                    withDlc.BackToList();
+                    return Game();
+                }
+                var unreadable = Compressed("dlc unreadable");
+                Report("ticks stay yours: a game whose DLC its disk stopped giving keeps its tick", unreadable is { State: RowState.Failed, Selected: true, ChosenByHand: true }
+                    && (unreadable.Failure ?? "").StartsWith("Its DLC", StringComparison.Ordinal), DlcSaid(unreadable));
+                var damagedDlc = Compressed("dlc damaged");
+                Report("and one whose DLC is found damaged loses it, saying to turn off Game and DLC in one file", damagedDlc is { State: RowState.Failed, Selected: false }
+                    && Help.PlainReason(damagedDlc.Failure ?? "", null).StartsWith("A DLC is damaged", StringComparison.Ordinal), DlcSaid(damagedDlc));
+                Set(withDlc, "--separatedlc", "1");
+                WaitUntilIdle(withDlc);
+                var apart = Game();
+                Report("and with that turned off, it's to do again, with its tick back", apart is { State: RowState.Ready, Selected: true, Failure: null }, DlcSaid(apart));
+                Close(withDlc);
+            }
+            else
+            {
+                Console.WriteLine("skipped: a game whose DLC fails, as the patch test's base.nsp and dlc.nsp aren't among the games");
+            }
+
+            // A game folder ticked on a list that's the person's stays ticked when a newer copy of it is added, which is then the one listed.
+            string? folderGame = s_inputs.FirstOrDefault(p => Path.GetFileName(p) == "0100abcd56780000.nsp");
+            if (folderGame is not null)
+            {
+                string folders = Path.Combine(folder, "folders");
+                if (Directory.Exists(folders))
+                    Directory.Delete(folders, true);
+                Directory.CreateDirectory(folders);
+                Ui.Sink = new QuietSink();
+                string older;
+                using (var set = TitleSet.Load([folderGame], s_keyset!))
+                    older = new TitleExtractor(Options.Parse(["--outdir", folders])).Run(set.Jobs[0], set).path;
+                string newer = Path.Combine(folders, "Newer copy [v65536]");
+                foreach (string file in Directory.GetFiles(older, "*", SearchOption.AllDirectories))
+                {
+                    string to = Path.Combine(newer, Path.GetRelativePath(older, file));
+                    Directory.CreateDirectory(Path.GetDirectoryName(to)!);
+                    File.Copy(file, to, true);
+                }
+                var newerCopy = Open([older, dlcBase ?? s_inputs[0]], "--minsaving=Off", "--measure=0");
+                TitleRow? FolderRow() => Everything(newerCopy).FirstOrDefault(r => r.IsFolder);
+                var other = Everything(newerCopy).FirstOrDefault(r => !r.IsFolder);
+                if (other is not null)
+                    newerCopy.Toggle(other);
+                bool tickedBefore = FolderRow() is { Selected: true } && newerCopy.Snapshot().TicksYours;
+                newerCopy.AddInputs([newer]);
+                WaitUntilIdle(newerCopy);
+                var now = FolderRow();
+                Report("ticks stay yours: a game folder ticked on a list that's yours stays ticked once a newer copy of it is the one listed",
+                    tickedBefore && now is { Selected: true } && now.Files.Any(f => Path.GetFullPath(f) == Path.GetFullPath(newer)),
+                    $"ticked before {tickedBefore}; {(now is null ? "no folder row" : $"{(now.Selected ? "ticked" : "unticked")}, {string.Join(", ", now.Files.Select(Path.GetFileName))}")}");
+                Close(newerCopy);
+            }
+
             // A compressed copy without its original is under Done, unticked, and nobody has analyzed it: a setting changed doesn't tick it. Ticked
             // by hand there, analyzing To do again, Untick all on To do and the keys not working for a while all leave its tick alone, and the
             // same goes for a game unticked by hand.
@@ -2366,16 +2457,20 @@ internal static class Program
         Report($"{step}: back on the list, what the job compressed is under Done", problems.Count == 0, string.Concat(problems.Take(8).Select(d => "\n      " + d)));
     }
 
-    /// <summary>A step ticked or unticked games, Worth it only included.</summary>
+    /// <summary>A step ticked or unticked games it can't name one by one: Worth it only, or what has no update.</summary>
     private static bool s_ticksTouched;
 
-    /// <summary>While the list's ticks are the person's, a step that doesn't tick or untick anything changes no tick, but for a game still waiting
-    /// for its first look, which that look decides, one a job has done, and one that can't be used any more.</summary>
+    /// <summary>The games a step ticked or unticked: the one toggled, or those shown for Tick all and Untick all.</summary>
+    private static readonly HashSet<string> s_touched = [];
+
+    /// <summary>While the list's ticks are the person's, no tick changes but those the step ticked or unticked, a game's still waiting for its
+    /// first look, which that look decides, and one that can't be used any more, which loses it. A game a job has done keeps its tick on the PC,
+    /// for Send to Switch.</summary>
     private static void CheckHeld(Dictionary<string, TitleRow> before, TitleRow[] now, string step)
     {
-        var changed = now.Where(r => before.TryGetValue(r.Key, out var was) && was.Selected != r.Selected
-            && !(was.Estimate is null && !was.Yours && !was.ChosenByHand) && r.State != RowState.Done
-            && !(r.State == RowState.Failed && Help.CantBeUsed(r.Failure ?? ""))).ToList();
+        var changed = now.Where(r => before.TryGetValue(r.Key, out var was) && was.Selected != r.Selected && !s_touched.Contains(r.Key)
+            && !(was.Estimate is null && !was.Yours && !was.ChosenByHand && r.Estimate is not null)
+            && !(!r.Selected && r.State == RowState.Failed && Help.CantBeUsed(r.Failure ?? ""))).ToList();
         Report($"{step}: the ticks are yours, and none changed by itself", changed.Count == 0,
             string.Join("; ", changed.Take(8).Select(r => $"'{r.Name}' {(r.Selected ? "ticked" : "unticked")} ({r.DetailWithEstimate})")));
     }

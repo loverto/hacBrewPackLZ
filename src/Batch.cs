@@ -449,6 +449,11 @@ internal sealed class TitleConverter
             {
                 try
                 {
+                    // For the tests, a DLC found damaged as it goes into its game's file, or one the disk it's on stops giving.
+                    if (title != job && ProblemReports.TestProblem is "dlc damaged" or "dlc unreadable")
+                        throw ProblemReports.TestProblem == "dlc damaged"
+                            ? new ToolException("Its game data: hash check failed at offset 0x10000. The file is damaged, for the tests")
+                            : new IOException("The specified network name is no longer available, for the tests.");
                     WriteTitle(nsp, title);
                 }
                 catch (Exception e) when (title != job && IsDlcFailure(e))
