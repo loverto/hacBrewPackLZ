@@ -871,6 +871,9 @@ internal sealed class Session : IUiSink, IDisposable
         bool decidesSelection = flag is "--minsaving";
         lock (_gate)
         {
+            // A game whose DLC stopped its file, which its row says to turn this off for, is to do again, with the tick that took away.
+            if (flag == "--separatedlc")
+                ReopenLocked(failure => failure.StartsWith("Its DLC", StringComparison.Ordinal));
             if (!decidesSelection)
             {
                 // What a job came to doesn't hold with the new option, so its view goes too.
@@ -959,7 +962,14 @@ internal sealed class Session : IUiSink, IDisposable
     {
         _keyset = null;
         _reloadNeeded = true;
-        static TitleRow Reopened(TitleRow r) => r.State == RowState.Failed && Help.KeysCantOpen(r.Failure ?? "")
+        ReopenLocked(Help.KeysCantOpen);
+    }
+
+    /// <summary>Games that failed for a reason that may have gone are to do again, with the tick the failure took away, off the list for now
+    /// too.</summary>
+    private void ReopenLocked(Func<string, bool> failedFor)
+    {
+        TitleRow Reopened(TitleRow r) => r.State == RowState.Failed && failedFor(r.Failure ?? "")
             ? r with { State = RowState.Ready, Failure = null, Selected = r.Selected || r.LostTick, LostTick = false } : r;
         _rows = _rows.Select(Reopened).ToList();
         _heldTicks = _heldTicks.ToDictionary(h => h.Key, h => Reopened(h.Value));
@@ -2132,6 +2142,9 @@ internal sealed class Session : IUiSink, IDisposable
                 var row = new TitleRow(key, folder.Name, detail, folder.Bytes, [folder.Path]) { IsFolder = true, Icon = folder.Icon, Notes = copyNotes };
                 if (previous.TryGetValue(key, out var known))
                     row = known with { Name = row.Name, Detail = row.Detail, InputBytes = row.InputBytes, Icon = row.Icon, Notes = row.Notes, Smaller = row.Smaller };
+                // Another copy of the game folder was the one listed, and this newer one is now: it's the same game, with the tick that one had.
+                else if (ordered.Skip(1).Select(o => o.Key).FirstOrDefault(previous.ContainsKey) is { } was && previous.Remove(was, out var before))
+                    row = row with { Selected = before.Selected, ChosenByHand = before.ChosenByHand, Yours = before.Yours, LostTick = before.LostTick };
                 else
                     row = WithKeptTickLocked(row);
                 _rows.Add(row);

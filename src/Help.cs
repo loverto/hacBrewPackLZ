@@ -103,6 +103,10 @@ internal static class Help
     /// its tick, whoever gave it. Trouble with the disk, the room or memory may go another way next time. As cantBeUsed on the Switch.</summary>
     public static bool CantBeUsed(string failure)
     {
+        // A DLC that stops its game's file says why after its name (TitleConverter.DlcFailed), and only that decides it: a disk that stops giving
+        // it may go another way next time.
+        if (failure.StartsWith("Its DLC", StringComparison.Ordinal) && failure.IndexOf("': ", StringComparison.Ordinal) is int at and >= 0)
+            return CantBeUsed(failure[(at + 3)..]);
         string plain = PlainReason(failure, null);
         bool Has(string text) => plain.Contains(text, StringComparison.Ordinal);
         return !Has("SD card") && (Has("amaged") || Has("keys") || Has("ticket") || Has("different copy") || Has("needs the"));
