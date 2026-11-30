@@ -90,9 +90,11 @@ bool App::tickAll(bool ticked) {
 
 /// A game ticked or unticked by hand makes the ticks on its list the person's (Row::yours), Installed games and Game files each on their own.
 /// A game still waiting for its first look, that nobody ticked or unticked, only has a placeholder tick: its first look decides it, and then
-/// it's held too (Row::yoursAfterLook). Y then offers Worth it only, which hands the list back. The first time after the app opens that this
-/// stops a game being ticked by itself, as one is still waiting to be read in full, a note says so, with Worth it only drawn as Y is at the
-/// bottom. Not with compression off, when Y has no Worth it only. True if it's said.
+/// it's held too (Row::yoursAfterLook). One hidden under 1 MB that was never looked at turns up later, so it's unticked, as one that comes
+/// onto the list afterwards is (bringIn). Y then offers Worth it only, which hands the list back. The first time after the app opens that this
+/// stops a game being ticked by itself, a note says so, with Worth it only drawn as Y is at the bottom: one whose first look would tick it,
+/// or, measuring with Thorough, one still to be read in full, or whose first look may leave it to be. Not with compression off, when Y has no
+/// Worth it only. True if it's said.
 bool App::takeTicksLocked(const Row* changed) {
     bool wouldTick = false;
     for (auto& row : _rows) {
@@ -101,13 +103,18 @@ bool App::takeTicksLocked(const Row* changed) {
         // While just one game is being done, by the tick it had before, which is put back afterwards.
         auto saved = _savedTicks.find(row.key);
         bool ticked = saved != _savedTicks.end() ? saved->second.first : row.ticked, byHand = saved != _savedTicks.end() ? saved->second.second : row.byHand;
-        bool firstLook = !(_settings.hideSmall && row.tiny) && row.ready && !row.hasEstimate && row.blocked.empty() && row.state == RowState::Ready;
+        bool hidden = _settings.hideSmall && row.tiny;
+        bool firstLook = !hidden && row.ready && !row.hasEstimate && row.blocked.empty() && row.state == RowState::Ready;
         bool waiting = firstLook || (_settings.thorough && unmeasuredLocked(row));
-        wouldTick = wouldTick || (&row != changed && !ticked && waiting);
-        if (!row.hasEstimate && !byHand && (row.state == RowState::Ready || row.state == RowState::Working))
-            row.yoursAfterLook = true;
-        else
+        wouldTick = wouldTick || (&row != changed && waiting && (!ticked || (_settings.thorough && firstLook && !byHand && !row.byMakers)));
+        if (hidden && !row.hasEstimate && !byHand) {
+            row.ticked = false;
             row.yours = true;
+        } else if (!row.hasEstimate && !byHand && (row.state == RowState::Ready || row.state == RowState::Working)) {
+            row.yoursAfterLook = true;
+        } else {
+            row.yours = true;
+        }
     }
     // Y goes on from where it was once Worth it only has been offered.
     if (!_listYours[_tab] && _settings.compress) {

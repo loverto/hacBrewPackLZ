@@ -377,8 +377,8 @@ private:
         /// Its list's ticks are the person's: a game on it has been ticked or unticked by hand since this one came onto it. Nothing ticks or
         /// unticks it by itself then, and ticked, it's done whatever it saves. Worth it only hands the list back.
         bool yours = false;
-        /// Its list became the person's while it was still waiting for its first look, or it came onto the list after that. Its tick was only
-        /// a placeholder, so that look decides it, and then it's yours.
+        /// Its list became the person's while it was still waiting for its first look. Its tick was only a placeholder, so that look decides it,
+        /// and then it's yours. One that comes onto the list after that comes unticked and yours.
         bool yoursAfterLook = false;
         /// Ticked as the person's while it was to do, and then found not worth it: it stays in To do, where X does it.
         bool heldToDo = false;

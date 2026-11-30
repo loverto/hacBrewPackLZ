@@ -224,8 +224,9 @@ void App::bringIn(Row row, std::map<std::string, Row>* previous) {
             _heldTicks.erase(held);
             carried = true;
         } else if (_listYours[row.tab]) {
-            // Coming onto a list that's the person's, its tick is only a placeholder until its first look.
-            row.yoursAfterLook = true;
+            // Coming onto a list that's the person's, it comes unticked, and the list holds it so until it's ticked by hand or Worth it only.
+            row.ticked = false;
+            row.yours = true;
         }
     }
     if (_hidden.count(row.key))
