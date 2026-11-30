@@ -3209,6 +3209,42 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
                    again.said + "done: " + did + "; " + savedSaid());
         }
 
+        // The same with the other DLC damaged, which comes after the first by its title ID: the first one's file is made, and stays, before the
+        // second fails, so from then on the row is made of that file. The failure is still remembered, as it goes by the file the damaged DLC
+        // is in, and the second DLC's file isn't written and thrown away again.
+        fresh();
+        copyOf(games + "/a copy.nsp", {});
+        {
+            Bytes merged = readWhole(from + "/merged.nsp"), alone = readWhole(from + "/dlc_small.nsp");
+            FileArchive dlcFile(from + "/dlc_small.nsp"), mergedFile(from + "/merged.nsp");
+            const Archive::Entry* biggest = nullptr;
+            for (auto& entry : dlcFile.entries())
+                if (endsWithNoCase(entry.name, ".nca") && (!biggest || entry.size > biggest->size))
+                    biggest = &entry;
+            const Archive::Entry* inMerged = biggest ? mergedFile.find(biggest->name) : nullptr;
+            bool found = inMerged && inMerged->size == biggest->size && inMerged->size > 0x8000 &&
+                         memcmp(&merged[(size_t)inMerged->offset], &alone[(size_t)biggest->offset], (size_t)biggest->size) == 0;
+            report("the second DLC's game data is found in the merged original", found && smallDlc > dlc, format("found %d, %016llx after %016llx", found, (unsigned long long)smallDlc, (unsigned long long)dlc));
+            if (found)
+                merged[(size_t)(inMerged->offset + inMerged->size - 0x2000)] ^= 0xFF;
+            sys::File out(games + "/merged.nsp", sys::File::Mode::Create);
+            out.write(0, merged.data(), merged.size());
+        }
+        settingsWith("installgamefiles=0\ndlcingamefile=0\n");
+        {
+            SimConsole console(consoleHere, keyset);
+            outcome = doTicked(console, 1, "dlcfile_merged_second_damaged");
+        }
+        std::vector<std::string> madeFirst = savedFiles();
+        report("off, with the second DLC damaged, the first one's file is made and stays, and the second fails",
+               outcome.find("damaged") != std::string::npos && madeFirst.size() == 1, outcome + "; " + savedSaid());
+        for (int launch = 2; launch <= 3; launch++) {
+            auto [again, did] = openedAgain(format("dlcfile_merged_second_damaged_%d", launch));
+            report(format("opened a %s time, made of the first DLC's file now, it's still failed and unticked, and doing what's ticked writes nothing", launch == 2 ? "second" : "third"),
+                   again.one && again.state == "Failed" && !again.ticked && again.second == "Damaged: dump or download it again." && did.empty() && savedFiles() == madeFirst,
+                   again.said + "done: " + did + "; " + savedSaid());
+        }
+
         // With it off, saving beside this tool's copy of the game only gives a DLC a file of its own, and the copy stays as it is, so only that
         // file counts for room. On a nearly full card, and on a FAT32 drive that can't hold a file as big as the copy, the DLC's file is made,
         // with no warning and no refusal for the whole game's size. HBP_TEST_LARGEST_FILE stands in for FAT32's 4 GB, scaled to these games.
