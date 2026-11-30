@@ -677,6 +677,9 @@ internal sealed partial class Tui
         // Handed back some other way, as by a list left with no games, T goes on from where it was before the list became the person's.
         if (!s.TicksYours && _tickSkipped >= 0)
             (_tickStep, _tickSkipped) = (_tickSkipped, -1);
+        // On a list whose ticks are the person's it's Worth it only, as the note says, compression turned on since included, as on Android.
+        if (s.TicksYours && s.WorthItChanges)
+            return TickAction.WorthIt;
         int count = Compressing ? 3 : 2;
         for (int i = 0; i < count; i++)
         {
@@ -1196,7 +1199,8 @@ internal sealed partial class Tui
         }
         if (s.Rows.Length > 0 && !s.Rows.Any(r => r.Selected))
             return Done(Flow(width, 0, Words("Nothing is ticked", Sgr.Strong),
-                Words(NotSureCount(s) is var notSure && notSure > 0 ? $"{Games(notSure)} not sure yet may save more: tick one, or let Thorough analysis read them" : "Space ticks the game the pointer's on", Sgr.Dim)));
+                Words(NotSureCount(s) is var notSure && notSure > 0 ? $"{Games(notSure)} not sure yet may save more: tick one{(s.TicksYours ? "" : ", or let Thorough analysis read them")}"
+                    : "Space ticks the game the pointer's on", Sgr.Dim)));
         if (s.Summary is not null)
             return Done(Flow(width, 0, Words(s.Summary, Sgr.For(s.SummaryLevel))));
         if (s.Rows.Length > 0)
