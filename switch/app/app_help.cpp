@@ -41,7 +41,8 @@ const HelpTopic HelpTopics[] = {
     {"Why some games barely shrink",
      "Many newer games are already packed tightly, or keep most of their data where compression doesn't reach. Each game's saving "
      "is worked out before anything's done. One a first look isn't sure of may save more: Thorough analysis reads every game in "
-     "full by itself while the app is open, those first, and ticks the ones worth it. One that saves less than the minimum saving, "
+     "full by itself while the app is open, those first, and ticks the ones worth it, until you tick or untick a game yourself. One that saves less than the "
+     "minimum saving, "
      "in Settings, goes under Done, saying why.",
      "games-that-barely-shrink"},
     {"Installing from a PC or phone",

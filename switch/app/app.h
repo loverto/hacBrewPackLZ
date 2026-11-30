@@ -481,8 +481,8 @@ private:
         /// Sending problems has been asked about: on the welcome, or the once, for whoever had the welcome before that was on it.
         bool problemsAsked = false;
         /// After its quick first look at each game, analysis goes on to read every game in full, writing nothing, while the app is open, the
-        /// games it could change the answer for first, so every figure ends up exact, ticking the ones worth it. Off, games a first look
-        /// can't vouch for stay unticked.
+        /// games it could change the answer for first, so every figure ends up exact, ticking the ones worth it until the list's ticks are the
+        /// person's. Off, games a first look can't vouch for stay unticked.
         bool thorough = true;
         /// Asked once, after files were first installed and kept, whether to delete them.
         bool deleteAsked = false;

@@ -1347,7 +1347,8 @@ void App::explainMeasuring(int tab) {
         dialog->title = "Measuring for exact figures";
         dialog->paragraphs.push_back("A first look at each game is quick, but only reading all of it says what it saves: to the byte for a game under 1 GB, and "
                                      "within a fraction of a percent for a bigger one. That goes on by itself while the app is open, the games it could change the "
-                                     "answer for first, ticking the ones worth it, and gives way to anything you start. Nothing is written but what it finds.");
+                                     "answer for first, ticking the ones worth it until you tick or untick a game yourself, and gives way to anything you start. Nothing is written "
+                                     "but what it finds.");
         if (left > 0)
             dialog->paragraphs.push_back(format("%d %s left on this list, %s of game data, which takes %s at the speed it's reading.", left,
                                                 left == 1 ? "game is" : "games are", formatSize(bytes).c_str(), time.c_str()));
@@ -1369,8 +1370,8 @@ void App::explainMeasuring(int tab) {
                                            "compressed whatever it saves."
                                          : "A first look can't tell what these games save, so they aren't ticked, and compressing leaves them as they are. Ticked by "
                                            "hand, one is compressed whatever it saves.");
-        dialog->paragraphs.push_back("Thorough analysis reads every game in full by itself while the app is open, writing nothing, and ticks the ones worth it. It's "
-                                     "Analysis, in Settings.");
+        dialog->paragraphs.push_back("Thorough analysis reads every game in full by itself while the app is open, writing nothing, and ticks the ones worth it, "
+                                     "until you tick or untick a game yourself. It's Analysis, in Settings.");
         dialog->choices.push_back({"Turn it on", [this] {
             _settings.thorough = true;
             saveSettings();
@@ -2476,7 +2477,7 @@ void App::buildOptions() {
 
     const char* section = "Which games are worth it";
     _options.push_back(minimumSavingOption(section));
-    add(section, "Analysis", "Thorough goes on after its quick first look at each game to read every game in full while the app is open, the games it could change the answer for first, so every figure is exact and the ones worth it are ticked. It gives way to anything you start, and writes nothing but what it finds. Quick stops at the first look, and games it can't vouch for stay unticked.",
+    add(section, "Analysis", "Thorough goes on after its quick first look at each game to read every game in full while the app is open, the games it could change the answer for first, so every figure is exact and the ones worth it are ticked, until you tick or untick a game yourself. It gives way to anything you start, and writes nothing but what it finds. Quick stops at the first look, and games it can't vouch for stay unticked.",
         [this] { return _settings.thorough ? std::string("Thorough") : std::string("Quick"); }, [this](int) {
             _settings.thorough = !_settings.thorough;
             saveSettings();

@@ -108,7 +108,7 @@ internal static class OptionCatalog
             CommandHelp = "Skip titles that would save less than this percentage. Each one is analyzed first. Default off",
         },
         new("--measure", "Thorough analysis", OptionKind.Toggle, OptionUse.Convert,
-            "On, analyzing goes on after its quick first look at each game to read every game in full, writing nothing, the ones it could change the answer for first, so every figure is exact and the ones worth it are ticked. The list can be used meanwhile, and compressing or anything else stops it. Off, games a first look can't vouch for stay unticked.")
+            "On, analyzing goes on after its quick first look at each game to read every game in full, writing nothing, the ones it could change the answer for first, so every figure is exact and the ones worth it are ticked, until you tick or untick a game yourself. The list can be used meanwhile, and compressing or anything else stops it. Off, games a first look can't vouch for stay unticked.")
         {
             Default = "1", DefaultApplies = true,
             Brief = "Reads every game in full for exact figures",
