@@ -99,6 +99,15 @@ internal static class Help
             : whereItSays is null ? "Something went wrong." : $"Something went wrong. {whereItSays}";
     }
 
+    /// <summary>The game itself can't be done as it is: it's damaged, an update isn't for it, or the keys or its ticket can't open it, so it loses
+    /// its tick, whoever gave it. Trouble with the disk, the room or memory may go another way next time. As cantBeUsed on the Switch.</summary>
+    public static bool CantBeUsed(string failure)
+    {
+        string plain = PlainReason(failure, null);
+        bool Has(string text) => plain.Contains(text, StringComparison.Ordinal);
+        return !Has("SD card") && (Has("amaged") || Has("keys") || Has("ticket") || Has("different copy") || Has("needs the"));
+    }
+
     /// <summary>What the file system's own error code (2002-NNNN) in a failure means, where nothing in its words says: each number, or range of
     /// them, as the system's list of them has it. The first code with a meaning goes; null if there's none. As plainForFileSystemCode on the
     /// Switch.</summary>
