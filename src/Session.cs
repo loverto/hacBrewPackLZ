@@ -870,8 +870,9 @@ internal sealed class Session : IUiSink, IDisposable
         bool decidesSelection = flag is "--minsaving";
         lock (_gate)
         {
-            // A game whose DLC stopped its file, which its row says to turn this off for, is to do again, with the tick that took away.
-            if (flag == "--separatedlc")
+            // A game whose DLC stopped its file, which its row says to turn this off for, is to do again, with the tick that took away. Turning it
+            // on doesn't mend the DLC, so nothing is tried again then, as on the Switch.
+            if (flag == "--separatedlc" && Settings.Get("--separatedlc") == "1")
                 ReopenLocked(failure => failure.StartsWith("Its DLC", StringComparison.Ordinal));
             if (!decidesSelection)
             {

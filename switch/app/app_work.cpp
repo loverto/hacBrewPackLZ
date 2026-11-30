@@ -1330,8 +1330,11 @@ void App::compress(const std::vector<std::string>& keys) {
             } else if (state == RowState::Failed) {
                 found->message = result.message;
                 // A game that can't be done at all loses its tick. Anything else, such as a full or busy card, may go another way, so it stays
-                // ticked for X to try again.
-                if (cantBeUsed(result.message))
+                // ticked for X to try again. What it had on the list, rather than for doing just this game, is kept for if that's mended.
+                bool cant = cantBeUsed(result.message);
+                auto lent = _savedTicks.find(found->key);
+                found->lostTick = cant && ((lent != _savedTicks.end() ? lent->second.first : found->ticked) || found->lostTick);
+                if (cant)
                     found->ticked = false;
                 // A game still waiting for its first look when the list became the person's, which the job took, keeps the tick it failed
                 // with as theirs, as any game whose job failed on a list that's theirs does, whether or not that look came first.

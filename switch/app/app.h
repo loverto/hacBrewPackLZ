@@ -382,6 +382,8 @@ private:
         bool yoursAfterLook = false;
         /// Ticked as the person's while it was to do, and then found not worth it: it stays in To do, where X does it.
         bool heldToDo = false;
+        /// It lost its tick as it couldn't be done. If a damaged DLC did that, turning Game and DLC in one file off gives it back.
+        bool lostTick = false;
         /// Its tick is the person's, as they gave it or as their list's.
         bool chosen() const { return byHand || yours; }
         bool hasEstimate = false;
@@ -1726,6 +1728,7 @@ private:
     /// The person's ticks of games off the list for now, by gameOf, to give back when they come back.
     struct HeldTick {
         bool ticked, byHand, yours, yoursAfterLook, heldToDo;
+        bool lostTick = false;
     };
     std::map<std::string, HeldTick> _heldTicks;
     double _focusShown = 0;

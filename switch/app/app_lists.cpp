@@ -206,6 +206,7 @@ void App::bringIn(Row row, std::map<std::string, Row>* previous) {
             row.yours = before->second.yours;
             row.yoursAfterLook = before->second.yoursAfterLook;
             row.heldToDo = heldToDo = before->second.heldToDo;
+            row.lostTick = before->second.lostTick;
             row.state = before->second.state;
             row.message = before->second.message;
             row.freed = before->second.freed;
@@ -221,6 +222,7 @@ void App::bringIn(Row row, std::map<std::string, Row>* previous) {
             row.yours = held->second.yours;
             row.yoursAfterLook = held->second.yoursAfterLook;
             row.heldToDo = heldToDo = held->second.heldToDo;
+            row.lostTick = held->second.lostTick;
             _heldTicks.erase(held);
             carried = true;
         } else if (_listYours[row.tab]) {
@@ -256,7 +258,7 @@ std::string App::gameOf(const Row& row) {
 
 void App::keepTickLocked(const Row& row) {
     if (row.chosen() || row.yoursAfterLook)
-        _heldTicks[gameOf(row)] = HeldTick{row.ticked, row.byHand, row.yours, row.yoursAfterLook, row.heldToDo};
+        _heldTicks[gameOf(row)] = HeldTick{row.ticked, row.byHand, row.yours, row.yoursAfterLook, row.heldToDo, row.lostTick};
 }
 
 // -------------------------------------------------------------------------------------------------------------------

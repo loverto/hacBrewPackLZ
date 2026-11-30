@@ -2768,6 +2768,56 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         Listed triedAgain = openedAgain("dlcfile_damaged_off").first;
         report("and with Game and DLC in one file off, it's to do again", triedAgain.one && triedAgain.state != "Failed" && triedAgain.ticked, triedAgain.said);
 
+        // The same turned off in the app, with the game ticked by hand: it's to do again straight away, with the tick its damaged DLC took. Turned
+        // on again, it's failed again, as that doesn't mend the DLC, so X writes nothing.
+        sys::removeTree(saved);
+        settingsWith("installgamefiles=0\n");
+        {
+            SimConsole console(consoleHere, keyset);
+            HostPlatform platform(root, keys, &console);
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            person.waitUntilIdle();
+            goToTab(person, app, 1);
+            person.waitUntilIdle();
+            person.settle();
+            if (gameIn(app.snapshot()).ticked)
+                person.press(ButtonA);
+            person.press(ButtonA);
+            bool byHand = gameIn(app.snapshot()).ticked;
+            person.press(ButtonX);
+            person.waitFor([&] { return !app.snapshot().dialog.empty(); }, 60);
+            person.press(ButtonA);
+            person.waitUntilIdle();
+            if (app.snapshot().screen == "Results")
+                person.press(ButtonA);
+            person.settle();
+            Listed failed = gameIn(app.snapshot());
+            auto turn = [&] {
+                goToOption(person, app, "Game and DLC in one file");
+                person.press(ButtonA);
+                person.waitUntilIdle();
+                person.settle();
+                return gameIn(app.snapshot());
+            };
+            Listed off = turn();
+            person.shot("dlcfile_damaged_turned_off");
+            report("turned off in the app, a game its damaged DLC stopped, ticked by hand, is to do again straight away, with its tick back",
+                   byHand && failed.state == "Failed" && !failed.ticked && failed.second == damagedSaid && off.one && off.state != "Failed" && off.ticked,
+                   failed.said + "then " + off.said);
+            Listed on = turn();
+            person.press(ButtonB);
+            person.settle();
+            person.press(ButtonX);
+            person.settle();
+            if (!app.snapshot().dialog.empty())
+                person.press(ButtonA);
+            person.waitUntilIdle();
+            report("and turned on again, it's failed and unticked again, and doing what's ticked writes nothing",
+                   on.one && on.state == "Failed" && !on.ticked && on.second == damagedSaid && savedFiles().empty(), on.said + savedSaid());
+        }
+
         // The same for DLC without their game, which go into one file: the damaged one is the first in it, so it's just damaged.
         fresh();
         copyTo(from + "/dlc_small.nsp", games + "/dlc_small.nsp");

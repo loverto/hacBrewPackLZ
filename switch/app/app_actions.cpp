@@ -74,6 +74,7 @@ int App::shownIndexOf(const std::string& key) {
 void App::tickByHandLocked(Row& row, bool ticked) {
     row.ticked = ticked;
     row.byHand = true;
+    row.lostTick = false;
     _savedTicks.erase(row.key);
 }
 
@@ -2524,6 +2525,16 @@ void App::buildOptions() {
             saveSettings();
             // Which copy of a game is used, and what's left to do with it, depend on it.
             sys::Lock lock(_mutex);
+            // Turned off, as its row says to, a game a damaged DLC stopped is to do again, with the tick that took away, as on the PC. Turning it
+            // on doesn't mend the DLC, so nothing is tried again then, which would only write the game for nothing.
+            for (auto& row : _rows) {
+                if (!_settings.dlcInGameFile && row.state == RowState::Failed && row.message.rfind("Its DLC", 0) == 0) {
+                    row.state = RowState::Ready;
+                    row.message.clear();
+                    row.ticked = row.ticked || row.lostTick;
+                    row.lostTick = false;
+                }
+            }
             if (_scanned[TabFiles])
                 showIndexRowsLocked(_listedPaths, true);
         });
