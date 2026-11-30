@@ -5543,14 +5543,14 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             report("ticks: the list looked for again keeps whose ticks they are, and games measured afterwards aren't ticked",
                    measuredMore && tickedOn(app, 1) == held, format("measured %d more; ticked ", measuredMore) + listOf(tickedOn(app, 1)) + "; held " + listOf(held));
 
-            // A game that comes onto the list afterwards is judged as before: its first look finds it worth it, so it's ticked.
+            // A game that comes onto the list afterwards is decided by its first look, which finds it worth it, so it's ticked, and then the list holds it.
             std::string added = makeGame(Many);
             chooseInMenu(person, app, "Refresh the list");
             bool looked = person.waitFor([&] { return fullRow(app, 1, added).hasEstimate; }, 120);
             std::set<std::string> withAdded = held;
             withAdded.insert(added);
-            report("ticks: a game that comes onto the list later is ticked by itself, and the rest stay as they were", looked && tickedOn(app, 1) == withAdded,
-                   format("looked at %d; ticked ", looked) + listOf(tickedOn(app, 1)));
+            report("ticks: a game that comes onto the list later is ticked as its first look says and then held, and the rest stay as they were",
+                   looked && tickedOn(app, 1) == withAdded && fullRow(app, 1, added).yours, format("looked at %d, yours %d; ticked ", looked, fullRow(app, 1, added).yours) + listOf(tickedOn(app, 1)));
         }
     };
 
@@ -6597,13 +6597,15 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
 
         // A first look at each, then each answer made into one that can't vouch for it, and the list found again from nothing, slowly: the
         // games that come onto it after it's become yours, while it's still coming up the first time, are held as their first look left them,
-        // and measuring finds them worth it without ticking them.
+        // and measuring finds them worth it without ticking them. One more is set aside, as on a USB drive taken out, until the list has come up.
         sys::removeTree(ticksFolders);
-        std::string slow = root + "/sd/ticks more slow";
+        std::string slow = root + "/sd/ticks more slow", aside = root + "/sd/ticks late aside";
         sys::removeTree(slow);
+        sys::removeTree(aside);
         std::vector<std::string> many;
         for (int i = 0; i < 32; i++)
             many.push_back(ticksGame(slow, 40 + i, 2u << 20, true));
+        std::string late = ticksGame(slow, 72, 2u << 20, true);
         auto slowSettings = [&](const std::string& more) {
             ticksSettings(more);
             std::string text = readText(root + "/data/settings.txt");
@@ -6625,6 +6627,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             f[6] = 0;
         });
         forgetIndex(root);
+        sys::renameFile(slow + "/" + late, aside);
         {
             slowSettings("measureall=1\n");
             _putenv_s("HBP_TEST_SLOW_LIST_MS", "150");
@@ -6657,8 +6660,21 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             report("ticks: games that come onto the list after it's yours, while it's still coming up the first time, aren't ticked by measuring later",
                    some && still && shownThen < many.size() && cameUp && measured && notHeld.empty() && ticked == std::set<std::string>{first},
                    format("%d shown then, came up %d, %d measured since; ", (int)shownThen, cameUp, measuredOn(app, 1) - measuredThen) + notHeld + "ticked " + listOf(ticked));
+
+            // The one set aside, put back once the list has come up, comes onto it later, as from a USB drive or new files found: held as its
+            // first look leaves it, it isn't ticked by measuring either.
+            sys::renameFile(aside, slow + "/" + late);
+            chooseInMenu(person, app, "Refresh the list");
+            bool lateMeasured = person.waitFor([&] { return fullRow(app, 1, late).measured; }, 120);
+            person.settle();
+            App::FullRow lateRow = fullRow(app, 1, late);
+            ticked = tickedOn(app, 1);
+            report("ticks: a game that comes onto the list once it's yours and has come up isn't ticked by measuring later either",
+                   lateMeasured && lateRow.inToDo && lateRow.yours && !lateRow.ticked && ticked == std::set<std::string>{first},
+                   format("measured %d, to do %d, yours %d; ", lateMeasured, lateRow.inToDo, lateRow.yours) + lateRow.second + "; ticked " + listOf(ticked));
         }
         sys::removeTree(slow);
+        sys::removeTree(aside);
 
         // Game files shown as they were last time while their folders are looked through again, slowly: the first by name doesn't compress,
         // and the two after it do, so one of those is at the top. A on it makes the list the person's, and once the list has come up, the
