@@ -672,6 +672,7 @@ def check_ticks(keys, work, settings, source, more):
         noted = wait_until(lambda: all(any(said in r for r in foot(console)) for said in TICKS_NOTE), 3)
         report('ticking a game while others are still to be read in full says so on the line above the keys', noted and ticked(console) == 3,
                ' / '.join(foot(console)))
+        report('below the next step, which stays', any(chip('C', 'Compress 3 games') in r for r in foot(console)[:1]), ' / '.join(foot(console)))
         frames = open(log, encoding='utf-8', newline='\n').read() if os.path.exists(log) else ''
         report('with Worth it only after T, drawn as the keys are: coloured, not boxed', re.search(r'\x1b\[1;38;5;80m T \x1b\[0m Worth it only', frames) is not None,
                repr(frames[frames.rfind('Worth it only') - 80:frames.rfind('Worth it only') + 20]) if 'Worth it only' in frames else 'not drawn')
@@ -688,6 +689,14 @@ def check_ticks(keys, work, settings, source, more):
         none_cut(console, 'the note at 80 columns')
         time.sleep(0.5)
         console.shot('home_ticks_note_80')
+        # Too narrow for T, Worth it only and the rest on one row: the rest goes on the next, and nothing is cut.
+        narrow = resize_to_columns(console, 36, 560)
+        time.sleep(0.5)
+        said = foot(console)
+        report('in a window 36 columns wide, all of the note shows', narrow and all(any(part in r for r in said) for part in
+               ('Nothing else gets ticked', chip('T', 'Worth it only'), 'turns that back on.')), f'{console.size()}: ' + ' / '.join(said))
+        none_cut(console, 'the note at 36 columns')
+        console.shot('home_ticks_note_narrow')
         console.resize(1000, 560)
         time.sleep(0.5)
 
