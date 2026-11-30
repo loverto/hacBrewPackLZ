@@ -724,6 +724,16 @@ def check_ticks(keys, work, settings, source, more):
             says = tick_key_says(console)
             report(f'T for {done} leaves {count} ticked, and then says {next_one}', changed and says == next_one, f'{ticked(console)} ticked, then {says}')
             close_menu(console)
+
+        # Ticks wait for measuring, which goes on behind the list, so T says to stop measuring first while it does. Esc stops it.
+        console.type('a')
+        measuring = console.wait_for('Measuring', 30)
+        if measuring:
+            console.type('t')
+        report('while games are measured, T says to stop measuring first', measuring and console.wait_for('Stop measuring first', 3), ' / '.join(foot(console)))
+        console.shot('home_t_while_measuring')
+        console.press('esc')
+        wait_until(lambda: not any('Measuring' in r for r in console.rows()), 30)
     finally:
         close(console)
 
@@ -1112,15 +1122,6 @@ def main():
             report('nothing is left half written', not [f for f in os.listdir(work) if f.endswith('.part') or f.endswith('.tmp')], str(os.listdir(work)))
             console.press('enter')
             report('back on the list, the game is still to do', console.wait_for('To do 1', 5) and console.wait_for('Compress 1 game', 3), ' / '.join(console.rows()))
-            # Ticks wait for measuring, so T, which offers Worth it only, says to stop measuring first while it goes on. Esc stops it.
-            console.type('a')
-            measuring = console.wait_for('Measuring', 120)
-            if measuring:
-                console.type('t')
-            report('while a game is measured, T says to stop measuring first', measuring and console.wait_for('Stop measuring first', 3), ' / '.join(console.rows()))
-            console.shot('t_while_measuring')
-            console.press('esc')
-            wait_until(lambda: not any('Measuring' in r for r in console.rows()), 30)
 
         console.type('x')
         report('X clears the list', console.wait_for('Drop game files or folders', 3), ' / '.join(console.rows()))
