@@ -223,8 +223,8 @@ void App::bringIn(Row row, std::map<std::string, Row>* previous) {
             row.heldToDo = heldToDo = held->second.heldToDo;
             _heldTicks.erase(held);
             carried = true;
-        } else if (_listYours[row.tab] && !_cameUp[row.tab]) {
-            // Coming onto a list that's the person's while it's still coming up for the first time, its tick is a placeholder.
+        } else if (_listYours[row.tab]) {
+            // Coming onto a list that's the person's, its tick is only a placeholder until its first look.
             row.yoursAfterLook = true;
         }
     }

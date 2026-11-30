@@ -377,8 +377,8 @@ private:
         /// Its list's ticks are the person's: a game on it has been ticked or unticked by hand since this one came onto it. Nothing ticks or
         /// unticks it by itself then, and ticked, it's done whatever it saves. Worth it only hands the list back.
         bool yours = false;
-        /// Its list became the person's while it was still waiting for its first look, or before the list had come up once since the app
-        /// opened. Its tick was only a placeholder, so that look decides it, and then it's yours.
+        /// Its list became the person's while it was still waiting for its first look, or it came onto the list after that. Its tick was only
+        /// a placeholder, so that look decides it, and then it's yours.
         bool yoursAfterLook = false;
         /// Ticked as the person's while it was to do, and then found not worth it: it stays in To do, where X does it.
         bool heldToDo = false;
@@ -1716,9 +1716,6 @@ private:
     std::map<std::string, std::pair<bool, bool>> _savedTicks;
     /// Each list's ticks are the person's (Row::yours).
     bool _listYours[TabCount] = {false, false};
-    /// Each list has come up once since the app opened. A game that comes onto a list that's the person's before then only has a placeholder
-    /// tick (Row::yoursAfterLook).
-    std::atomic<bool> _cameUp[TabCount] = {{false}, {false}};
     /// The person's ticks of games off the list for now, by gameOf, to give back when they come back.
     struct HeldTick {
         bool ticked, byHand, yours, yoursAfterLook, heldToDo;

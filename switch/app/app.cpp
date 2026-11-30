@@ -422,7 +422,6 @@ void App::start() {
         logLine("The console's services aren't available: " + _platform.consoleProblem());
         _tab = TabFiles;
         _scanned[TabInstalled] = true;
-        _cameUp[TabInstalled] = true;
     }
     if (_keysPath.empty()) {
         _screen = Screen::NoKeys;
@@ -690,7 +689,6 @@ void App::startWhatsDue() {
                 logLine(std::string("Couldn't go through the list: ") + e.what());
             }
             _scanned[tab] = true;
-            _cameUp[tab] = true;
             _scanWanted[tab] = false;
         });
         return;
