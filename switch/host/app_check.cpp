@@ -289,6 +289,9 @@ void Checker::compare(const App::Snapshot& running, const App::Snapshot& fresh, 
     static const char* const tabs[] = {"Installed games", "Game files"};
     std::vector<std::string> differences;
     auto differ = [&](const std::string& what) { differences.push_back(what); };
+    // Whoever's list it is, a game that can't be done isn't left ticked.
+    if (std::string ticked = tickedButCantBeDone(running); !ticked.empty())
+        differ("ticked, but they can't be done: " + ticked);
 
     for (int tab = 0; tab < 2; tab++) {
         // A list that's never been gone to hasn't been read yet.
@@ -308,6 +311,19 @@ void Checker::compare(const App::Snapshot& running, const App::Snapshot& fresh, 
         std::map<std::string, const App::FullRow*> byKey;
         for (auto* row : b)
             byKey[row->key] = row;
+        // A game ticked as the person's and found not worth it stays to do, which a fresh start doesn't know, as ticks aren't kept.
+        std::set<std::string> held;
+        for (auto& row : running.all) {
+            if (row.tab == tab && row.held)
+                held.insert(row.key);
+        }
+        auto drop = [&](std::vector<const App::FullRow*>& rows, int& hidden, const App::Snapshot& s) {
+            rows.erase(std::remove_if(rows.begin(), rows.end(), [&](const App::FullRow* row) { return held.count(row->key) > 0; }), rows.end());
+            for (auto& row : s.all)
+                hidden -= row.tab == tab && !row.visible && held.count(row.key) ? 1 : 0;
+        };
+        drop(a, hiddenA, running);
+        drop(b, hiddenB, fresh);
         // What's been finished since the app opened is under Done, which a fresh start doesn't know about: it finds the original as it was.
         std::set<std::string> doneHere;
         int doneHereHidden = 0;

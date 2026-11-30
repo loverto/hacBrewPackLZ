@@ -456,6 +456,20 @@ private:
 
 inline bool startsWith(const std::string& text, const std::string& start) { return text.compare(0, start.size(), start) == 0; }
 
+/// Games ticked that can't be done, which nothing should leave ticked, whoever's list they're on: one found damaged, or that the keys or its
+/// ticket can't open, going by the plain words its row shows as cantBeUsed goes by them, or one blocked for more than a moment. Empty if none.
+inline std::string tickedButCantBeDone(const App::Snapshot& s) {
+    std::string found;
+    for (auto& row : s.all) {
+        auto says = [&](const char* text) { return row.second.find(text) != std::string::npos; };
+        bool damaged = row.state == "Failed" && !says("SD card") && (says("amaged") || says("keys") || says("ticket") || says("different copy") || says("needs the"));
+        bool passing = startsWith(row.second, "A file wasn't read") || startsWith(row.second, "It's open right now") || startsWith(row.second, "hacBrewPackLZ is open through");
+        if (row.ticked && (damaged || (row.blocked && !passing)))
+            found += (found.empty() ? "" : "; ") + row.name + " (" + row.second + ")";
+    }
+    return found;
+}
+
 inline const App::RowView* rowNamed(const App::Snapshot& snapshot, const std::string& part) {
     for (auto& row : snapshot.rows) {
         if (containsNoCase(row.name, part))
