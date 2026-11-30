@@ -943,7 +943,7 @@ void App::analyzeAgain() {
         for (auto* row : chosenLocked(anyTicked)) {
             _cache.erase(cacheKey(*row));
             _cache.erase(cacheKey(*row) + OneFileFailure);
-            _cache.erase(cacheKey(*row) + DlcFileFailure);
+            _cache.erase(dlcFailureKeyLocked(*row));
             _previousAnswers.erase(cacheKey(*row));
             // It keeps its place until its new answer, rather than the list going by name until every game on it has one.
             if (row->hasEstimate)

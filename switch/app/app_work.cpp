@@ -1321,7 +1321,7 @@ void App::compress(const std::vector<std::string>& keys) {
                 _listChanged = true;
             }
             // Done now, it isn't remembered as damaged any more.
-            if (state == RowState::Done && _cache.erase(cacheKey(*found) + OneFileFailure) + _cache.erase(cacheKey(*found) + DlcFileFailure) > 0)
+            if (state == RowState::Done && _cache.erase(cacheKey(*found) + OneFileFailure) + _cache.erase(dlcFailureKeyLocked(*found)) > 0)
                 saveCacheSoonLocked();
             if (leftOut) {
                 judgeLocked(*found, convertOptions());
@@ -1345,7 +1345,7 @@ void App::compress(const std::vector<std::string>& keys) {
                 bool dlcApart = !_settings.dlcInGameFile && !found->dlcWithoutFile.empty();
                 if (found->tab == TabFiles && (oneFile || dlcApart) && !goesOnConsole(copy) &&
                     (plain.rfind("A DLC is damaged", 0) == 0 || plain == "Damaged: dump or download it again.")) {
-                    _cache[cacheKey(*found) + (oneFile ? OneFileFailure : DlcFileFailure)] = RememberedFailure + result.message;
+                    _cache[oneFile ? cacheKey(*found) + OneFileFailure : dlcFailureKeyLocked(*found)] = RememberedFailure + result.message;
                     saveCacheSoonLocked();
                 }
             } else if (state == RowState::Done && copy.tab == TabInstalled && !frees) {
@@ -2187,12 +2187,15 @@ void App::rename(const std::vector<std::string>& keys) {
                 std::string before = cacheKey(each);
                 each.key = to + each.key.substr(from.size());
                 each.mainFile = to;
-                auto answer = _cache.find(before);
-                if (answer != _cache.end()) {
-                    std::string kept = answer->second;
-                    _cache.erase(answer);
-                    _cache[cacheKey(each)] = kept;
-                    saveCacheSoonLocked();
+                // Its one file found damaged too, or it would be written and thrown away again.
+                for (const char* what : {"", OneFileFailure}) {
+                    auto answer = _cache.find(before + what);
+                    if (answer != _cache.end()) {
+                        std::string kept = answer->second;
+                        _cache.erase(answer);
+                        _cache[cacheKey(each) + what] = kept;
+                        saveCacheSoonLocked();
+                    }
                 }
             }
             if (each.updateFile == from)

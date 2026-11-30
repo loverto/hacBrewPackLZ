@@ -347,6 +347,19 @@ std::string App::cacheKey(const Row& row) const {
     return AnswerGeneration + (_settings.compress ? format("%s|%s|%d|%d", row.key.c_str(), row.fingerprint.c_str(), _settings.level, _settings.blockSize) : format("%s|%s|0|0", row.key.c_str(), row.fingerprint.c_str()));
 }
 
+/// The files the DLC with no file of their own are in, with their sizes, rather than the row's own key: the file made of another of its DLC
+/// before one failed stays, and is the copy the row is made of from then on, which changes that key.
+std::string App::dlcFailureKeyLocked(const Row& row) const {
+    std::set<std::string> holding;
+    for (size_t i = 0; i < row.dlcIds.size() && i < row.dlcFiles.size(); i++) {
+        if (std::find(row.dlcWithoutFile.begin(), row.dlcWithoutFile.end(), row.dlcIds[i]) == row.dlcWithoutFile.end())
+            continue;
+        auto file = _fileIndex.find(row.dlcFiles[i]);
+        holding.insert(format("%s|%lld", row.dlcFiles[i].c_str(), (long long)(file == _fileIndex.end() ? -1 : file->second.size)));
+    }
+    return AnswerGeneration + std::string("dlc|") + joined(std::vector<std::string>(holding.begin(), holding.end()), "|") + DlcFileFailure;
+}
+
 std::string App::rebuiltKey(const std::string& fingerprint) const { return AnswerGeneration + std::string("rebuilt|") + fingerprint; }
 
 /// What's put right here is put right the same way each time this opens, so it waits to be saved with something that has really changed. Saved
@@ -473,7 +486,7 @@ bool App::recallEstimateLocked(Row& row) {
     // with none of its own.
     bool dlcApart = !_settings.dlcInGameFile && !row.dlcWithoutFile.empty();
     if (row.tab == TabFiles && (_settings.dlcInGameFile || dlcApart) && !installsGameFiles()) {
-        auto failed = _cache.find(key + (dlcApart ? DlcFileFailure : OneFileFailure));
+        auto failed = _cache.find(dlcApart ? dlcFailureKeyLocked(row) : key + OneFileFailure);
         if (failed != _cache.end()) {
             row.state = RowState::Failed;
             row.message = failed->second.substr(strlen(RememberedFailure));

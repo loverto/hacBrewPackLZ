@@ -820,6 +820,8 @@ private:
     std::string nspFolder() const;
     std::string extractFolder() const;
     std::string cacheKey(const Row& row) const;
+    /// Where a damaged DLC with no file of its own is remembered (DlcFileFailure).
+    std::string dlcFailureKeyLocked(const Row& row) const;
     /// Where what's been found out about whether a game was rebuilt by this tool is remembered.
     std::string rebuiltKey(const std::string& fingerprint) const;
     void loadCache();
