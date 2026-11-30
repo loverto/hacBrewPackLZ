@@ -89,6 +89,7 @@ internal static class Program
         CheckCompressedAgain(keys, settings);
         CheckNameTicks(keys, settings);
         CheckRename(keys, settings);
+        CheckTicksStayYours(keys, settings);
 
         var session = new Session();
         Ui.Sink = session;
@@ -591,8 +592,18 @@ internal static class Program
                 session.Toggle(row);
                 return $"ticked or unticked {row.Name}";
             case 5:
-                session.SelectAll(random.Next(2) == 0);
-                return "ticked or unticked all";
+                // Tick all, Untick all, or Worth it only, which hands ticking back to the app.
+                switch (random.Next(3))
+                {
+                    case 0:
+                        session.SelectAll(true);
+                        return "ticked all";
+                    case 1:
+                        session.SelectAll(false);
+                        return "unticked all";
+                    default:
+                        return session.TickWorthIt() ? "ticked only what's worth it" : "no Worth it only, as compression is off";
+                }
             case 6:
             case 7:
                 // Analyzing the ticked games again forgets what was known about them, and comes to what a first analysis does.
@@ -1227,6 +1238,189 @@ internal static class Program
     }
 
     /// <summary>
+    /// Ticks stay yours, as on the Switch (app_test's ticks blocks). Once a game is ticked or unticked by hand, the app adds no tick and takes
+    /// none away, whatever analyzing finds or the minimum saving says, and every tick counts as yours: a ticked game found not worth it stays in
+    /// To do, and compressing does it whatever it saves. A game still waiting for its first look then only has a placeholder tick, which that
+    /// look decides before the list holds it, and the same goes for a game that turns up afterwards. Analyzing again leaves the ticks as they
+    /// are. A game found damaged loses its tick, and one that failed for another reason keeps it. Runs in sessions and settings of its own, on
+    /// copies of the games in a folder, so the minimum can put them under Done.
+    /// </summary>
+    private static void CheckTicksStayYours(string keys, string settings)
+    {
+        string folder = Path.Combine(s_work, "ticks");
+        string games = Path.Combine(folder, "games");
+        string own = Path.Combine(folder, "settings.txt");
+        Directory.CreateDirectory(games);
+        foreach (string input in s_inputs.Where(File.Exists))
+            File.Copy(input, Path.Combine(games, Path.GetFileName(input)), true);
+        Environment.SetEnvironmentVariable("HACBREWPACKLZ_SETTINGS", own);
+        try
+        {
+            Session Open(string[] inputs, params string[] lines)
+            {
+                File.WriteAllLines(own, ["welcomed=1", $"--keyset={keys}", "--noautoupdate=1", $"--nspdir={Path.Combine(folder, "out")}", .. lines]);
+                var session = new Session();
+                Ui.Sink = session;
+                session.AddInputs(inputs);
+                WaitUntilIdle(session);
+                return session;
+            }
+            void Close(Session session)
+            {
+                session.Dispose();
+                Ui.Token = CancellationToken.None;
+            }
+            Dictionary<string, bool> Ticks(Session session) => Everything(session).ToDictionary(r => r.Key, r => r.Selected);
+            string Changed(Session session, Dictionary<string, bool> was)
+            {
+                var now = Everything(session);
+                var changed = now.Where(r => was.TryGetValue(r.Key, out bool ticked) && ticked != r.Selected)
+                    .Select(r => $"{r.Name} {(r.Selected ? "ticked" : "unticked")} ({r.DetailWithEstimate})").ToList();
+                return changed.Count == 0 && now.Length == was.Count ? "" : $"{now.Length} rows for {was.Count}; " + string.Join("; ", changed);
+            }
+
+            // Measured, then a game unticked and ticked again by hand, as the owner did on the Switch.
+            var held = Open([games], "--minsaving=Off");
+            held.Analyze();
+            WaitUntilIdle(held);
+            var before = Ticks(held);
+            var a = held.Snapshot().Rows.FirstOrDefault(r => r.Selected && !r.IsCompressed);
+            if (a is null)
+            {
+                Report("ticks stay yours: a game is ticked once analyzed", false, string.Join("; ", Everything(held).Select(r => $"{r.Name} {r.DetailWithEstimate}")));
+                Close(held);
+                return;
+            }
+            held.Toggle(a);
+            held.Toggle(a);
+            Set(held, "--minsaving", "50%");
+            WaitUntilIdle(held);
+            var under = Everything(held).Where(r => r.Key != a.Key && before.GetValueOrDefault(r.Key) && r.BelowMinimum is not null && !r.NotSure).ToList();
+            Report("ticks stay yours: games ticked and then found under the minimum, to try it on", under.Count > 0,
+                string.Join("; ", Everything(held).Select(r => $"{r.Name} {(r.Selected ? "ticked" : "unticked")} {r.DetailWithEstimate}")));
+            string taken = Changed(held, before);
+            Report("ticks stay yours: once you've ticked a game, raising the minimum takes no tick away", taken.Length == 0, taken);
+            held.SetView(GamesShown.ToDo);
+            var toDo = held.Snapshot().Rows.Select(r => r.Key).ToHashSet();
+            Report("and a ticked game it puts under the minimum stays in To do", under.All(r => toDo.Contains(r.Key)),
+                string.Join(", ", under.Where(r => !toDo.Contains(r.Key)).Select(r => r.Name)));
+            held.AnalyzeAgain();
+            WaitUntilIdle(held);
+            string again = Changed(held, before);
+            Report("ticks stay yours: analyzing them again leaves the ticks as they are", again.Length == 0, again);
+            // Where nothing can be written, every ticked game is tried, whatever it saves, and fails, keeping its tick to be tried again.
+            held.Settings.Set("--nspdir", Path.Combine(own, "out"));
+            held.Settings.Save();
+            bool started = held.Compress();
+            WaitUntilIdle(held);
+            held.Settings.Set("--nspdir", Path.Combine(folder, "out"));
+            held.Settings.Save();
+            var job = held.Snapshot();
+            var notTried = under.Where(u => !job.Rows.Any(r => r.Key == u.Key && r.State == RowState.Failed)).Select(u => u.Name)
+                .Concat(job.Rows.Where(r => r.State == RowState.Ready).Select(r => $"{r.Name} left out ({r.LeftOut})")).ToList();
+            Report("ticks stay yours: compressing does each ticked game whatever it saves", started && job.ShowingJob && notTried.Count == 0,
+                $"started {started}; " + string.Join(", ", notTried));
+            held.BackToList();
+            string failed = Changed(held, before);
+            Report("and a game that couldn't be written keeps its tick, to be tried again", failed.Length == 0, failed);
+            Close(held);
+
+            // Unticked before anything's analyzed: the rest only have placeholder ticks, and their first look decides them. Then the list holds
+            // them, so lowering the minimum ticks none of them. Quick, so only the first looks.
+            var placed = Open([games], "--minsaving=50%", "--measure=0");
+            var waiting = Everything(placed);
+            var b = waiting.FirstOrDefault(r => r.Selected);
+            if (b is null)
+            {
+                Report("ticks stay yours: a game is ticked before it's analyzed", false, string.Join("; ", waiting.Select(r => r.Name)));
+                Close(placed);
+                return;
+            }
+            placed.Toggle(b);
+            placed.Analyze();
+            WaitUntilIdle(placed);
+            var looked = Everything(placed).Where(r => r.Key != b.Key && r.Estimate is not null).ToList();
+            var decided = looked.Where(r => r.Selected != (r.BelowMinimum is null && !r.NotSure && r.AgainNote != TitleRow.UpdatesNeedOriginal && !r.IsCompressed)).ToList();
+            var unticked = looked.Where(r => !r.Selected && waiting.Any(w => w.Key == r.Key && w.Selected)).ToList();
+            Report("ticks stay yours: a game waiting for its first look when another is unticked is ticked as that look says",
+                decided.Count == 0 && unticked.Count > 0, $"{unticked.Count} unticked by it; not as it says: " + string.Join(", ", decided.Select(r => r.Name)));
+            // One that turns up afterwards is the same: here, one taken off the list and put back.
+            if (unticked.FirstOrDefault() is { } late)
+            {
+                placed.Remove(late);
+                WaitUntilIdle(placed);
+                placed.AddInputs([games]);
+                WaitUntilIdle(placed);
+                placed.Analyze();
+                WaitUntilIdle(placed);
+                var back = Everything(placed).FirstOrDefault(r => r.Key == late.Key);
+                Report("ticks stay yours: a game that turns up afterwards is ticked as its first look says", back is { Selected: false, Estimate: not null },
+                    back is null ? "not back" : $"{(back.Selected ? "ticked" : "unticked")}, {back.DetailWithEstimate}");
+            }
+            var decidedTicks = Ticks(placed);
+            Set(placed, "--minsaving", "Off");
+            WaitUntilIdle(placed);
+            string added = Changed(placed, decidedTicks);
+            Report("ticks stay yours: and once decided, lowering the minimum ticks none of them", added.Length == 0, added);
+            Close(placed);
+
+            // The note is due once, the first time a tick stops a game being ticked by itself: here games a first look couldn't vouch for, with a
+            // thorough analysis still to read them in full. Worth it only then ticks what's worth it, as the app does, and hands ticking back.
+            var noted = Open([games], "--minsaving=50%", "--measure=0");
+            noted.Analyze();
+            WaitUntilIdle(noted);
+            Set(noted, "--measure", "");
+            var app = Ticks(noted);
+            bool waitingToBeRead = Everything(noted).Any(r => !r.Selected && r.NotSure && r.Estimate is { Measured: false });
+            var c = noted.Snapshot().Rows.First();
+            bool first = noted.Toggle(c);
+            bool second = noted.Toggle(c);
+            var yours = noted.Snapshot();
+            Report("ticks stay yours: the note is due the first time a tick stops a game being ticked by itself, and only then",
+                waitingToBeRead && first && !second && yours.TicksYours && yours.WorthItChanges,
+                $"a game waiting {waitingToBeRead}, first {first}, second {second}, yours {yours.TicksYours}, Worth it only changes something {yours.WorthItChanges}");
+            bool handed = noted.TickWorthIt();
+            string worth = Changed(noted, app);
+            var handedBack = noted.Snapshot();
+            Report("ticks stay yours: Worth it only ticks what the app would, and hands ticking back", handed && worth.Length == 0 && !handedBack.TicksYours
+                && !handedBack.WorthItChanges, $"done {handed}, yours {handedBack.TicksYours}, changes something {handedBack.WorthItChanges}; {worth}");
+            Set(noted, "--nocompress", "1");
+            noted.Toggle(c);
+            var off = noted.Snapshot();
+            Report("ticks stay yours: with compression off there's no Worth it only", !noted.TickWorthIt() && off.TicksYours && !off.WorthItChanges);
+            Close(noted);
+
+            // A game found damaged can't be done, so it loses its tick, whoever gave it.
+            string damaged = Path.Combine(folder, "damaged", "Damaged.nsp");
+            Directory.CreateDirectory(Path.GetDirectoryName(damaged)!);
+            File.Copy(s_inputs[0], damaged, true);
+            using (var file = File.Open(damaged, FileMode.Open, FileAccess.ReadWrite))
+            {
+                var noise = new byte[1 << 16];
+                new Random(7).NextBytes(noise);
+                foreach (double at in new[] { 0.3, 0.5, 0.7 })
+                {
+                    file.Position = (long)(file.Length * at);
+                    file.Write(noise);
+                }
+            }
+            var checking = Open([damaged], "--minsaving=Off");
+            checking.SelectAll(true);
+            bool checkedIt = checking.Check();
+            WaitUntilIdle(checking);
+            var result = checking.Snapshot().Rows.FirstOrDefault();
+            Report("ticks stay yours: a ticked game found damaged loses its tick", checkedIt && result is { State: RowState.Failed, Selected: false }
+                && Help.PlainReason(result.Failure ?? "", null).StartsWith("Damaged", StringComparison.Ordinal),
+                result is null ? $"checked {checkedIt}, no row" : $"{result.State}, {(result.Selected ? "ticked" : "unticked")}, {result.Failure}");
+            Close(checking);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("HACBREWPACKLZ_SETTINGS", settings);
+        }
+    }
+
+    /// <summary>
     /// Rename the file: this tool's copy gets the name File names gives it, in its own folder, and the list follows it, ticks and all, as a
     /// fresh session shows. One that has that name isn't offered, and neither is an original. A name another file has gets " (2)", and that file
     /// is left as it was. A file that can't be renamed keeps its name, and its row says why. The same as the Switch (app_test's RENAME). Runs in
@@ -1720,9 +1914,11 @@ internal static class Program
         fresh.SetView(shown.View);
         if (shown.Rows.Any(r => r.Estimate is not null))
         {
+            // Ticked to be analyzed, then handed back, so what it ticks is the app's, as it is in the running one until a game is ticked by hand.
             fresh.SelectAll(true);
             fresh.Analyze();
             WaitUntilIdle(fresh);
+            fresh.TickWorthIt();
         }
         var snapshot = fresh.Snapshot();
         fresh.Dispose();
@@ -1759,7 +1955,7 @@ internal static class Program
     }
 
     /// <summary>Every game's estimate, compressed and repacked, against what converting it really comes to, before anything else, as the steps
-    /// only come to it now and then. Compression is put back as it was, and everything stays ticked, as the job before left it.</summary>
+    /// only come to it now and then. Compression is put back as it was, and then what's ticked is the app's.</summary>
     private static void CheckEveryEstimate(Session session)
     {
         string compression = session.Settings.Get("--nocompress");
@@ -1777,6 +1973,8 @@ internal static class Program
         Set(session, "--nocompress", compression);
         WaitUntilIdle(session);
         session.SetView(view);
+        // Ticking is handed back to the app, so the steps start from a list nobody has touched, unless compression is off.
+        session.TickWorthIt();
     }
 
     /// <summary>Every game on the list, whichever view is up, which it's left on.</summary>
@@ -1899,14 +2097,15 @@ internal static class Program
                 differences.Add($"'{found.Name}' was compressed this time, but a fresh session doesn't find its copy ({found.DetailWithEstimate}; {string.Join(", ", found.Files.Select(Path.GetFileName))})");
         }
         var inA = a.Rows.Select(r => r.Key).ToHashSet();
-        // One done this time is under Done, which a fresh session knows about only from the copy it finds, whichever of the two shows it.
-        var doneHere = all.Where(r => r.State != RowState.Ready).Select(r => r.Key).Concat(s_made).ToHashSet();
+        // One done this time is under Done, which a fresh session knows about only from the copy it finds, whichever of the two shows it. So
+        // is one found not worth it while it was ticked as the person's, which stays in To do here.
+        var doneHere = all.Where(r => r.State != RowState.Ready || r.HeldToDo).Select(r => r.Key).Concat(s_made).ToHashSet();
         foreach (var row in a.Rows.Where(r => !byKey.ContainsKey(r.Key) && !doneHere.Contains(r.Key)))
             differences.Add($"'{row.Name}' is listed, but not in a fresh session ({row.DetailWithEstimate})");
         foreach (var row in b.Rows.Where(r => !inA.Contains(r.Key) && !doneHere.Contains(r.Key)))
             differences.Add($"'{row.Name}' isn't listed, but is in a fresh session ({row.DetailWithEstimate})");
         // What's been done this time counts differently, which a fresh session doesn't know about, whichever view it's in.
-        bool anyDone = all.Any(r => r.State != RowState.Ready) || s_made.Count > 0;
+        bool anyDone = all.Any(r => r.State != RowState.Ready || r.HeldToDo) || s_made.Count > 0;
         if (!anyDone && (a.View != b.View || a.ToDoCount != b.ToDoCount || a.DoneCount != b.DoneCount || a.EverythingCount != b.EverythingCount))
             differences.Add($"{a.View}: {a.ToDoCount} to do, {a.DoneCount} done, {a.EverythingCount} in all, but {b.View}: {b.ToDoCount}, {b.DoneCount}, {b.EverythingCount} in a fresh session");
         if (a.ToDoCount + a.DoneCount != a.EverythingCount)
@@ -1930,7 +2129,9 @@ internal static class Program
                 if (WithoutDigits(row.DetailWithEstimate) != WithoutDigits(f.DetailWithEstimate))
                     differences.Add($"{name} says \"{row.DetailWithEstimate}\", but \"{f.DetailWithEstimate}\" in a fresh session");
             }
-            if (!row.ChosenByHand && (both || (row.Estimate is null && f.Estimate is null)) && row.Selected != f.Selected)
+            // Ticks only compare while both lists' ticks are the app's, and the two know the same about the game.
+            bool same = both ? row.Estimate!.Measured == f.Estimate!.Measured : row.Estimate is null && f.Estimate is null;
+            if (!a.TicksYours && !b.TicksYours && !row.ChosenByHand && same && row.Selected != f.Selected)
                 differences.Add($"{name} is {(row.Selected ? "ticked" : "unticked")}, but {(f.Selected ? "ticked" : "unticked")} in a fresh session");
         }
         Report($"{step}: a fresh session shows the same", differences.Count == 0, string.Concat(differences.Take(8).Select(d => "\n      " + d)));
