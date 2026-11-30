@@ -2182,6 +2182,9 @@ internal static class Program
         }
         Set(session, "--nocompress", compression);
         WaitUntilIdle(session);
+        // Ticked by Tick all, they're the person's, so analyzing and changing compression leave every one ticked.
+        var unticked = session.Snapshot().Rows.Where(r => !r.Selected).Select(r => r.Name).ToList();
+        Report("at the start, every game ticked by Tick all stays ticked through analyzing and compression changed", unticked.Count == 0, string.Join(", ", unticked));
         session.SetView(view);
         // Ticking is handed back to the app, so the steps start from a list nobody has touched, unless compression is off.
         session.TickWorthIt();
