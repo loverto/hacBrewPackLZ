@@ -677,8 +677,10 @@ i64 App::solidMemory() { return std::max<i64>(sys::spareMemory() - (256LL << 20)
 
 i64 App::temporaryCopy(const Row& row) { return row.solidBytes > 0 ? std::max<i64>(row.solidBytes - solidMemory(), 0) : 0; }
 
-/// The game's copy that saving leaves as it is (keptBytes) takes no room. What's left is never counted at less than its size now and an eighth
+/// The game's copy that saving leaves as it is (keptBytes) takes no room. What's left is counted at no less than its size now and an eighth
 /// more, as an estimate from a PC, or one remembered from before Game and DLC in one file was changed, can count the copy smaller than it is.
+/// It's never counted at more than the whole estimate, copy and all, so a DLC that compresses well beside a small copy isn't turned down for
+/// room, or FAT32's 4 GB, that it fits in.
 i64 App::savingNeeds(const Row& row, const SizeEstimate& estimate) {
     i64 output = estimate.outputBytes + estimate.marginBytes;
     if (row.keptBytes <= 0)
