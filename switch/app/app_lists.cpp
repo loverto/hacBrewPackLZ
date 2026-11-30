@@ -511,12 +511,18 @@ void App::scanInstalled() {
         {
             sys::Lock lock(_mutex);
             std::map<std::string, Row> previous;
-            if (Row* known = findLocked(row.key)) {
-                previous.emplace(row.key, *known);
-                previous[row.key].icon = nullptr;
-                _rows.erase(_rows.begin() + (known - _rows.data()));
+            std::string key = row.key;
+            size_t at = _rows.size();
+            if (Row* known = findLocked(key)) {
+                previous.emplace(key, *known);
+                previous[key].icon = nullptr;
+                at = (size_t)(known - _rows.data());
+                _rows.erase(_rows.begin() + (std::ptrdiff_t)at);
             }
             bringIn(std::move(row), &previous);
+            // Back in its place, so the pointer stays on the game it was on until the list is sorted.
+            if (at + 1 < _rows.size() && _rows.back().key == key)
+                std::rotate(_rows.begin() + (std::ptrdiff_t)at, _rows.end() - 1, _rows.end());
             count = ++read;
             if (count % 16 == 0 || count == (int)toRead.size())
                 sortRowsLocked();
@@ -1002,6 +1008,8 @@ std::vector<std::string> App::indexedPathsLocked(const std::vector<std::string>&
 /// What's known by now goes on the list in place of what was there, keeping what's been done to each.
 void App::showIndexRowsLocked(const std::vector<std::string>& paths, bool ready) {
     _listedPaths = paths;
+    // Before the rows are made again in the order they're found, which the sort would otherwise take the pointer's game from.
+    std::vector<std::string> focused = focusedKeysLocked();
     std::map<std::string, Row> previous;
     for (auto& row : _rows) {
         if (row.tab == TabFiles)
@@ -1025,7 +1033,7 @@ void App::showIndexRowsLocked(const std::vector<std::string>& paths, bool ready)
         row.ready = ready;
         bringIn(std::move(row), &previous);
     }
-    sortRowsLocked();
+    sortRowsLocked(focused);
     _dirty = true;
 }
 
@@ -1578,7 +1586,8 @@ ExtractedGame App::openExtracted(const std::string& path) {
 // What's worth it, what's done, and the order
 
 void App::judgeLocked(Row& row, const ConvertOptions& options) {
-    auto settled = [&] { return row.hasEstimate && !row.belowMinimum.empty() && !row.notSure; };
+    // What would put it under Done (isDoneLocked): settled as not worth it, or this tool's copy that's no longer sure to be worth making again.
+    auto settled = [&] { return row.hasEstimate && ((!row.belowMinimum.empty() && !row.notSure) || (row.ownCopyAgain() && row.notSure)); };
     bool settledBefore = settled();
     row.belowMinimum.clear();
     row.underMinimum = false;
@@ -1687,18 +1696,24 @@ void App::judgeAllLocked() {
     _dirty = true;
 }
 
-void App::sortRowsLocked() {
-    // Whatever has the focus stays under the eye, unless it was at the top of a list the app still ticks, which is where the best one now is.
-    // On a list whose ticks are the person's, it stays on that game at the top too, as they may be about to press A on it.
-    std::string focused[TabCount];
+/// Whatever has the focus, by the list as it's shown, to stay under the eye, unless it was at the top of a list the app still ticks, which is
+/// where the best one is after a sort. On a list whose ticks are the person's, it stays on that game at the top too, as they may be about to
+/// press A on it.
+std::vector<std::string> App::focusedKeysLocked() {
+    std::vector<std::string> focused(TabCount);
     int seen[TabCount] = {};
     for (auto& row : _rows) {
         if (leftOffListLocked(row))
             continue;
         if (seen[row.tab]++ == _focus[row.tab] && (_focus[row.tab] > 0 || _listYours[row.tab]))
-            focused[row.tab] = row.key;
+            focused[(size_t)row.tab] = row.key;
     }
+    return focused;
+}
 
+void App::sortRowsLocked() { sortRowsLocked(focusedKeysLocked()); }
+
+void App::sortRowsLocked(const std::vector<std::string>& focused) {
     // A game being worked out again keeps its place until it has a new answer (Analyze again), and only until then.
     for (auto& row : _rows) {
         if (row.hasEstimate)
@@ -1729,11 +1744,11 @@ void App::sortRowsLocked() {
         return lessNoCase(a.name, b.name);
     });
 
-    seen[0] = seen[1] = seen[2] = 0;
+    int seen[TabCount] = {};
     for (auto& row : _rows) {
         if (leftOffListLocked(row))
             continue;
-        if (row.key == focused[row.tab])
+        if (row.key == focused[(size_t)row.tab])
             _focus[row.tab] = seen[row.tab];
         seen[row.tab]++;
     }
@@ -1780,7 +1795,7 @@ bool App::isDoneLocked(const Row& row) const {
     // ticked as the person's that's found not worth it stays to do (Row::heldToDo).
     if (row.state == RowState::Ready && row.hasEstimate && !row.belowMinimum.empty() && !row.notSure && !row.heldToDo)
         return true;
-    if (row.state == RowState::Ready && row.ownCopyAgain() && row.notSure)
+    if (row.state == RowState::Ready && row.ownCopyAgain() && row.notSure && !row.heldToDo)
         return true;
     return isCompressed(row);
 }

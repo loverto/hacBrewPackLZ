@@ -112,8 +112,9 @@ void App::update(const InputState& input, double dt) {
         }
     }
 
-    // A job can change what's to be put back, so that's only looked at once nothing's running.
-    if (_screen == Screen::Main && !_dialog && !_menu && !_afterWork && !busy() && !_savedTicks.empty())
+    // A job can change what's to be put back, so that's only looked at once none is running. Measuring and a list coming up don't hold it
+    // back: they can take hours, and the lent ticks would show all that time.
+    if (_screen == Screen::Main && !_dialog && !_menu && !_afterWork && !(_workerRunning && _jobKind != JobKind::Scanning) && !_savedTicks.empty())
         restoreTicks();
     // What came on the screen since, to move it in.
     if (_screen != _screenSeen) {

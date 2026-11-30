@@ -221,8 +221,17 @@ void App::cycleTicks() {
 /// What's done to ticked games, done to the one given, the game that was selected or on the screen, leaving the rest ticked as they were
 /// afterwards. By its key, as the list may have moved it since.
 void App::onlyThis(const std::string& key, std::function<void()> action) {
-    if (shownIndexOf(key) >= 0)
-        onlyThese({key}, std::move(action));
+    // Moved out of the view meanwhile, as measuring moves a game found not worth it to Done, it's done from Everything, with the pointer on it.
+    if (shownIndexOf(key) < 0) {
+        showList(_tab, View::Everything);
+        _focus[_tab] = std::max(shownIndexOf(key), 0);
+        keepFocusVisible();
+    }
+    if (shownIndexOf(key) < 0) {
+        showMessage("That game isn't on the list now", "It may have been on a drive or PC that's gone. Refresh the list, in the + menu, to look for it again.");
+        return;
+    }
+    onlyThese({key}, std::move(action));
 }
 
 /// Only the games given are ticked, for as long as it takes to act on them, as the overview does with what it counts. Done again before the
