@@ -1503,8 +1503,9 @@ internal static class Program
                 $"yours {afterTicked.TicksYours}, {afterTicked.EverythingCount} left");
             Close(emptied);
 
-            // Its files gone, as when a drive is taken out, the list is empty too, and hands ticking back. When the files come back, so do their
-            // games: one unticked by hand stays unticked, and the rest are ticked as the app ticks them.
+            // Its files gone, as when a drive is taken out or a PC stops sharing, the list is empty, but you didn't empty it, so it's still yours.
+            // When the files come back, so do their games, each ticked as it was: one unticked by hand, one that turned up later, unticked, and
+            // the rest as the app ticked them before the list became yours.
             string vanishing = Path.Combine(folder, "vanishing"), aside = Path.Combine(folder, "vanishing aside");
             Directory.CreateDirectory(vanishing);
             Directory.CreateDirectory(aside);
@@ -1513,13 +1514,22 @@ internal static class Program
             var vanish = Open([vanishing], "--minsaving=Off", "--measure=0");
             vanish.Analyze();
             WaitUntilIdle(vanish);
-            var appTicks = Ticks(vanish);
             var mine = vanish.Snapshot().Rows.FirstOrDefault(r => r.Selected);
+            TitleRow? lateOne = null;
             if (mine is not null)
             {
                 vanish.Toggle(mine);
-                appTicks[mine.Key] = false;
+                lateOne = vanish.Snapshot().Rows.FirstOrDefault(r => r.Selected && r.Key != mine.Key);
             }
+            if (lateOne is not null)
+            {
+                vanish.Remove(lateOne);
+                WaitUntilIdle(vanish);
+                vanish.AddInputs([vanishing]);
+                WaitUntilIdle(vanish);
+            }
+            var lateBefore = Everything(vanish).FirstOrDefault(r => r.Key == lateOne?.Key);
+            var appTicks = Ticks(vanish);
             void MoveAll(string from, string to)
             {
                 foreach (string file in Directory.GetFiles(from))
@@ -1534,10 +1544,12 @@ internal static class Program
             WaitUntilIdle(vanish);
             string cameBack = Changed(vanish, appTicks);
             var back = Everything(vanish).FirstOrDefault(r => r.Key == mine?.Key);
-            Report("ticks stay yours: a list whose files have gone hands ticking back, and when they come back, a game unticked by hand stays so and the rest are the app's",
-                mine is not null && whileGone is { EverythingCount: 0, TicksYours: false } && cameBack.Length == 0 && back is { Selected: false, ChosenByHand: true }
-                && !vanish.Snapshot().TicksYours,
-                $"{whileGone.EverythingCount} listed while gone, yours {whileGone.TicksYours}; {cameBack}; {(back is null ? "not back" : $"{back.Name} {(back.Selected ? "ticked" : "unticked")}, by hand {back.ChosenByHand}")}");
+            var lateBack = Everything(vanish).FirstOrDefault(r => r.Key == lateOne?.Key);
+            Report("ticks stay yours: a list whose files have gone is still yours, and when they come back, every tick is as it was",
+                mine is not null && lateBefore is { Selected: false } && whileGone is { EverythingCount: 0, TicksYours: true } && cameBack.Length == 0
+                && back is { Selected: false, ChosenByHand: true } && lateBack is { Selected: false } && vanish.Snapshot().TicksYours,
+                $"{whileGone.EverythingCount} listed while gone, yours {whileGone.TicksYours}; {cameBack}; {(back is null ? "not back" : $"{back.Name} {(back.Selected ? "ticked" : "unticked")}, by hand {back.ChosenByHand}")}; "
+                + $"{(lateBack is null ? $"the late one not back ({lateOne?.Name ?? "none"})" : $"{lateBack.Name} {(lateBack.Selected ? "ticked" : "unticked")}")}; yours {vanish.Snapshot().TicksYours}");
             Close(vanish);
 
             // A game whose ticket is missing can't be done, so it loses its tick. Once the keys are read again and can open it, here as its ticket

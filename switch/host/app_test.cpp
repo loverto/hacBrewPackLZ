@@ -7188,6 +7188,73 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         ticksTidy();
     };
 
+    // Only a list you empty yourself hands ticking back. Game files yours, with one game unticked by hand, one the app ticked and one that
+    // turned up later, unticked: their folder goes, as a USB drive taken out or a PC that stops sharing does, and comes back, and every tick is
+    // as it was, the list still yours, so Y offers Worth it only.
+    auto ticksDriveGone = [&] {
+        ticksFresh();
+        std::vector<std::string> names;
+        for (int i = 0; i < 2; i++)
+            names.push_back(ticksGame(ticksFolders, 94 + i, 2u << 20, true));
+        auto rowsOn = [](App& app, int tab) {
+            int rows = 0;
+            for (auto& row : app.snapshot().all)
+                rows += row.tab == tab && row.visible ? 1 : 0;
+            return rows;
+        };
+        {
+            auto console = std::make_unique<SimConsole>(root + "/console_ticks_more", keyset);
+            ticksSettings("measureall=0\nhidesmall=0\n");
+            HostPlatform platform(root, keys, console.get());
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            goToTab(person, app, 1);
+            person.waitUntilIdle();
+            person.settle();
+            bool both = tickedOn(app, 1) == std::set<std::string>(names.begin(), names.end());
+            ticksOnGame(person, app, names[0]);
+            person.press(ButtonA);
+            names.push_back(ticksGame(ticksFolders, 96, 2u << 20, true));
+            chooseInMenu(person, app, "Refresh the list");
+            person.waitFor([&] { return fullRow(app, 1, names[2]).hasEstimate; }, 60);
+            person.waitUntilIdle();
+            person.settle();
+            std::set<std::string> before = tickedOn(app, 1);
+            std::string aside = ticksFolders + " aside";
+            std::error_code gone, back;
+            std::filesystem::rename(std::filesystem::u8path(ticksFolders), std::filesystem::u8path(aside), gone);
+            chooseInMenu(person, app, "Refresh the list");
+            person.waitUntilIdle();
+            person.settle();
+            int whileGone = rowsOn(app, 1);
+            std::filesystem::rename(std::filesystem::u8path(aside), std::filesystem::u8path(ticksFolders), back);
+            chooseInMenu(person, app, "Refresh the list");
+            person.waitFor([&] {
+                for (auto& name : names) {
+                    if (!fullRow(app, 1, name).hasEstimate)
+                        return false;
+                }
+                return true;
+            }, 60);
+            person.waitUntilIdle();
+            person.settle();
+            std::string said;
+            bool allYours = true;
+            for (auto& name : names) {
+                App::FullRow row = fullRow(app, 1, name);
+                allYours = allYours && row.yours;
+                said += row.name + format(": ticked %d, yours %d; ", row.ticked, row.yours);
+            }
+            std::string hint = app.snapshot().tickHint;
+            report("ticks: Game files' games going with their drive and coming back leave every tick as it was, and the list still yours",
+                   both && before == std::set<std::string>{names[1]} && !gone && !back && whileGone == 0 && tickedOn(app, 1) == before && allYours && hint == "Worth it only",
+                   format("both ticked %d, %d listed while gone; ", both, whileGone) + (gone ? gone.message() + "; " : "") + (back ? back.message() + "; " : "") + "ticked before " + listOf(before) + "; " + said +
+                       "Y says " + hint);
+        }
+        ticksTidy();
+    };
+
     // Details and Look inside: an installed game's facts, then what it's made of, its icon as a picture, a file of another kind as its bytes
     // and on the whole screen, saving it to the SD card, finding a file by name, and a game file looked inside too.
     auto lookingInside = [&] {
@@ -7774,6 +7841,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         ticksFailedPlaceholders();
         ticksOnFiles();
         ticksEmptied();
+        ticksDriveGone();
         printf("%d passed, %d failed\n", g_passes, g_failures);
         return g_failures > 0 ? 1 : 0;
     }
@@ -8684,6 +8752,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
     ticksFailedPlaceholders();
     ticksOnFiles();
     ticksEmptied();
+    ticksDriveGone();
 
     // The rule, and ticking by hand.
     {

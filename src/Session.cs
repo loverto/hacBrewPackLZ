@@ -768,17 +768,16 @@ internal sealed class Session : IUiSink, IDisposable
         _heldTicks = _heldTicks.Where(h => h.Value.ChosenByHand).ToDictionary(h => h.Key, h => h.Value with { Yours = false });
     }
 
-    /// <summary>A list with no games left after it's read, as when they've been taken off one at a time or their files have gone, hands ticking
-    /// back, as Remove all does. The games added next are ticked as on a fresh list. A game off the list for now keeps a tick given by hand, for
-    /// when its files come back, unless no file is left on the list at all. Not while the keys don't work: then the games are only off the list
-    /// for now.</summary>
+    /// <summary>A list left with no games once the person has taken them all off, one at a time, by removing the ticked ones or with Remove all,
+    /// hands ticking back, as Remove all does: the games added next are ticked as on a fresh list. Not while a file or game folder is still on it,
+    /// as when the drive it's on is taken out or a PC stops sharing: its games are only off the list for now, and keep their ticks for when they
+    /// come back. Not while the keys don't work either.</summary>
     private void HandBackIfEmptyLocked()
     {
-        if (_rows.Count > 0)
+        if (_rows.Count > 0 || _files.Count > 0 || _folders.Count > 0)
             return;
         HandBackTicksLocked();
-        if (_files.Count == 0 && _folders.Count == 0)
-            _heldTicks = [];
+        _heldTicks = [];
     }
 
     /// <summary>A row's tick as reading the list leaves it, before anyone has touched it: a compressed game, or one its developer compressed,

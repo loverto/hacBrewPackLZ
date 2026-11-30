@@ -165,14 +165,20 @@ void App::handBackLocked(int tab) {
     }
 }
 
-/// A list that's the person's and has no games left, as when they've deleted or hidden them one at a time or the drive they were on has gone,
-/// hands ticking back, as clearing the list does on the PC. A game that comes onto it next is ticked as on a fresh list, and Y starts again from
-/// where it was before the list became theirs. Not while the list is still coming up or the card turned it down, as the games may still be there.
+/// A list that's the person's and has no games left once they've deleted, uninstalled or hidden them one at a time hands ticking back, as
+/// Remove all does on the PC. A game that comes onto it next is ticked as on a fresh list, and Y starts again from where it was before the list
+/// became theirs. Not while a game that went off it while it was theirs is only away for now, on a drive or PC that's gone (keepTickLocked), nor
+/// while the list is still coming up or the card turned it down, as the games may still be there.
 void App::handBackIfEmptyLocked(int tab) {
     if (!_listYours[tab])
         return;
     for (auto& row : _rows) {
         if (row.tab == tab && inViewLocked(row, View::Everything))
+            return;
+    }
+    std::string onTab = format("%d ", tab);
+    for (auto& held : _heldTicks) {
+        if (held.first.rfind(onTab, 0) == 0 && (held.second.yours || held.second.yoursAfterLook))
             return;
     }
     handBackLocked(tab);

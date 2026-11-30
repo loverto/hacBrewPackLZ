@@ -1090,7 +1090,7 @@ private:
     bool takeTicksLocked(const Row* changed);
     void tickWorthIt();
     void handBackLocked(int tab);
-    /// A list left with no games, once it's settled, hands ticking back as Worth it only does.
+    /// A list the person has emptied, once it's settled, hands ticking back as Worth it only does.
     void handBackIfEmptyLocked(int tab);
     int tickActionCount() const;
     bool tickActionChangesLocked(TickAction action);
