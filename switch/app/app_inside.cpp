@@ -1207,13 +1207,16 @@ void App::updateDetails(u32 pressed, const InputState& input, double dt) {
         goInside();
     } else if (pressed & ButtonX) {
         bool can;
+        std::string key;
         {
             sys::Lock lock(_mutex);
             can = !detailsActionLocked().empty();
+            key = _inside ? _inside->key : "";
         }
         if (can) {
+            // The game on the screen, wherever the list has put it meanwhile.
             closeInside();
-            onlyTheSelected([this] { pressCompress(); });
+            onlyThis(key, [this] { pressCompress(); });
         }
     }
 }

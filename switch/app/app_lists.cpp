@@ -194,6 +194,7 @@ std::shared_ptr<Image> App::listIconFrom(const Bytes& jpeg) {
 
 /// A row as it now is takes the place of the one before it, keeping what's been done to it. It's locked by whoever calls this.
 void App::bringIn(Row row, std::map<std::string, Row>* previous) {
+    bool carried = false, heldToDo = false;
     if (previous) {
         auto before = previous->find(row.key);
         if (before != previous->end()) {
@@ -203,9 +204,28 @@ void App::bringIn(Row row, std::map<std::string, Row>* previous) {
             row.ticked = before->second.ticked;
             row.byHand = before->second.byHand;
             row.yours = before->second.yours;
+            row.yoursAfterLook = before->second.yoursAfterLook;
+            row.heldToDo = heldToDo = before->second.heldToDo;
             row.state = before->second.state;
             row.message = before->second.message;
             row.freed = before->second.freed;
+            carried = true;
+        }
+    }
+    if (!carried) {
+        // The same game back under another key, or after a moment off the list, has the tick the person gave it.
+        auto held = _heldTicks.find(gameOf(row));
+        if (held != _heldTicks.end()) {
+            row.ticked = held->second.ticked;
+            row.byHand = held->second.byHand;
+            row.yours = held->second.yours;
+            row.yoursAfterLook = held->second.yoursAfterLook;
+            row.heldToDo = heldToDo = held->second.heldToDo;
+            _heldTicks.erase(held);
+            carried = true;
+        } else if (_listYours[row.tab] && !_cameUp[row.tab]) {
+            // Coming onto a list that's the person's while it's still coming up for the first time, its tick is a placeholder.
+            row.yoursAfterLook = true;
         }
     }
     if (_hidden.count(row.key))
@@ -213,7 +233,7 @@ void App::bringIn(Row row, std::map<std::string, Row>* previous) {
     bool recalled = recallEstimateLocked(row);
     if (recalled)
         _sortedByGain[row.tab] = true;
-    else if (!row.blocked.empty() || (row.state == RowState::Failed && (!row.chosen() || cantBeUsed(row.message))))
+    else if ((!row.blocked.empty() && !(row.chosen() && passingBlock(row.blocked))) || (row.state == RowState::Failed && (!row.chosen() || cantBeUsed(row.message))))
         row.ticked = false;
     _listChanged = _listChanged || row.tab == TabInstalled;
     _rows.push_back(std::move(row));
@@ -222,8 +242,20 @@ void App::bringIn(Row row, std::map<std::string, Row>* previous) {
     Row& added = _rows.back();
     if (recalled || added.hasEstimate)
         judgeLocked(added, convertOptions());
+    // Held in To do as it was, rather than as a row judged afresh would be.
+    if (carried)
+        added.heldToDo = added.heldToDo && heldToDo;
     if (added.tab == TabInstalled)
         judgeFilesOfLocked(added.application);
+}
+
+std::string App::gameOf(const Row& row) {
+    return format("%d %016llx %d", row.tab, (unsigned long long)row.application, row.overInstalled ? 1 : !row.extracted.empty() ? 2 : 0);
+}
+
+void App::keepTickLocked(const Row& row) {
+    if (row.chosen() || row.yoursAfterLook)
+        _heldTicks[gameOf(row)] = HeldTick{row.ticked, row.byHand, row.yours, row.yoursAfterLook, row.heldToDo};
 }
 
 // -------------------------------------------------------------------------------------------------------------------
@@ -366,8 +398,10 @@ void App::scanInstalled() {
         size_t before = _rows.size();
         std::set<u64> gone;
         for (auto& r : _rows) {
-            if (r.tab == TabInstalled && !present.count(r.key))
+            if (r.tab == TabInstalled && !present.count(r.key)) {
                 gone.insert(r.application);
+                keepTickLocked(r);
+            }
         }
         _rows.erase(std::remove_if(_rows.begin(), _rows.end(), [&](const Row& r) { return r.tab == TabInstalled && !present.count(r.key); }), _rows.end());
         _listChanged = _listChanged || _rows.size() != before;
@@ -419,6 +453,7 @@ void App::scanInstalled() {
         if (game.totalBytes() == 0) {
             if (known) {
                 u64 application = known->application;
+                keepTickLocked(*known);
                 _rows.erase(_rows.begin() + (known - _rows.data()));
                 _listChanged = true;
                 installedGoneLocked({application});
@@ -430,6 +465,9 @@ void App::scanInstalled() {
         if (known && known->fingerprint == fingerprintOf(game) && !known->name.empty()) {
             std::string before = known->detail;
             applyContents(*known, game);
+            // Only a game open for now keeps the tick the person gave it, as bringIn has it.
+            if (!known->blocked.empty() && !(known->chosen() && passingBlock(known->blocked)))
+                known->ticked = false;
             // What the version before worked out for it waits until now, when it's known what the game has with it.
             if (!known->hasEstimate && known->state == RowState::Ready && recallEstimateLocked(*known))
                 _sortedByGain[TabInstalled] = true;
@@ -972,7 +1010,15 @@ void App::showIndexRowsLocked(const std::vector<std::string>& paths, bool ready)
     std::vector<Row> rows = rowsFromIndexLocked(paths);
     for (auto& row : rows) {
         if (_nspFolderUnsettled && row.blocked.empty())
-            row.blocked = "A file wasn't read. Refresh the list in the + menu";
+            row.blocked = FileNotRead;
+    }
+    // A game that isn't on it any more keeps the tick the person gave it, for when it comes back, maybe as another copy.
+    std::set<std::string> keys;
+    for (auto& row : rows)
+        keys.insert(row.key);
+    for (auto& before : previous) {
+        if (!keys.count(before.first))
+            keepTickLocked(before.second);
     }
     _rows.erase(std::remove_if(_rows.begin(), _rows.end(), [&](const Row& r) { return r.tab == TabFiles; }), _rows.end());
     for (auto& row : rows) {
@@ -1532,6 +1578,8 @@ ExtractedGame App::openExtracted(const std::string& path) {
 // What's worth it, what's done, and the order
 
 void App::judgeLocked(Row& row, const ConvertOptions& options) {
+    auto settled = [&] { return row.hasEstimate && !row.belowMinimum.empty() && !row.notSure; };
+    bool settledBefore = settled();
     row.belowMinimum.clear();
     row.underMinimum = false;
     row.notSure = false;
@@ -1583,6 +1631,21 @@ void App::judgeLocked(Row& row, const ConvertOptions& options) {
     // A tick that's the person's stays as they left it.
     if (!row.chosen())
         row.ticked = worthTicking(row);
+    // Ticked as the person's and found not worth it, it stays in To do, where X does it (isDoneLocked). While just one game is being done, by
+    // the tick it had before, which is put back afterwards.
+    auto saved = _savedTicks.find(row.key);
+    bool lent = saved != _savedTicks.end();
+    bool ticked = lent ? saved->second.first : row.ticked, chosen = lent ? saved->second.second || row.yours : row.chosen();
+    if (!settled() || !chosen)
+        row.heldToDo = false;
+    else if (!settledBefore && ticked)
+        row.heldToDo = true;
+    // A placeholder tick on a list that's the person's is decided by the game's first look, and held from then on: once the ticks lent to
+    // doing one game are put back.
+    if (row.yoursAfterLook && row.hasEstimate && !lent) {
+        row.yoursAfterLook = false;
+        row.yours = true;
+    }
 }
 
 /// What the app ticks by itself, as it's judged: what's settled as worth doing and still to do. Not what its developer or another tool
@@ -1624,14 +1687,15 @@ void App::judgeAllLocked() {
     _dirty = true;
 }
 
-void App::sortRowsLocked() {
-    // Whatever has the focus stays under the eye, unless it was at the top, which is where the best one now is.
+void App::sortRowsLocked(bool followFocus) {
+    // Whatever has the focus stays under the eye, unless it was at the top, which is where the best one now is. Sorted while someone may be
+    // about to press A on it, it stays on that game wherever it is.
     std::string focused[TabCount];
     int seen[TabCount] = {};
     for (auto& row : _rows) {
         if (leftOffListLocked(row))
             continue;
-        if (seen[row.tab]++ == _focus[row.tab] && _focus[row.tab] > 0)
+        if (seen[row.tab]++ == _focus[row.tab] && (_focus[row.tab] > 0 || followFocus))
             focused[row.tab] = row.key;
     }
 
@@ -1712,8 +1776,9 @@ bool App::isDoneLocked(const Row& row) const {
         return installedCompressedLocked(row);
     // Settled, saying why: measured not worth it, nothing to gain, or compressed already and not worth compressing again. To do keeps what's
     // worth doing and what isn't known yet. This tool's copy, made by an older version or at other settings, is done as it was, saying what it
-    // freed, until compressing it again is sure to be worth it, from its first look or once it's measured: then it's to do, and ticked.
-    if (row.state == RowState::Ready && row.hasEstimate && !row.belowMinimum.empty() && !row.notSure)
+    // freed, until compressing it again is sure to be worth it, from its first look or once it's measured: then it's to do, and ticked. One
+    // ticked as the person's that's found not worth it stays to do (Row::heldToDo).
+    if (row.state == RowState::Ready && row.hasEstimate && !row.belowMinimum.empty() && !row.notSure && !row.heldToDo)
         return true;
     if (row.state == RowState::Ready && row.ownCopyAgain() && row.notSure)
         return true;

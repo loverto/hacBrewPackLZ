@@ -267,12 +267,16 @@ void App::drawToast(Canvas& c) {
     const Theme& t = _dark ? DarkTheme : LightTheme;
     constexpr float Size = 17;
     constexpr int PadX = 22, Height = 42;
-    // A button it names goes in as the hints at the bottom draw it.
-    constexpr float Radius = 11, ButtonGap = 6;
-    bool button = _toastButton && _toast == _toastButtonWith && _toastButtonAt <= _toast.size();
-    std::string before = button ? _toast.substr(0, _toastButtonAt) : _toast, after = button ? _toast.substr(_toastButtonAt) : "";
-    float beforeW = _font.measure(before, Size), buttonW = button ? Radius * 2 + ButtonGap : 0;
-    int width = (int)(beforeW + buttonW + _font.measure(after, Size)) + PadX * 2;
+    // A button it names goes in as the bottom of the screen draws it, its glyph and its label on the bar's own colour, so it reads as the
+    // button and not as words.
+    constexpr float Radius = 13, LabelSize = 16, LabelGap = 8, ChipPad = 8;
+    bool button = _toastButton && _toast == _toastButtonWith && _toastButtonAt + _toastLabelLength <= _toast.size();
+    std::string before = button ? _toast.substr(0, _toastButtonAt) : _toast;
+    std::string label = button ? _toast.substr(_toastButtonAt, _toastLabelLength) : "";
+    std::string after = button ? _toast.substr(_toastButtonAt + _toastLabelLength) : "";
+    float beforeW = _font.measure(before, Size), labelW = label.empty() ? 0 : LabelGap + _font.measure(label, LabelSize);
+    float chipW = button ? ChipPad * 2 + Radius * 2 + labelW : 0;
+    int width = (int)(beforeW + chipW + _font.measure(after, Size)) + PadX * 2;
     double shown = easeOut((_time - _toastSince) / FadeTime);
     if (_toastUntil > 0)
         shown = std::min(shown, std::max(0.0, (_toastUntil - _time) / 0.2));
@@ -286,10 +290,15 @@ void App::drawToast(Canvas& c) {
         c.textCenter(_font, ScreenW / 2.0f, pill.y + 27.0f, _toast, Size, t.text.withAlpha(alpha));
         return;
     }
-    float x = (float)pill.x + PadX;
+    float x = (float)pill.x + PadX, middle = pill.y + Height / 2.0f;
     c.text(_font, x, pill.y + 27.0f, before, Size, t.text.withAlpha(alpha));
-    drawButtonGlyph(c, x + beforeW + Radius, pill.y + Height / 2.0f, _toastButton, Radius, t.text.withAlpha(alpha), t.raised.withAlpha(alpha));
-    c.text(_font, x + beforeW + buttonW, pill.y + 27.0f, after, Size, t.text.withAlpha(alpha));
+    Rect chip{(int)(x + beforeW), pill.y + 4, (int)chipW, Height - 8};
+    c.fillRound(chip, chip.h / 2, t.background.withAlpha(alpha));
+    float glyph = chip.x + ChipPad + Radius;
+    drawButtonGlyph(c, glyph, middle, _toastButton, Radius, t.text.withAlpha(alpha), t.background.withAlpha(alpha));
+    if (!label.empty())
+        c.text(_font, glyph + Radius + LabelGap, middle + LabelSize * 0.36f, label, LabelSize, t.text.withAlpha(alpha));
+    c.text(_font, x + beforeW + chipW, pill.y + 27.0f, after, Size, t.text.withAlpha(alpha));
 }
 
 void App::drawButtonGlyph(Canvas& c, float cx, float cy, const char* name, float radius, Color fill, Color ink) {
@@ -865,9 +874,13 @@ void App::drawMain(Canvas& c) {
             drawRow(c, *rows[(size_t)i], y);
             int top = std::max(y, ListTop), bottom = std::min(y + RowH, ListTop + ListH);
             if (bottom > top) {
-                _hits.push_back(Hit{Rect{0, top, ScreenW, bottom - top}, [this, i] {
-                    _focus[_tab] = i;
-                    toggleRow(i);
+                // The game drawn there, wherever it is on the list by the time the tap comes.
+                _hits.push_back(Hit{Rect{0, top, ScreenW, bottom - top}, [this, key = rows[(size_t)i]->key] {
+                    int at = shownIndexOf(key);
+                    if (at < 0)
+                        return;
+                    _focus[_tab] = at;
+                    toggleRow(at);
                 }});
             }
         }
@@ -2749,9 +2762,9 @@ void App::drawDetails(Canvas& c) {
     }
     hints.push_back({"A", "Look inside", [this] { goInside(); }, opened});
     if (!action.empty()) {
-        hints.push_back({"X", action, [this] {
+        hints.push_back({"X", action, [this, key = in.key] {
             closeInside();
-            onlyTheSelected([this] { pressCompress(); });
+            onlyThis(key, [this] { pressCompress(); });
         }});
     }
     hints.push_back({"+", "Menu", [this] { openMenu(MenuInside); }});

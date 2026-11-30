@@ -400,12 +400,12 @@ void App::analyze(const std::vector<std::string>& keys, bool measuring) {
     struct Sorted {
         App& app;
         int& tab;
-        // However it ended, what's known by now goes in order.
+        // However it ended, what's known by now goes in order, with the pointer on the game it was on, as someone may be about to press A on it.
         ~Sorted() {
             sys::Lock lock(app._mutex);
             if (tab >= 0)
                 app._sortedByGain[tab] = true;
-            app.sortRowsLocked();
+            app.sortRowsLocked(true);
             if (app._cacheChanged)
                 app.saveCacheLocked();
             app.closeOpenJob();
@@ -1347,6 +1347,8 @@ void App::compress(const std::vector<std::string>& keys) {
                 found->state = RowState::Ready;
                 found->ticked = false;
                 found->byHand = true;
+                // Done by the job, it isn't ticked again when the ticks from before doing just this game are put back.
+                _savedTicks.erase(found->key);
                 found->notes.push_back("An NSP of it, compressed, has been saved in " + nspFolder() + ". It's on Game files to install");
             } else if (state == RowState::Done) {
                 found->ticked = false;
@@ -1512,16 +1514,16 @@ void App::compressOne(const Row& row, ResultLine& result, bool& leftOut) {
         result.message = why;
         return;
     }
-    // Asking for it to be installed is asking for it to be installed, whatever it would gain. One a first look can't vouch for is read in full
-    // first, and one whose tick is the person's is done whatever it saves.
+    // Asking for it to be installed is asking for it to be installed, whatever it would gain. One its developer or another tool compressed is
+    // made again only when it's ticked by hand, whoever's list it's on, as its updates would then need the original game. It's never ticked by
+    // itself, but an installed game is only known to be one once it's analyzed.
+    if (!row.byHand && !_installNow && options.compress && !options.keepCompressed && estimate.byMakers && !estimate.alreadyCompressed) {
+        leftOut = true;
+        result.message = UpdatesNeedOriginal;
+        return;
+    }
+    // One a first look can't vouch for is read in full first, and one whose tick is the person's is done whatever it saves.
     if (!row.chosen() && !_installNow) {
-        // One its developer or another tool compressed is made again only when it's ticked by hand, as its updates would then need the original
-        // game. It's never ticked by itself, but an installed game is only known to be one once it's analyzed.
-        if (options.compress && !options.keepCompressed && estimate.byMakers && !estimate.alreadyCompressed) {
-            leftOut = true;
-            result.message = UpdatesNeedOriginal;
-            return;
-        }
         Row judged = row;
         // As it was on the list. Marked as being worked on, a compressed game file didn't count as compressed, and so not as one to install:
         // every ticked one was left out as already compressed.
@@ -2018,6 +2020,13 @@ void App::extract(const std::vector<std::string>& keys) {
         });
         result.outcome = format("%s extracted", formatSize(bytes).c_str());
         result.after = bytes;
+        // Done by the job, the folder it's made comes onto Game files unticked, and isn't ticked by itself.
+        Row folder;
+        folder.tab = TabFiles;
+        folder.application = row.application;
+        folder.extracted = output;
+        sys::Lock lock(_mutex);
+        _heldTicks[gameOf(folder)] = HeldTick{false, true, false, false, false};
     }, [&](int, double seconds) { return format("Extracted to %s, in %s.", output.c_str(), formatElapsed(seconds).c_str()); }, true);
     closeOpenJob();
     forgetFileScan();

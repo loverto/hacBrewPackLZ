@@ -171,6 +171,8 @@ public:
         bool byHand = false;
         /// Its list's ticks are the person's (Row::yours).
         bool yours = false;
+        /// Ticked as the person's, it was found not worth it and stays in To do (Row::heldToDo).
+        bool held = false;
         bool blocked = false;
         std::string state;
         /// What the row says, as drawn: the line under the name, the sizes, and anything said in place of them.
@@ -375,6 +377,11 @@ private:
         /// Its list's ticks are the person's: a game on it has been ticked or unticked by hand since this one came onto it. Nothing ticks or
         /// unticks it by itself then, and ticked, it's done whatever it saves. Worth it only hands the list back.
         bool yours = false;
+        /// Its list became the person's while it was still waiting for its first look, or before the list had come up once since the app
+        /// opened. Its tick was only a placeholder, so that look decides it, and then it's yours.
+        bool yoursAfterLook = false;
+        /// Ticked as the person's while it was to do, and then found not worth it: it stays in To do, where X does it.
+        bool heldToDo = false;
         /// Its tick is the person's, as they gave it or as their list's.
         bool chosen() const { return byHand || yours; }
         bool hasEstimate = false;
@@ -844,6 +851,11 @@ private:
     void updateFreeSpace();
     std::shared_ptr<Image> listIconFrom(const Bytes& jpeg);
     void bringIn(Row row, std::map<std::string, Row>* previous);
+    /// Which game a row is, whatever its key: the same game found again under another one, as another copy of it, or once it's off the list a
+    /// moment, as when it's looked through again or a read is turned down.
+    static std::string gameOf(const Row& row);
+    /// A row going off the list keeps the tick the person gave it, for when its game comes back (gameOf).
+    void keepTickLocked(const Row& row);
     std::string fingerprintOf(const InstalledGame& game) const;
     Row rowFor(const InstalledGame& game);
     void applyContents(Row& row, const InstalledGame& game);
@@ -885,7 +897,8 @@ private:
     void judgeAllLocked();
     void judgeFilesOfLocked(u64 application);
     void installedGoneLocked(const std::set<u64>& applications);
-    void sortRowsLocked();
+    /// With followFocus, the game that has the focus keeps it even at the top of the list.
+    void sortRowsLocked(bool followFocus = false);
     /// Where a game goes in a sort by gain: those with a figure, then those measured first, then those left out, then those with no answer yet.
     static int gainRank(const Row& row) { return !row.hasEstimate ? 3 : !row.belowMinimum.empty() ? 2 : row.notSure ? 1 : 0; }
     Row* findLocked(const std::string& key);
@@ -1060,9 +1073,13 @@ private:
     void judgeUpdateOver(InstalledGame& game);
     /// Throws, saying what it takes, if an update to be made part of a game installed as a copy this compressed doesn't fit it.
     void checkUpdateFits(const TitleJob& job, bool installedOverIt);
-    void showToast(const std::string& text, double seconds = 2.2, const char* button = nullptr, size_t buttonAt = 0);
+    void showToast(const std::string& text, double seconds = 2.2, const char* button = nullptr, size_t buttonAt = 0, size_t labelLength = 0);
     void showAbout();
     void toggleRow(int index);
+    /// The game with that key on the list as it's shown, or -1.
+    int shownIndexOf(const std::string& key);
+    /// The person ticks or unticks a game, which is then theirs, and isn't put back as it was after doing just one game (restoreTicks).
+    void tickByHandLocked(Row& row, bool ticked);
     bool tickAll(bool ticked);
     bool takeTicksLocked(const Row* changed);
     void tickWorthIt();
@@ -1071,9 +1088,10 @@ private:
     TickAction nextTickActionLocked();
     static const char* tickActionLabel(TickAction action);
     void cycleTicks();
-    void onlyTheSelected(std::function<void()> action);
+    void onlyThis(const std::string& key, std::function<void()> action);
     void onlyThese(const std::vector<std::string>& keys, std::function<void()> action);
     void restoreTicks();
+    void restoreTickLocked(Row& row, std::pair<bool, bool> saved);
     std::vector<std::string> tickedGames();
     void setTab(int tab);
     /// Where L and R are: the overview is first, then the lists.
@@ -1690,8 +1708,20 @@ private:
     int _focusSeen[TabCount] = {0, 0};
     double _scroll[TabCount] = {0, 0};
     int _tickStep[TabCount] = {0, 0};
-    /// What was ticked before doing something to just the selected game, to go back to afterwards.
-    std::vector<std::pair<std::string, std::pair<bool, bool>>> _savedTicks;
+    /// Where Y had got to when a list became the person's and it went to Worth it only, to go on from there afterwards, or -1.
+    int _tickSkipped[TabCount] = {-1, -1};
+    /// What was ticked before doing something to just the selected game, to go back to afterwards: each game's tick, and whether it was by hand.
+    std::map<std::string, std::pair<bool, bool>> _savedTicks;
+    /// Each list's ticks are the person's (Row::yours).
+    bool _listYours[TabCount] = {false, false};
+    /// Each list has come up once since the app opened. A game that comes onto a list that's the person's before then only has a placeholder
+    /// tick (Row::yoursAfterLook).
+    std::atomic<bool> _cameUp[TabCount] = {{false}, {false}};
+    /// The person's ticks of games off the list for now, by gameOf, to give back when they come back.
+    struct HeldTick {
+        bool ticked, byHand, yours, yoursAfterLook, heldToDo;
+    };
+    std::map<std::string, HeldTick> _heldTicks;
     double _focusShown = 0;
     double _scrollShown = 0;
     double _tabShown = 0;
@@ -1739,6 +1769,8 @@ private:
     /// still the one it was given with.
     const char* _toastButton = nullptr;
     size_t _toastButtonAt = 0;
+    /// How much of the message after it is the button's label, drawn as the bottom of the screen draws it.
+    size_t _toastLabelLength = 0;
     std::string _toastButtonWith;
     /// The note that ticks have become the person's has been said since the app opened.
     bool _ticksNoted = false;

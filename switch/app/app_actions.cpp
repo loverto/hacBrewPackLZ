@@ -20,11 +20,12 @@ void App::showMessage(const std::string& title, const std::string& text) {
     _dirty = true;
 }
 
-void App::showToast(const std::string& text, double seconds, const char* button, size_t buttonAt) {
+void App::showToast(const std::string& text, double seconds, const char* button, size_t buttonAt, size_t labelLength) {
     _toast = text;
     _toastUntil = _time + seconds;
     _toastButton = button;
     _toastButtonAt = buttonAt;
+    _toastLabelLength = labelLength;
     _toastButtonWith = button ? text : std::string();
     _dirty = true;
 }
@@ -54,61 +55,108 @@ void App::toggleRow(int index) {
     Row& row = *rows[(size_t)index];
     if (!row.blocked.empty())
         return;
-    row.ticked = !row.ticked;
-    row.byHand = true;
+    tickByHandLocked(row, !row.ticked);
     row.tickedAt = _time;
     takeTicksLocked(&row);
     _dirty = true;
+}
+
+int App::shownIndexOf(const std::string& key) {
+    sys::Lock lock(_mutex);
+    auto rows = visibleRowsLocked(_tab);
+    for (int i = 0; i < (int)rows.size(); i++) {
+        if (rows[(size_t)i]->key == key)
+            return i;
+    }
+    return -1;
+}
+
+void App::tickByHandLocked(Row& row, bool ticked) {
+    row.ticked = ticked;
+    row.byHand = true;
+    _savedTicks.erase(row.key);
 }
 
 /// True if it said the note about ticks, rather than leave the button to say what it did.
 bool App::tickAll(bool ticked) {
     sys::Lock lock(_mutex);
     for (auto* row : visibleRowsLocked(_tab)) {
-        if (row->blocked.empty()) {
-            row->ticked = ticked;
-            row->byHand = true;
-        }
+        if (row->blocked.empty())
+            tickByHandLocked(*row, ticked);
     }
     _dirty = true;
     return takeTicksLocked(nullptr);
 }
 
 /// A game ticked or unticked by hand makes the ticks on its list the person's (Row::yours), Installed games and Game files each on their own.
-/// The first time after the app opens that this stops a game being ticked by itself, as one is still waiting for its first look or to be read
-/// in full, a note says so, with Y drawn before Worth it only. Not with compression off, when Y has no Worth it only. True if it's said.
+/// A game still waiting for its first look, that nobody ticked or unticked, only has a placeholder tick: its first look decides it, and then
+/// it's held too (Row::yoursAfterLook). Y then offers Worth it only, which hands the list back. The first time after the app opens that this
+/// stops a game being ticked by itself, as one is still waiting to be read in full, a note says so, with Worth it only drawn as Y is at the
+/// bottom. Not with compression off, when Y has no Worth it only. True if it's said.
 bool App::takeTicksLocked(const Row* changed) {
     bool wouldTick = false;
     for (auto& row : _rows) {
-        if (row.tab != _tab)
+        if (row.tab != _tab || row.yours)
             continue;
+        // While just one game is being done, by the tick it had before, which is put back afterwards.
+        auto saved = _savedTicks.find(row.key);
+        bool ticked = saved != _savedTicks.end() ? saved->second.first : row.ticked, byHand = saved != _savedTicks.end() ? saved->second.second : row.byHand;
         bool firstLook = !(_settings.hideSmall && row.tiny) && row.ready && !row.hasEstimate && row.blocked.empty() && row.state == RowState::Ready;
         bool waiting = firstLook || (_settings.thorough && unmeasuredLocked(row));
-        wouldTick = wouldTick || (&row != changed && !row.yours && !row.ticked && waiting);
-        row.yours = true;
+        wouldTick = wouldTick || (&row != changed && !ticked && waiting);
+        if (!row.hasEstimate && !byHand && (row.state == RowState::Ready || row.state == RowState::Working))
+            row.yoursAfterLook = true;
+        else
+            row.yours = true;
     }
+    // Y goes on from where it was once Worth it only has been offered.
+    if (!_listYours[_tab] && _settings.compress) {
+        _tickSkipped[_tab] = _tickStep[_tab];
+        _tickStep[_tab] = (int)TickAction::WorthIt;
+    }
+    _listYours[_tab] = true;
     if (!wouldTick || _ticksNoted || !_settings.compress)
         return false;
     _ticksNoted = true;
     const std::string note = "Nothing else gets ticked by itself now. Worth it only turns that back on.";
-    showToast(note, 5, "Y", note.find("Worth it only"));
+    const std::string label = tickActionLabel(TickAction::WorthIt);
+    showToast(note, 5, "Y", note.find(label), label.size());
     return true;
 }
 
 /// Ticks what's worth it, and hands ticking on the list back to the app, until a game on it is ticked or unticked by hand again.
 void App::tickWorthIt() {
     sys::Lock lock(_mutex);
+    _listYours[_tab] = false;
     for (auto& row : _rows) {
         if (row.tab != _tab)
             continue;
-        row.yours = false;
+        // Doing just one game first puts back what that changed.
+        auto saved = _savedTicks.find(row.key);
+        if (saved != _savedTicks.end()) {
+            restoreTickLocked(row, saved->second);
+            _savedTicks.erase(saved);
+        }
+        row.yours = row.yoursAfterLook = false;
         if (!leftOffListLocked(row))
             row.byHand = false;
+    }
+    // A game off the list for now comes back as the app's to tick, unless it was ticked or unticked by hand.
+    for (auto held = _heldTicks.begin(); held != _heldTicks.end();) {
+        if (held->first.rfind(format("%d ", _tab), 0) != 0) {
+            ++held;
+            continue;
+        }
+        held->second.yours = held->second.yoursAfterLook = false;
+        held = held->second.byHand ? std::next(held) : _heldTicks.erase(held);
     }
     judgeAllLocked();
 }
 
 bool App::tickActionChangesLocked(TickAction action) {
+    // On a list that's the person's, it always hands ticking back, even if no tick changes.
+    if (action == TickAction::WorthIt && _listYours[_tab])
+        return true;
     for (auto* row : visibleRowsLocked(_tab)) {
         if (!row->blocked.empty())
             continue;
@@ -151,7 +199,8 @@ void App::cycleTicks() {
     {
         sys::Lock lock(_mutex);
         action = nextTickActionLocked();
-        _tickStep[_tab] = ((int)action + 1) % tickActionCount();
+        _tickStep[_tab] = action == TickAction::WorthIt && _tickSkipped[_tab] >= 0 ? _tickSkipped[_tab] : ((int)action + 1) % tickActionCount();
+        _tickSkipped[_tab] = -1;
     }
     switch (action) {
         case TickAction::All:
@@ -169,33 +218,20 @@ void App::cycleTicks() {
     }
 }
 
-/// What's done to ticked games, done to the one selected, leaving the rest ticked as they were afterwards.
-void App::onlyTheSelected(std::function<void()> action) {
-    {
-        sys::Lock lock(_mutex);
-        auto rows = visibleRowsLocked(_tab);
-        int index = _focus[_tab];
-        if (index < 0 || index >= (int)rows.size())
-            return;
-        _savedTicks.clear();
-        for (int i = 0; i < (int)rows.size(); i++) {
-            Row& row = *rows[(size_t)i];
-            _savedTicks.emplace_back(row.key, std::make_pair(row.ticked, row.byHand));
-            row.ticked = i == index;
-            row.byHand = true;
-        }
-        _dirty = true;
-    }
-    action();
+/// What's done to ticked games, done to the one given, the game that was selected or on the screen, leaving the rest ticked as they were
+/// afterwards. By its key, as the list may have moved it since.
+void App::onlyThis(const std::string& key, std::function<void()> action) {
+    if (shownIndexOf(key) >= 0)
+        onlyThese({key}, std::move(action));
 }
 
-/// Only the games given are ticked, for as long as it takes to act on them, as the overview does with what it counts.
+/// Only the games given are ticked, for as long as it takes to act on them, as the overview does with what it counts. Done again before the
+/// ticks are put back, what was ticked before either is what's put back.
 void App::onlyThese(const std::vector<std::string>& keys, std::function<void()> action) {
     {
         sys::Lock lock(_mutex);
-        _savedTicks.clear();
         for (auto* row : visibleRowsLocked(_tab)) {
-            _savedTicks.emplace_back(row->key, std::make_pair(row->ticked, row->byHand));
+            _savedTicks.emplace(row->key, std::make_pair(row->ticked, row->byHand));
             row->ticked = std::find(keys.begin(), keys.end(), row->key) != keys.end();
             row->byHand = true;
         }
@@ -204,17 +240,24 @@ void App::onlyThese(const std::vector<std::string>& keys, std::function<void()> 
     action();
 }
 
+/// The ticks as they were before doing just one game, once that's done. Not on a game the person has ticked or unticked since (tickByHandLocked),
+/// one a job has done, or one that can't be done any more, which stays unticked.
 void App::restoreTicks() {
     sys::Lock lock(_mutex);
     for (auto& saved : _savedTicks) {
-        Row* row = findLocked(saved.first);
-        if (row && row->state != RowState::Done) {
-            row->ticked = saved.second.first;
-            row->byHand = saved.second.second;
-        }
+        if (Row* row = findLocked(saved.first))
+            restoreTickLocked(*row, saved.second);
     }
     _savedTicks.clear();
     judgeAllLocked();
+}
+
+void App::restoreTickLocked(Row& row, std::pair<bool, bool> saved) {
+    if (row.state == RowState::Done)
+        return;
+    row.byHand = saved.second;
+    bool usable = (row.blocked.empty() || passingBlock(row.blocked)) && !(row.state == RowState::Failed && cantBeUsed(row.message));
+    row.ticked = usable && saved.first;
 }
 
 std::vector<std::string> App::tickedGames() {
@@ -865,12 +908,11 @@ void App::analyzeAgain() {
                 row->kept = Row::Kept{gainRank(*row), row->estimate.sureSavedFraction(), isCompressed(*row)};
             row->hasEstimate = false;
             row->belowMinimum.clear();
-            row->byHand = false;
             if (row->state == RowState::Failed)
                 row->state = RowState::Ready;
             row->message.clear();
-            // Ticks that are the person's stay as they left them.
-            if (!anyTicked && !row->yours)
+            // Ticks that are the person's stay as they left them, whoever's list it is.
+            if (!anyTicked && !row->chosen())
                 row->ticked = row->state != RowState::Done;
             count++;
         }
@@ -1123,13 +1165,15 @@ bool App::askAboutGamesWithoutUpdates() {
         bool anyLeft = false;
         {
             sys::Lock lock(_mutex);
+            // The person's answer, as unticking them by hand would be. Doing just one game, the rest of the list isn't taken by it.
+            bool justOne = !_savedTicks.empty();
             for (auto* row : visibleRowsLocked(_tab)) {
-                if (sameSize(*row)) {
-                    row->ticked = false;
-                    row->byHand = true;
-                }
+                if (sameSize(*row))
+                    tickByHandLocked(*row, false);
                 anyLeft = anyLeft || (row->ticked && row->blocked.empty());
             }
+            if (!justOne)
+                takeTicksLocked(nullptr);
             _dirty = true;
         }
         if (anyLeft)
@@ -1198,6 +1242,10 @@ std::string App::leftAsItIsLocked(const Row& row) {
     std::string why = nothingToGainReason(row, row.estimate);
     if (why.empty() && !row.chosen() && !_installNow && !row.notSure && !row.belowMinimum.empty() && !compressedToInstallLocked(row))
         why = row.belowMinimum;
+    // One its developer or another tool compressed is made again only when it's ticked by hand, as compressOne has it.
+    bool asItIs = row.tab != TabInstalled && goesOnConsole(row);
+    if (why.empty() && !row.byHand && !_installNow && !asItIs && row.estimate.byMakers && !row.estimate.alreadyCompressed)
+        why = UpdatesNeedOriginal;
     return why;
 }
 
@@ -1857,6 +1905,8 @@ struct App::MenuFacts {
     bool renameThis = false, renameTicked = false;
     std::string aboutName;
     std::vector<std::string> about;
+    /// The game that's selected, which This game acts on, wherever the list moves it meanwhile.
+    std::string focusedKey;
     /// It can be opened, for its details and to look inside, which say what About this game did and more.
     bool canLook = false;
 };
@@ -1894,6 +1944,7 @@ App::MenuFacts App::menuFacts() {
         else if (focused.updateOverCopy && focused.state != RowState::Done)
             facts.about.insert(facts.about.begin(), UpdateToMakePartAbout);
         facts.aboutName = focused.name;
+        facts.focusedKey = focused.key;
         facts.canLook = canLookInside(focused);
         if (focused.state != RowState::Working)
             facts.removeThis = focused.tab == TabInstalled ? (_console ? "Uninstall this game" : "") : !focused.extracted.empty() ? "Delete this folder" : "Delete this file";
@@ -1969,12 +2020,12 @@ void App::openMenu(int page, int root) {
                 });
             }
             if (_tab != TabInstalled && _console)
-                add("Install this game", [this] { onlyTheSelected([this] { pressInstall(); }); });
+                add("Install this game", [this, key = facts.focusedKey] { onlyThis(key, [this] { pressInstall(); }); });
             if (facts.anyFile) {
-                add("Extract this game", [this] { onlyTheSelected([this] { doWhenFree([this] { beginExtract(); }); }); });
-                add("Check this game for damage", [this] { onlyTheSelected([this] { doWhenFree([this] { beginCheck(); }); }); });
+                add("Extract this game", [this, key = facts.focusedKey] { onlyThis(key, [this] { doWhenFree([this] { beginExtract(); }); }); });
+                add("Check this game for damage", [this, key = facts.focusedKey] { onlyThis(key, [this] { doWhenFree([this] { beginCheck(); }); }); });
             }
-            add("Analyze this game again", [this] { onlyTheSelected([this] { analyzeAgain(); }); });
+            add("Analyze this game again", [this, key = facts.focusedKey] { onlyThis(key, [this] { analyzeAgain(); }); });
             add("Hide this game from the list", [this] { hideFocused(); });
             // Only for a copy made here whose name isn't the one File names gives it.
             if (facts.renameThis)
@@ -1996,10 +2047,11 @@ void App::openMenu(int page, int root) {
         case MenuInside: {
             // What Details and Look inside can do, as their buttons say, and what there's no room for along the bottom.
             bool opened = false, asBytes = false, deeper = false, saving = false;
-            std::string action;
+            std::string action, key;
             {
                 sys::Lock lock(_mutex);
                 if (_inside) {
+                    key = _inside->key;
                     opened = _inside->ready && _inside->problem.empty();
                     asBytes = _inside->asBytes;
                     deeper = _inside->folder != 0 || _inside->foundFrom >= 0;
@@ -2011,20 +2063,20 @@ void App::openMenu(int page, int root) {
                 if (opened)
                     add("Look inside", [this] { goInside(); });
                 if (!action.empty()) {
-                    add(action + " this game", [this] {
+                    add(action + " this game", [this, key] {
                         closeInside();
-                        onlyTheSelected([this] { pressCompress(); });
+                        onlyThis(key, [this] { pressCompress(); });
                     });
                 }
                 // Extracting and checking it, as This game has them, so a game's own page has all that can be done to it, as in every version.
                 if (facts.anyFile) {
-                    add("Extract this game", [this] {
+                    add("Extract this game", [this, key] {
                         closeInside();
-                        onlyTheSelected([this] { doWhenFree([this] { beginExtract(); }); });
+                        onlyThis(key, [this] { doWhenFree([this] { beginExtract(); }); });
                     });
-                    add("Check this game for damage", [this] {
+                    add("Check this game for damage", [this, key] {
                         closeInside();
-                        onlyTheSelected([this] { doWhenFree([this] { beginCheck(); }); });
+                        onlyThis(key, [this] { doWhenFree([this] { beginCheck(); }); });
                     });
                 }
                 if (facts.renameThis) {

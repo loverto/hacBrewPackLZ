@@ -57,7 +57,7 @@ void App::update(const InputState& input, double dt) {
     if (_resortWanted && _time - _lastPressAt >= 2 && !_dialog && !_menu) {
         _resortWanted = false;
         sys::Lock lock(_mutex);
-        sortRowsLocked();
+        sortRowsLocked(true);
         _dirty = true;
     }
 
@@ -112,7 +112,8 @@ void App::update(const InputState& input, double dt) {
         }
     }
 
-    if (!_savedTicks.empty() && _screen == Screen::Main && !_dialog && !_menu && !_afterWork && !busy())
+    // A job can change what's to be put back, so that's only looked at once nothing's running.
+    if (_screen == Screen::Main && !_dialog && !_menu && !_afterWork && !busy() && !_savedTicks.empty())
         restoreTicks();
     // What came on the screen since, to move it in.
     if (_screen != _screenSeen) {
@@ -809,6 +810,7 @@ App::Snapshot App::snapshot() {
             full.ticked = row.ticked;
             full.byHand = row.byHand;
             full.yours = row.yours;
+            full.held = row.heldToDo;
             full.blocked = !row.blocked.empty();
             full.state = states[(int)row.state];
             ShownRow shown = shownLocked(row);

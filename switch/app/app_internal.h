@@ -209,6 +209,14 @@ std::string plainReason(const std::string& failure);
 /// What plainReason says when it has no plainer words for a failure.
 extern const char* const NoPlainReason;
 
+/// What a game file says while a file in the NSP folder wasn't read, as the card turned it down.
+constexpr const char* FileNotRead = "A file wasn't read. Refresh the list in the + menu";
+
+/// What stops a game for now only: a file the card turned down, or the game being open. A tick the person gave it waits underneath.
+inline bool passingBlock(const std::string& blocked) {
+    return blocked == FileNotRead || blocked.rfind("It's open right now", 0) == 0 || blocked.rfind("hacBrewPackLZ is open through", 0) == 0;
+}
+
 /// The game itself can't be done as it is: it's damaged, an update isn't for it, or the keys or its ticket can't open it. It loses its tick,
 /// whoever gave it. Trouble with the card, the room, memory or a PC may go another way next time.
 inline bool cantBeUsed(const std::string& failure) {
