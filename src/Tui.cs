@@ -72,6 +72,11 @@ internal sealed partial class Tui
     private IReadOnlyList<(string From, string To)> _renameOne = [], _renameTicked = [], _renaming = [];
     private string? _renameOnly;
     private string? _message;
+    /// <summary>The note that the list's ticks are the person's now is on the line above the keys (Session.TicksNote).</summary>
+    private bool _ticksNote;
+    /// <summary>Where T is in going round Tick all, Untick all and Worth it only, as Y on the Switch, and where it was when the list became the
+    /// person's and it went to Worth it only, to go on from there afterwards, or -1.</summary>
+    private int _tickStep, _tickSkipped = -1;
     private int _selected;
     /// <summary>The game the pointer was on when the view changed, and the line of the list it was on, to find it again in the new view.</summary>
     private string? _anchorKey;
@@ -628,7 +633,7 @@ internal sealed partial class Tui
                 some.Add(new("", "Check them for damage", () => StartJob(_session.Check(), "Games' folders have nothing packed in them to check.")));
                 some.Add(new("", "Analyze them again", () => _session.AnalyzeAgain()));
             }
-            some.Add(new("T", ticked == s.Rows.Length ? "Untick all" : "Tick all", () => _session.SelectAll(ticked != s.Rows.Length)));
+            some.Add(new("T", TickLabel(NextTickAction(s)), CycleTicks));
             if (ticked > 0 && _renameTicked.Count > 0)
                 some.Add(new("", "Rename ticked", () => AskToRename(null)));
             if (ticked > 0)
@@ -658,6 +663,54 @@ internal sealed partial class Tui
         _renameOnly = only;
         if (_renaming.Count > 0)
             _prompt = Prompt.Rename;
+    }
+
+    private enum TickAction { All, None, WorthIt }
+
+    private static string TickLabel(TickAction action) => action switch { TickAction.All => "Tick all", TickAction.None => "Untick all", _ => Session.WorthItOnly };
+
+    /// <summary>What T does next: round Tick all, Untick all and Worth it only from where it got to, leaving out one that would change nothing,
+    /// as Y does on the Switch. On a list whose ticks are the person's, Worth it only always hands ticking back. With compression off there's
+    /// no Worth it only.</summary>
+    private TickAction NextTickAction(SessionSnapshot s)
+    {
+        int count = Compressing ? 3 : 2;
+        for (int i = 0; i < count; i++)
+        {
+            var action = (TickAction)((_tickStep + i) % count);
+            if (action switch { TickAction.All => !s.Rows.All(r => r.Selected), TickAction.None => s.Rows.Any(r => r.Selected), _ => s.WorthItChanges })
+                return action;
+        }
+        return (TickAction)(_tickStep % count);
+    }
+
+    /// <summary>T: does what it says next, and goes on round from there. After Worth it only, it goes on from where it was before the list
+    /// became the person's.</summary>
+    private void CycleTicks()
+    {
+        var s = _session.Snapshot();
+        // Ticks can't change while something's going on, measuring included.
+        if (s.Rows.Length == 0 || s.Activity != SessionActivity.Idle)
+            return;
+        var action = NextTickAction(s);
+        _tickStep = action == TickAction.WorthIt && _tickSkipped >= 0 ? _tickSkipped : ((int)action + 1) % (Compressing ? 3 : 2);
+        _tickSkipped = -1;
+        if (action == TickAction.WorthIt)
+            _session.TickWorthIt();
+        else
+            TicksTaken(s, _session.SelectAll(action == TickAction.All));
+    }
+
+    /// <summary>After a tick by hand, Tick all or Untick all: once that's made the list's ticks the person's, T offers Worth it only next, as Y
+    /// does on the Switch, and the note about it goes up when it's due.</summary>
+    private void TicksTaken(SessionSnapshot before, bool noteDue)
+    {
+        if (!before.TicksYours && Compressing && _session.Snapshot().TicksYours)
+        {
+            _tickSkipped = _tickStep;
+            _tickStep = (int)TickAction.WorthIt;
+        }
+        _ticksNote |= noteDue;
     }
 
     /// <summary>Starts a job on the ticked games, which shows on the list, or says why it didn't start.</summary>
@@ -1043,6 +1096,10 @@ internal sealed partial class Tui
                 lines.AddRange(Wrapped(parts[i], width, i == 0 ? Sgr.Warn : Sgr.Dim));
             return lines;
         }
+        // Gone once ticking is handed back, or anything starts.
+        _ticksNote &= s.TicksYours && !s.IsBusy;
+        if (_ticksNote)
+            return TicksNoteLines(width);
 
         var line = new Line(width).To(Margin);
         switch (s.Activity)
@@ -1072,6 +1129,20 @@ internal sealed partial class Tui
         if (s.UpdateNote is { } note)
             foot.AddRange(Wrapped(note, width, Sgr.Accent));
         return foot;
+    }
+
+    /// <summary>The note that the list's ticks are the person's now, as the Switch says it: Worth it only comes after T, the key that does it,
+    /// drawn as this line draws a key, then the rest of the sentence. In a window too narrow for that on one row, the rest goes on the next.</summary>
+    private static List<string> TicksNoteLines(int width)
+    {
+        string note = Session.TicksNote;
+        int at = note.IndexOf(Session.WorthItOnly, StringComparison.Ordinal);
+        var named = Cap("T", Session.WorthItOnly, next: false);
+        (string text, string style)[] rest = [(note[(at + Session.WorthItOnly.Length)..], Sgr.Dim)];
+        var first = Words(note[..at].TrimEnd(), Sgr.Strong);
+        bool together = Margin + named.Concat(rest).Sum(p => Terminal.DisplayWidth(p.text)) <= width - Margin;
+        var lines = together ? Flow(width, 0, first, [.. named, .. rest]) : Flow(width, 0, first, named, Words(rest[0].text.TrimStart(), Sgr.Dim));
+        return lines.Select(l => l.ToString()).ToList();
     }
 
     /// <summary>How much of something as a number and a bar, in the columns the games' savings are in.</summary>
@@ -1110,7 +1181,7 @@ internal sealed partial class Tui
         if (SendNext(s))
             return Done(Flow(width, 0, Cap("S", "Send to Switch", next: true), Words("the Switch installs the ticked games from this PC", Sgr.Dim)));
         // Games a first look isn't sure of aren't ticked, and may save more than it seems: a thorough analysis reads them in full, and ticks the
-        // ones worth it.
+        // ones worth it, until the ticks are the person's.
         // On Done with nothing ticked, what compressing them came to, as on the Switch and in the Windows app.
         int compressed = s.View == GamesShown.Done && s.Job is null ? s.CompressedCount : 0;
         if (compressed > 0 && !s.Rows.Any(r => r.Selected))
@@ -2094,6 +2165,10 @@ internal sealed partial class Tui
     {
         var snapshot = _session.Snapshot();
         _message = null;
+        // The note about ticks stays while the pointer moves and games are ticked one after another, and goes with any other key.
+        if (key.Key is not (ConsoleKey.UpArrow or ConsoleKey.DownArrow or ConsoleKey.PageUp or ConsoleKey.PageDown or ConsoleKey.Home or ConsoleKey.End
+            or ConsoleKey.Spacebar))
+            _ticksNote = false;
         if (snapshot.ShowingJob)
         {
             HandleJobViewKey(key, snapshot);
@@ -2153,10 +2228,10 @@ internal sealed partial class Tui
                     _message = snapshot.Rows.Any(r => r.Selected) ? "Those all have an answer already." : "Nothing is ticked. Press Space to tick a game.";
                 break;
             case ConsoleKey.Spacebar when _selected < snapshot.Rows.Length:
-                _session.Toggle(snapshot.Rows[_selected]);
+                TicksTaken(snapshot, _session.Toggle(snapshot.Rows[_selected]));
                 break;
             case ConsoleKey.T when snapshot.Rows.Length > 0:
-                _session.SelectAll(!snapshot.Rows.All(r => r.Selected));
+                CycleTicks();
                 break;
             case ConsoleKey.Delete when _selected < snapshot.Rows.Length:
                 _session.Remove(snapshot.Rows[_selected]);
