@@ -108,6 +108,10 @@ internal static class Help
         return !Has("SD card") && (Has("amaged") || Has("keys") || Has("ticket") || Has("different copy") || Has("needs the"));
     }
 
+    /// <summary>Of those, the keys or its ticket couldn't open it, which other keys may.</summary>
+    public static bool KeysCantOpen(string failure) => PlainReason(failure, null) is var plain
+        && (plain.Contains("keys", StringComparison.Ordinal) || plain.Contains("ticket", StringComparison.Ordinal));
+
     /// <summary>What the file system's own error code (2002-NNNN) in a failure means, where nothing in its words says: each number, or range of
     /// them, as the system's list of them has it. The first code with a meaning goes; null if there's none. As plainForFileSystemCode on the
     /// Switch.</summary>

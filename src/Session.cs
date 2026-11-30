@@ -95,6 +95,9 @@ internal sealed record TitleRow(string Key, string Name, string Detail, long Inp
     /// <summary>Ticked as the person's while it was to do, then found not worth it: it stays in To do, where Compress does it.</summary>
     public bool HeldToDo { get; init; }
 
+    /// <summary>It lost its tick as it couldn't be used: if that was the keys or its ticket, new keys give it back.</summary>
+    public bool LostTick { get; init; }
+
     /// <summary>Why the minimum saving would leave this title out, if it would.</summary>
     public string? BelowMinimum { get; init; }
 
@@ -121,8 +124,9 @@ internal sealed record TitleRow(string Key, string Name, string Detail, long Inp
 
     public bool NeedsEstimate => Estimate is null && !IsDone(BatchMode.Convert);
 
-    /// <summary>What Analyze works out: what's ticked, and a game its developer compressed that's unticked only for that, so it has a figure too.</summary>
-    public bool ToAnalyze => (Selected || (ByMakers && !ChosenByHand)) && NeedsEstimate;
+    /// <summary>What Analyze works out: what's ticked, and so it has a figure too, a game its developer compressed that's unticked only for that,
+    /// and one the app left unticked on a list whose ticks are the person's, such as one that came onto it later.</summary>
+    public bool ToAnalyze => (Selected || (!ChosenByHand && (ByMakers || Yours))) && NeedsEstimate;
 
     /// <summary>What kind of title this is, and why it was left out if it was, or that it's measured first, or what making a compressed game
     /// again comes to. What it saves has a column of its own.</summary>
@@ -619,8 +623,7 @@ internal sealed class Session : IUiSink, IDisposable
                 {
                     Settings.Set("--keyset", Path.GetFullPath(path));
                     Settings.Save();
-                    _keyset = null;
-                    _reloadNeeded = true;
+                    KeysChangedLocked();
                 }
                 else
                 {
@@ -702,31 +705,38 @@ internal sealed class Session : IUiSink, IDisposable
         {
             if (_activity != SessionActivity.Idle)
                 return false;
-            int index = _rows.FindIndex(r => r.Key == row.Key);
-            if (index >= 0)
-            {
-                _rows[index] = _rows[index] with { Selected = !_rows[index].Selected, ChosenByHand = true };
-                note = TakeTicksLocked([row.Key]);
-            }
+            if (_rows.Any(r => r.Key == row.Key))
+                note = TakeTicksLocked([row.Key], r => !r.Selected, row.Key);
         }
         Notify();
         return note;
     }
 
     /// <summary>
-    /// A game ticked or unticked by hand makes the list's ticks the person's: from then on the app adds no tick and takes none away, except from a
-    /// game that can't be used any more, and every tick counts as theirs. A game still waiting for its first look only has
-    /// a placeholder tick, which that look decides, and then the list holds it (Judged). Worth it only hands the list back. True the first time
-    /// since the program opened that this stops a game being ticked by itself, as it's still to be read in full: not with compression off, where
-    /// there's no Worth it only. The same as the Switch's takeTicksLocked.
+    /// Games ticked or unticked by hand make the list's ticks the person's: from then on the app adds no tick and takes none away, except from a
+    /// game that can't be used any more, and every tick counts as theirs. A game still waiting for its first look only has a placeholder tick,
+    /// which that look decides, and then the list holds it (Judged). One that comes onto the list afterwards comes unticked (WithKeptTickLocked).
+    /// Worth it only hands the list back. True the first time since the program opened that this stops a game being ticked by itself: one whose
+    /// first look would tick it, or, with Thorough analysis, one still to be read in full, or whose first look may leave it to be. Not with
+    /// compression off, where there's no Worth it only. The same as the Switch's takeTicksLocked.
     /// </summary>
-    /// <param name="changed">The games the person just ticked or unticked.</param>
-    private bool TakeTicksLocked(IReadOnlyCollection<string> changed)
+    /// <param name="touched">The games the person ticks or unticks.</param>
+    /// <param name="ticked">Whether each of them is ticked then.</param>
+    /// <param name="toggled">The one game ticked or unticked by itself, which is the person's choice rather than a game it stops.</param>
+    private bool TakeTicksLocked(HashSet<string> touched, Func<TitleRow, bool> ticked, string? toggled = null)
     {
-        bool thorough = TryReadOptions() is { Measure: true };
-        bool wouldTick = CompressingLocked() && thorough
-            && _rows.Any(r => !changed.Contains(r.Key) && !r.Selected && !r.ChosenByHand && !r.Yours && !r.ByMakers && Unmeasured(r));
-        _rows = _rows.Select(r => r.ChosenByHand || r.Yours || r.Estimate is null ? r : r with { Yours = true }).ToList();
+        bool compressing = CompressingLocked(), thorough = compressing && TryReadOptions() is { Measure: true };
+        bool wouldTick = false;
+        var rows = new List<TitleRow>(_rows.Count);
+        foreach (var was in _rows)
+        {
+            var r = touched.Contains(was.Key) ? was with { Selected = ticked(was), ChosenByHand = true, LostTick = false } : was;
+            wouldTick |= compressing && r.Key != toggled && !was.ChosenByHand && !was.Yours && !r.ByMakers && (r.Estimate is null
+                ? r.State == RowState.Ready && !r.IsDone(BatchMode.Convert) && !r.IsFolder && !r.IsCompressed && (!r.Selected || (thorough && !r.ChosenByHand))
+                : thorough && !r.Selected && Unmeasured(r));
+            rows.Add(r.ChosenByHand || r.Yours || r.Estimate is null ? r : r with { Yours = true });
+        }
+        _rows = rows;
         _ticksYours = true;
         if (!wouldTick || _ticksNoted)
             return false;
@@ -781,9 +791,7 @@ internal sealed class Session : IUiSink, IDisposable
         {
             if (_activity != SessionActivity.Idle)
                 return false;
-            var keys = ListRowsLocked().Where(r => r.Selected && SameSizeRepacked(r)).Select(r => r.Key).ToHashSet();
-            _rows = _rows.Select(r => keys.Contains(r.Key) ? r with { Selected = false, ChosenByHand = true } : r).ToList();
-            note = TakeTicksLocked(keys);
+            note = TakeTicksLocked(ListRowsLocked().Where(r => r.Selected && SameSizeRepacked(r)).Select(r => r.Key).ToHashSet(), _ => false);
         }
         Notify();
         return note;
@@ -804,9 +812,7 @@ internal sealed class Session : IUiSink, IDisposable
         {
             if (_activity != SessionActivity.Idle)
                 return false;
-            var keys = (_jobShown ? JobRowsLocked() : ListRowsLocked()).Select(r => r.Key).ToHashSet();
-            _rows = _rows.Select(r => keys.Contains(r.Key) ? r with { Selected = selected, ChosenByHand = true } : r).ToList();
-            note = TakeTicksLocked(keys);
+            note = TakeTicksLocked((_jobShown ? JobRowsLocked() : ListRowsLocked()).Select(r => r.Key).ToHashSet(), _ => selected);
         }
         Notify();
         return note;
@@ -924,11 +930,20 @@ internal sealed class Session : IUiSink, IDisposable
     public void ReloadKeys()
     {
         lock (_gate)
-        {
-            _keyset = null;
-            _reloadNeeded = true;
-        }
+            KeysChangedLocked();
         StartReading();
+    }
+
+    /// <summary>The keys are read again with the list. A game they or its ticket couldn't open, which new ones may, is to do again, with the tick
+    /// that took away.</summary>
+    private void KeysChangedLocked()
+    {
+        _keyset = null;
+        _reloadNeeded = true;
+        static TitleRow Reopened(TitleRow r) => r.State == RowState.Failed && Help.KeysCantOpen(r.Failure ?? "")
+            ? r with { State = RowState.Ready, Failure = null, Selected = r.Selected || r.LostTick, LostTick = false } : r;
+        _rows = _rows.Select(Reopened).ToList();
+        _heldTicks = _heldTicks.ToDictionary(h => h.Key, h => Reopened(h.Value));
     }
 
     /// <summary>False if nothing was started, because every title already has an answer or something else is running. A thorough analysis
@@ -1520,7 +1535,8 @@ internal sealed class Session : IUiSink, IDisposable
                 Ui.Error($"FAILED: {message}");
                 // One that can't be done as it is, damaged, or that the keys or its ticket can't open, loses its tick, whoever gave it. One
                 // that failed for another reason keeps it, to be tried again.
-                Update(row.Key, r => r with { State = RowState.Failed, Failure = message, Selected = r.Selected && !Help.CantBeUsed(message) });
+                bool cant = Help.CantBeUsed(message);
+                Update(row.Key, r => r with { State = RowState.Failed, Failure = message, Selected = r.Selected && !cant, LostTick = (r.Selected || r.LostTick) && cant });
                 ProblemReports.JobFailed(message);
             }
             lock (_gate)
@@ -1903,17 +1919,20 @@ internal sealed class Session : IUiSink, IDisposable
     }
 
     /// <summary>A game going off the list without being taken off it keeps the person's tick for when it comes back: once the keys work again,
-    /// when games under 1 MB are shown again, or once another program lets go of its file.</summary>
+    /// when games under 1 MB are shown again, or once another program lets go of its file. On a list whose ticks are the person's, so does one
+    /// still waiting for its first look, so it doesn't come back as a game that's new to the list.</summary>
     private void KeepTicksLocked(IEnumerable<TitleRow> leaving)
     {
-        foreach (var row in leaving.Where(r => r.ChosenByHand || r.Yours))
+        foreach (var row in leaving.Where(r => _ticksYours || r.ChosenByHand || r.Yours))
             _heldTicks[row.Key] = row;
     }
 
     /// <summary>A game coming onto the list with the tick the person gave it before it went off. Any other that comes onto a list whose ticks are
-    /// the person's only has a placeholder tick, which its first look decides (Judged).</summary>
+    /// the person's comes unticked, and the list holds it so, until it's ticked by hand or Worth it only: it's analyzed all the same, so its row
+    /// says what it would save. One chosen on its own that's ticked as if by hand, such as a compressed game, stays so.</summary>
     private TitleRow WithKeptTickLocked(TitleRow row) => _heldTicks.Remove(row.Key, out var kept)
-        ? row with { Selected = kept.Selected, ChosenByHand = kept.ChosenByHand, Yours = kept.Yours }
+        ? row with { Selected = kept.Selected, ChosenByHand = kept.ChosenByHand, Yours = kept.Yours, LostTick = kept.LostTick }
+        : _ticksYours && !row.ChosenByHand ? row with { Selected = false, Yours = true }
         : row;
 
     /// <summary>Opens every file and game folder, and puts what's in them on the list in place of what was there.</summary>
