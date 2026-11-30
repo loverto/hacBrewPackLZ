@@ -5543,14 +5543,15 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             report("ticks: the list looked for again keeps whose ticks they are, and games measured afterwards aren't ticked",
                    measuredMore && tickedOn(app, 1) == held, format("measured %d more; ticked ", measuredMore) + listOf(tickedOn(app, 1)) + "; held " + listOf(held));
 
-            // A game that comes onto the list afterwards is decided by its first look, which finds it worth it, so it's ticked, and then the list holds it.
+            // A game that comes onto the list afterwards comes unticked, though its first look finds it worth it, and the list holds it so.
             std::string added = makeGame(Many);
             chooseInMenu(person, app, "Refresh the list");
             bool looked = person.waitFor([&] { return fullRow(app, 1, added).hasEstimate; }, 120);
-            std::set<std::string> withAdded = held;
-            withAdded.insert(added);
-            report("ticks: a game that comes onto the list later is ticked as its first look says and then held, and the rest stay as they were",
-                   looked && tickedOn(app, 1) == withAdded && fullRow(app, 1, added).yours, format("looked at %d, yours %d; ticked ", looked, fullRow(app, 1, added).yours) + listOf(tickedOn(app, 1)));
+            person.settle();
+            App::FullRow addedRow = fullRow(app, 1, added);
+            report("ticks: a game that comes onto the list later comes unticked and held, though its first look finds it worth it, and the rest stay as they were",
+                   looked && addedRow.inToDo && tickedOn(app, 1) == held && addedRow.yours,
+                   format("looked at %d, to do %d, yours %d; ", looked, addedRow.inToDo, addedRow.yours) + addedRow.second + "; ticked " + listOf(tickedOn(app, 1)));
         }
     };
 
@@ -6494,14 +6495,22 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
     };
 
     // A game waiting for its first look when the list becomes the person's: its tick is a placeholder that the first look decides, and then
-    // the list holds it. The same for one hidden under 1 MB, and for one that comes onto the list while it's still coming up the first time.
+    // the list holds it. One hidden under 1 MB, never looked at, turns up later, so it comes unticked, as do games that come onto the list
+    // afterwards, while it's still coming up the first time or later. With Thorough, a tick while games wait for their first look gives the note.
     auto ticksPlaceholders = [&] {
         ticksFresh();
-        // Three that compress and three that don't, none looked at yet, and one under 1 MB that doesn't, hidden.
+        // Three that compress and three that don't, none looked at yet, and one under 1 MB that compresses, hidden.
         std::vector<std::string> names;
         for (int i = 0; i < 6; i++)
             names.push_back(ticksGame(ticksFolders, 20 + i, 2u << 20, i < 3));
-        std::string tiny = ticksGame(ticksFolders, 26, 300u << 10, false);
+        std::string tiny = ticksGame(ticksFolders, 26, 300u << 10, true);
+        {
+            // All of it compresses, so its first look finds it worth it.
+            Bytes data(300u << 10);
+            for (size_t at = 0; at < data.size(); at++)
+                data[at] = (u8)"Ticks are yours. "[at % 17];
+            sys::File(ticksFolders + "/" + tiny + "/romfs/data.bin", sys::File::Mode::Create).write(0, data.data(), data.size());
+        }
         auto console = std::make_unique<SimConsole>(root + "/console_ticks_more", keyset);
         {
             ticksSettings("measureall=0\n");
@@ -6539,14 +6548,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             };
             report("ticks: games waiting for their first look when the list became yours are ticked as that look says: the three that compress, and not the rest",
                    waiting >= 4 && looked && shownTicked() == worth, format("%d waiting; ticked ", waiting) + listOf(shownTicked()));
-            // Then the list holds them: the minimum raised past what a first look can vouch for leaves them ticked.
-            goToOption(person, app, "Minimum saving");
-            for (int i = 0; i < 8; i++)
-                person.press(ButtonRight);
-            goToTab(person, app, 1);
-            person.settle();
-            report("ticks: and then the list holds them, the minimum raised or not", shownTicked() == worth, listOf(shownTicked()));
-            // The one hidden under 1 MB was never looked at: shown, its first look decides, and it isn't ticked.
+            // The one hidden under 1 MB was never looked at, so once shown it turns up unticked and held, though its first look finds it worth it.
             goToOption(person, app, "Hide games under 1 MB");
             person.press(ButtonRight);
             std::string hidden = optionValue(app, "Hide games under 1 MB");
@@ -6554,8 +6556,42 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             bool lookedAt = person.waitFor([&] { return fullRow(app, 1, tiny).hasEstimate; }, 60);
             person.settle();
             App::FullRow tinyRow = fullRow(app, 1, tiny);
-            report("ticks: a game hidden under 1 MB, never looked at, is decided by its first look once shown, and isn't ticked", lookedAt && tinyRow.visible && !tinyRow.ticked,
-                   hidden + format(": looked at %d, shown %d, ticked %d, ", lookedAt, tinyRow.visible, tinyRow.ticked) + tinyRow.second);
+            report("ticks: a game hidden under 1 MB, never looked at, turns up unticked once shown, though its first look finds it worth it",
+                   lookedAt && tinyRow.visible && tinyRow.inToDo && !tinyRow.notSure && tinyRow.yours && !tinyRow.ticked,
+                   hidden + format(": looked at %d, shown %d, to do %d, not sure %d, yours %d, ticked %d, ", lookedAt, tinyRow.visible, tinyRow.inToDo, tinyRow.notSure,
+                                   tinyRow.yours, tinyRow.ticked) + tinyRow.second);
+            // Then the list holds them: the minimum raised past what a first look can vouch for leaves them ticked.
+            goToOption(person, app, "Minimum saving");
+            for (int i = 0; i < 8; i++)
+                person.press(ButtonRight);
+            goToTab(person, app, 1);
+            person.settle();
+            report("ticks: and then the list holds them, the minimum raised or not", shownTicked() == worth, listOf(shownTicked()));
+        }
+
+        // With Thorough, a tick while the rest still wait for their first look holds them: one that comes back not sure then isn't ticked
+        // once it's read in full, so the note is due.
+        wipeData(root);
+        {
+            ticksSettings("measureall=1\nhidesmall=1\n");
+            _putenv_s("HBP_TEST_SLOW_LOOK", "1500");
+            HostPlatform platform(root, keys, console.get());
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            goToTab(person, app, 1);
+            person.waitFor([&] { return app.snapshot().scanned[1] && app.snapshot().rows.size() == names.size(); }, 120);
+            person.settle();
+            int waiting = 0;
+            for (auto& row : app.snapshot().all)
+                waiting += row.tab == 1 && row.visible && !row.hasEstimate && row.ticked ? 1 : 0;
+            ticksOnGame(person, app, names[0]);
+            person.press(ButtonA);
+            std::string said = app.snapshot().toast;
+            _putenv_s("HBP_TEST_SLOW_LOOK", "");
+            person.waitUntilIdle();
+            report("ticks: with Thorough, a tick while others are ticked but still waiting for their first look gives the note", waiting >= 2 && said == ticksNote,
+                   format("%d waiting, ticked; ", waiting) + said);
         }
 
         // The same with one game analyzed again on its own while the rest wait for their first look, and another ticked by hand afterwards.
@@ -6596,8 +6632,8 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         }
 
         // A first look at each, then each answer made into one that can't vouch for it, and the list found again from nothing, slowly: the
-        // games that come onto it after it's become yours, while it's still coming up the first time, are held as their first look left them,
-        // and measuring finds them worth it without ticking them. One more is set aside, as on a USB drive taken out, until the list has come up.
+        // games that come onto it after it's become yours, while it's still coming up the first time, come unticked and are held so, and
+        // measuring finds them worth it without ticking them. One more is set aside, as on a USB drive taken out, until the list has come up.
         sys::removeTree(ticksFolders);
         std::string slow = root + "/sd/ticks more slow", aside = root + "/sd/ticks late aside";
         sys::removeTree(slow);
@@ -6661,8 +6697,8 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
                    some && still && shownThen < many.size() && cameUp && measured && notHeld.empty() && ticked == std::set<std::string>{first},
                    format("%d shown then, came up %d, %d measured since; ", (int)shownThen, cameUp, measuredOn(app, 1) - measuredThen) + notHeld + "ticked " + listOf(ticked));
 
-            // The one set aside, put back once the list has come up, comes onto it later, as from a USB drive or new files found: held as its
-            // first look leaves it, it isn't ticked by measuring either.
+            // The one set aside, put back once the list has come up, comes onto it later, as from a USB drive or new files found: unticked and
+            // held, it isn't ticked by measuring either.
             sys::renameFile(aside, slow + "/" + late);
             chooseInMenu(person, app, "Refresh the list");
             bool lateMeasured = person.waitFor([&] { return fullRow(app, 1, late).measured; }, 120);
