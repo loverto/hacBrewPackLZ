@@ -1449,6 +1449,82 @@ internal static class Program
             Report("ticks stay yours: and Worth it only ticks it", turnedUp is { Selected: true }, Line(turnedUp));
             Close(arriving);
 
+            // A list emptied by taking its games off one at a time hands ticking back, as Remove all does, so the games added next are ticked
+            // as on a fresh list. So does one emptied by removing the ticked games.
+            var emptied = Open([games], "--minsaving=Off", "--measure=0");
+            emptied.Analyze();
+            WaitUntilIdle(emptied);
+            var asOpened = Ticks(emptied);
+            emptied.Toggle(emptied.Snapshot().Rows.First());
+            bool wasYours = emptied.Snapshot().TicksYours;
+            // Another copy of a game taken off comes onto the list in its place, so it's taken off too.
+            for (int i = 0; i < 40 && Everything(emptied) is [var row, ..]; i++)
+            {
+                emptied.Remove(row);
+                WaitUntilIdle(emptied);
+                if (Everything(emptied).Length > 0 && !emptied.Snapshot().TicksYours)
+                    wasYours = false;
+            }
+            bool handedBackEmpty = !emptied.Snapshot().TicksYours && Everything(emptied).Length == 0;
+            emptied.AddInputs([games]);
+            WaitUntilIdle(emptied);
+            emptied.Analyze();
+            WaitUntilIdle(emptied);
+            string asFresh = Changed(emptied, asOpened);
+            var stillHeld = Everything(emptied).Where(r => r.Yours || r.ChosenByHand).Select(r => r.Name).ToList();
+            Report("ticks stay yours: a list emptied one game at a time hands ticking back, and the games added next are ticked as on a fresh list",
+                wasYours && handedBackEmpty && asFresh.Length == 0 && stillHeld.Count == 0,
+                $"yours {wasYours}, handed back {handedBackEmpty}; {asFresh}; held: {string.Join(", ", stillHeld)}");
+            emptied.Toggle(emptied.Snapshot().Rows.First());
+            emptied.SetView(GamesShown.Everything);
+            for (int i = 0; i < 5 && emptied.Snapshot().EverythingCount > 0; i++)
+            {
+                emptied.SelectAll(true);
+                emptied.RemoveTicked();
+                WaitUntilIdle(emptied);
+            }
+            var afterTicked = emptied.Snapshot();
+            Report("ticks stay yours: and so does a list emptied by removing the ticked games", !afterTicked.TicksYours && afterTicked.EverythingCount == 0,
+                $"yours {afterTicked.TicksYours}, {afterTicked.EverythingCount} left");
+            Close(emptied);
+
+            // Its files gone, as when a drive is taken out, the list is empty too, and hands ticking back. When the files come back, so do their
+            // games: one unticked by hand stays unticked, and the rest are ticked as the app ticks them.
+            string vanishing = Path.Combine(folder, "vanishing"), aside = Path.Combine(folder, "vanishing aside");
+            Directory.CreateDirectory(vanishing);
+            Directory.CreateDirectory(aside);
+            foreach (string input in s_inputs.Where(File.Exists))
+                File.Copy(input, Path.Combine(vanishing, Path.GetFileName(input)), true);
+            var vanish = Open([vanishing], "--minsaving=Off", "--measure=0");
+            vanish.Analyze();
+            WaitUntilIdle(vanish);
+            var appTicks = Ticks(vanish);
+            var mine = vanish.Snapshot().Rows.FirstOrDefault(r => r.Selected);
+            if (mine is not null)
+            {
+                vanish.Toggle(mine);
+                appTicks[mine.Key] = false;
+            }
+            void MoveAll(string from, string to)
+            {
+                foreach (string file in Directory.GetFiles(from))
+                    File.Move(file, Path.Combine(to, Path.GetFileName(file)), true);
+                vanish.ReloadKeys();
+                WaitUntilIdle(vanish);
+            }
+            MoveAll(vanishing, aside);
+            var whileGone = vanish.Snapshot();
+            MoveAll(aside, vanishing);
+            vanish.Analyze();
+            WaitUntilIdle(vanish);
+            string cameBack = Changed(vanish, appTicks);
+            var back = Everything(vanish).FirstOrDefault(r => r.Key == mine?.Key);
+            Report("ticks stay yours: a list whose files have gone hands ticking back, and when they come back, a game unticked by hand stays so and the rest are the app's",
+                mine is not null && whileGone is { EverythingCount: 0, TicksYours: false } && cameBack.Length == 0 && back is { Selected: false, ChosenByHand: true }
+                && !vanish.Snapshot().TicksYours,
+                $"{whileGone.EverythingCount} listed while gone, yours {whileGone.TicksYours}; {cameBack}; {(back is null ? "not back" : $"{back.Name} {(back.Selected ? "ticked" : "unticked")}, by hand {back.ChosenByHand}")}");
+            Close(vanish);
+
             // A game whose ticket is missing can't be done, so it loses its tick. Once the keys are read again and can open it, here as its ticket
             // is back, it's to do again with the tick it had, which here was the person's.
             string? patchBase = s_inputs.FirstOrDefault(p => Path.GetFileName(p) == "base.nsp");
