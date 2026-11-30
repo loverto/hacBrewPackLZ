@@ -769,12 +769,14 @@ internal sealed class Session : IUiSink, IDisposable
     }
 
     /// <summary>A list left with no games once the person has taken them all off, one at a time, by removing the ticked ones or with Remove all,
-    /// hands ticking back, as Remove all does: the games added next are ticked as on a fresh list. Not while a file or game folder is still on it,
-    /// as when the drive it's on is taken out or a PC stops sharing: its games are only off the list for now, and keep their ticks for when they
-    /// come back. Not while the keys don't work either.</summary>
+    /// hands ticking back, as Remove all does: the games added next are ticked as on a fresh list. A file still on it that isn't a game, such as
+    /// a damaged one or a game under 1 MB that's hidden, doesn't change that. Not while a game whose file or folder is still on it is only off
+    /// the list for now, as when the drive it's on is taken out or a PC stops sharing: it keeps its tick for when it comes back. Not while the
+    /// keys don't work either.</summary>
     private void HandBackIfEmptyLocked()
     {
-        if (_rows.Count > 0 || _files.Count > 0 || _folders.Count > 0)
+        bool away = _heldTicks.Values.Any(h => h.Files.Any(f => _files.Contains(f, LocalNames.PathComparer) || _folders.Contains(f, LocalNames.PathComparer)));
+        if (_rows.Count > 0 || away)
             return;
         HandBackTicksLocked();
         _heldTicks = [];

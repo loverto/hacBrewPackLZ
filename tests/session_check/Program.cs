@@ -1552,6 +1552,29 @@ internal static class Program
                 + $"{(lateBack is null ? $"the late one not back ({lateOne?.Name ?? "none"})" : $"{lateBack.Name} {(lateBack.Selected ? "ticked" : "unticked")}")}; yours {vanish.Snapshot().TicksYours}");
             Close(vanish);
 
+            // Emptied one game at a time with a file still on it that isn't a game, here a damaged one, as a game under 1 MB that's hidden is,
+            // it's still the person who emptied it, so it hands ticking back.
+            string withDamaged = Path.Combine(folder, "with a damaged file");
+            Directory.CreateDirectory(withDamaged);
+            File.Copy(s_inputs[0], Path.Combine(withDamaged, Path.GetFileName(s_inputs[0])), true);
+            File.WriteAllBytes(Path.Combine(withDamaged, "Not A Game [0100ABCD00000000][v0].nsp"), new byte[64 << 10]);
+            var lone = Open([withDamaged], "--minsaving=Off", "--measure=0");
+            lone.Analyze();
+            WaitUntilIdle(lone);
+            if (lone.Snapshot().Rows.FirstOrDefault() is { } loneFirst)
+                lone.Toggle(loneFirst);
+            bool loneYours = lone.Snapshot().TicksYours;
+            for (int i = 0; i < 10 && Everything(lone) is [var row, ..]; i++)
+            {
+                lone.Remove(row);
+                WaitUntilIdle(lone);
+            }
+            var loneLeft = lone.Snapshot();
+            Report("ticks stay yours: and so does one emptied with a file still on it that isn't a game, as with a game under 1 MB that's hidden",
+                loneYours && loneLeft is { EverythingCount: 0, TicksYours: false } && loneLeft.Issues.Length > 0,
+                $"yours at first {loneYours}, {loneLeft.EverythingCount} left, {loneLeft.Issues.Length} issues, yours {loneLeft.TicksYours}");
+            Close(lone);
+
             // A game whose ticket is missing can't be done, so it loses its tick. Once the keys are read again and can open it, here as its ticket
             // is back, it's to do again with the tick it had, which here was the person's.
             string? patchBase = s_inputs.FirstOrDefault(p => Path.GetFileName(p) == "base.nsp");
