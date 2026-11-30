@@ -1194,6 +1194,15 @@ def walk_measuring(tool, keys, large, work):
         click(window, *layout.middle('back'))
         report('and back goes to the list at once, while the game is still being opened', opening and wait_until(lambda: layout.text('compress') is not None, 2),
                'it had already opened' if not opening else 'still on Details after 2 s')
+    # Worth it only waits for measuring to stop, and is looked for beside the tick box, so the arrow is there as an outline, and clicking it
+    # says to stop measuring first.
+    if layout.text('measuring') is not None:
+        report('while it measures, the arrow beside the tick box is there, as an outline', layout.text('tick_menu') == 'outline', repr(layout.text('tick_menu')))
+        if layout.text('tick_menu') is not None:
+            click(window, *layout.middle('tick_menu'))
+        said = wait_until(lambda: layout.text('status_first') == 'Stop measuring first', 3)
+        report('and clicking it says to stop measuring first, in the status line', said, repr(layout.text('status_first')))
+        shot(window, 'ticks_arrow_measuring')
     if layout.text('stop') is not None:
         click(window, *layout.stop())
         wait_until(lambda: layout.text('stop') is None, 15)

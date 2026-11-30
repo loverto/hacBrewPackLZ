@@ -695,7 +695,9 @@ internal sealed partial class Tui
     private void CycleTicks()
     {
         var s = _session.Snapshot();
-        // Ticks can't change while something's going on, measuring included.
+        // Ticks can't change while something's going on, measuring included, which goes on behind the list, so T says so then.
+        if (s.Rows.Length > 0 && s.Activity == SessionActivity.Measuring)
+            _message = Session.StopMeasuringFirst;
         if (s.Rows.Length == 0 || s.Activity != SessionActivity.Idle)
             return;
         var action = NextTickAction(s);

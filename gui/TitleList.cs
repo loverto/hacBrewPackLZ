@@ -200,10 +200,14 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
             if (_rows.Length > 0)
                 PaintTick(g, TickBox(new Rect(Bounds.X, Bounds.Y, Bounds.W, S(HeaderHeight))), _rows.All(r => r.Selected), _rows.Any(r => r.Selected), _hoverPart == Part.TickAll && !_busy);
             // Beside it, the arrow to its menu, drawn as the one on Compress is. Ticks can't change while a job runs, so it's not there then.
+            // While measuring goes on behind the list, Worth it only is looked for there, so it's an outline, and clicking it says to stop
+            // measuring first.
             if (ArrowShown)
             {
                 var arrow = TicksArrow();
-                if (_hoverPart == Part.TicksMenu)
+                if (_busy)
+                    g.StrokeRound(arrow, S(4), p.StrongBorder);
+                else if (_hoverPart == Part.TicksMenu)
                     g.FillRound(arrow, S(4), p.Pressed);
                 g.Icon(Glyph.ChevronDown, arrow, 10, _hoverPart == Part.TicksMenu ? p.Text : p.SubText);
             }
@@ -458,7 +462,7 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
             if (_rows.Length > 0)
                 yield return ("tick_all", TickBox(new Rect(Bounds.X, Bounds.Y, Bounds.W, S(HeaderHeight))), _rows.All(r => r.Selected) ? "all" : _rows.Any(r => r.Selected) ? "some" : "none");
             if (ArrowShown)
-                yield return ("tick_menu", TicksArrow(), "");
+                yield return ("tick_menu", TicksArrow(), _busy ? "outline" : "");
             if (Columns().now is > 0 and var now)
             {
                 int width = Window.TextWidth("Now", Fonts.Small);
@@ -604,7 +608,7 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
         return new Rect(box.Right + S(1), Bounds.Y + (S(HeaderHeight) - S(24)) / 2, S(16), S(24));
     }
 
-    private bool ArrowShown => _job is null && _rows.Length > 0 && !_busy;
+    private bool ArrowShown => _job is null && _rows.Length > 0 && (!_busy || _measuring);
 
     private void PaintTick(Gfx g, Rect box, bool ticked, bool partly, bool hovered)
     {
@@ -807,8 +811,9 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
             return;
         }
         var (index, part) = PartAt(x, y);
-        // Measuring goes on behind the list, so the views and a game's Details still open, as on the home screen and Android.
-        if (_busy && !(_measuring && (part == Part.Info || part == Part.View)))
+        // Measuring goes on behind the list, so the views and a game's Details still open, as on the home screen and Android, and the arrow
+        // beside the tick box says to stop measuring first.
+        if (_busy && !(_measuring && (part == Part.Info || part == Part.View || part == Part.TicksMenu)))
             return;
         if (part == Part.TickAll)
         {
@@ -858,7 +863,7 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
         var (index, part) = PartAt(x, y);
         if (part is Part.TickAll or Part.TicksMenu)
         {
-            if (!_busy)
+            if (!_busy || _measuring)
                 ticksMenu(new Rect(x, y, 0, 0));
             return;
         }

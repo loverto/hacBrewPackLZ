@@ -45,6 +45,8 @@ internal sealed class MainWindow : AppWindow
     private long _ticksNoteUntil;
     private Timer? _ticksNoteTimer;
     private const int TicksNoteTime = 8000;
+    /// <summary>Until when the status line says to stop measuring first, after the tick box's arrow was clicked while measuring.</summary>
+    private long _stopFirstUntil;
 
     public MainWindow(Session session)
     {
@@ -644,15 +646,20 @@ internal sealed class MainWindow : AppWindow
     /// <summary>When ticking by hand says the note is due, it's up for a few seconds, and then the window is woken to take it away.</summary>
     private void NoteTicks(bool due)
     {
-        if (!due)
-            return;
-        _ticksNoteUntil = Environment.TickCount64 + TicksNoteTime;
+        if (due)
+            _ticksNoteUntil = ShownForAWhile();
+    }
+
+    /// <summary>Until when something said in the status line stays up, a few seconds from now, after which the window is woken to take it away.</summary>
+    private long ShownForAWhile()
+    {
         _ticksNoteTimer?.Dispose();
         _ticksNoteTimer = new Timer(_ =>
         {
             Interlocked.Exchange(ref _refreshPending, 1);
             PostFromWorker();
         }, null, TicksNoteTime + 50, Timeout.Infinite);
+        return Environment.TickCount64 + TicksNoteTime;
     }
 
     /// <summary>The word more below what's going on, as it's shown: wrapped where it needs to be, but never inside a figure.</summary>
@@ -707,6 +714,9 @@ internal sealed class MainWindow : AppWindow
                 _ => "Checking",
             };
             string first = s.CurrentCount > 0 ? $"{name} {s.CurrentIndex} of {s.CurrentCount}: {s.CurrentTitle}" : name + "…";
+            // For a few seconds after the tick box's arrow was clicked, as the note about ticks is.
+            if (s.Activity == SessionActivity.Measuring && Environment.TickCount64 < _stopFirstUntil)
+                first = Session.StopMeasuringFirst;
             string second = "";
             if (s.Progress is { } progress)
             {
@@ -885,6 +895,13 @@ internal sealed class MainWindow : AppWindow
     /// compression off there's no Worth it only.</summary>
     private void TicksMenu(Rect at)
     {
+        // Ticks wait for measuring, so the arrow is an outline then, and says so.
+        if (_state.Activity == SessionActivity.Measuring)
+        {
+            _stopFirstUntil = ShownForAWhile();
+            Refresh();
+            return;
+        }
         if (_state.IsBusy || _state.Rows.Length == 0)
             return;
         var items = new List<(string, char, Action)>();

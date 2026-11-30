@@ -333,6 +333,9 @@ internal sealed class Session : IUiSink, IDisposable
     /// the control it names.</summary>
     public const string TicksNote = "Nothing else gets ticked by itself now. Worth it only turns that back on.";
     public const string WorthItOnly = "Worth it only";
+    /// <summary>What pressing Worth it only, or what ticks them all or none, says while a thorough analysis measures behind the list, as ticks
+    /// wait for it: the same in every PC version.</summary>
+    public const string StopMeasuringFirst = "Stop measuring first";
 
     public Settings Settings { get; } = Settings.Load();
 

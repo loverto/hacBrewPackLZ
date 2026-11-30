@@ -58,6 +58,8 @@ public sealed class MainActivity : Activity
     private LinearLayout _emptyButtons = null!;
     private TextView _subtitle = null!;
     private ImageButton _tickAll = null!;
+    /// <summary>The tick button is drawn as an outline, while measuring.</summary>
+    private bool _tickOutlined;
     /// <summary>Where the tick button is in going round Tick all, Untick all and Worth it only, as Y on the Switch and T on the home screen.</summary>
     private int _tickStep;
     /// <summary>The short note that the list's ticks are the person's now (Session.TicksNote), over the foot of the list.</summary>
@@ -457,8 +459,15 @@ public sealed class MainActivity : Activity
         });
         _tickAll.ContentDescription = _tickAll.TooltipText = TickLabel(next);
         Show(_tickAll, s.Job is null && (games > 1 || games == 1 && next == TickAction.WorthIt));
-        // Ticking waits for measuring to give way, as on every version.
-        Look.Enable(_tickAll, !busy);
+        // Ticking waits for measuring to give way, as on every version. Measuring goes on behind the list, where Worth it only is looked for, so
+        // the button stays then, drawn as an outline, and a tap says to stop measuring first.
+        bool measuring = s.Activity == SessionActivity.Measuring;
+        Look.Enable(_tickAll, !busy || measuring);
+        if (measuring != _tickOutlined)
+        {
+            _tickOutlined = measuring;
+            Look.Outline(_tickAll, measuring);
+        }
         // Gone once ticking is handed back, or anything starts.
         if (!s.TicksYours || busy)
             Show(_ticksNote, false);
@@ -771,6 +780,8 @@ public sealed class MainActivity : Activity
     private void CycleTicks()
     {
         var s = _state;
+        if (s.Rows.Length > 0 && s.Activity == SessionActivity.Measuring)
+            Toast.MakeText(this, Session.StopMeasuringFirst, ToastLength.Short)!.Show();
         if (s.Rows.Length == 0 || s.IsBusy)
             return;
         var action = NextTickAction(s);

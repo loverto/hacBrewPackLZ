@@ -212,6 +212,25 @@ internal static class Look
 
     public static LinearLayout.LayoutParams Square(int dp) => new(Dp(dp), Dp(dp));
 
+    /// <summary>A round icon button (IconButton) drawn as an outline, for one that waits for something but that people look for there: pressing
+    /// it says what to do. False draws it as it was.</summary>
+    public static void Outline(View button, bool outlined)
+    {
+        var p = P;
+        var round = new GradientDrawable();
+        round.SetShape(ShapeType.Oval);
+        round.SetColor(Color.White);
+        GradientDrawable? ring = null;
+        if (outlined)
+        {
+            ring = new GradientDrawable();
+            ring.SetShape(ShapeType.Oval);
+            ring.SetColor(Color.Transparent);
+            ring.SetStroke(Math.Max(Dp(1), 1), p.StrongBorder);
+        }
+        button.Background = new RippleDrawable(ColorStateList.ValueOf(p.Hover), ring, round);
+    }
+
     /// <summary>Greys a button out as a whole, as a filled one would otherwise look as ready as ever.</summary>
     public static void Enable(View view, bool enabled)
     {
