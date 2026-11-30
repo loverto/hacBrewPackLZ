@@ -501,7 +501,8 @@ void App::workOutOne(const std::string& key, bool measuring, int& tab) {
     found->message = failure;
     if (failure.empty()) {
         // Where it is on the list on the screen, or would be: how many are shown above it. The pointer stays on the game it's on, whether
-        // this one goes from the list above it or comes onto it there, unless it's at the top, which is where the best one is.
+        // this one goes from the list above it or comes onto it there, unless it's at the top of a list that isn't the person's, which is
+        // where the best one is (focusedKeysLocked).
         int above = 0;
         for (auto& row : _rows) {
             if (&row == found)
@@ -522,7 +523,7 @@ void App::workOutOne(const std::string& key, bool measuring, int& tab) {
         if (found->tab == _tab && _tab < TabCount && shown != wasShown) {
             if (wasShown && above < _focus[_tab])
                 _focus[_tab]--;
-            else if (shown && above <= _focus[_tab] && _focus[_tab] > 0)
+            else if (shown && above <= _focus[_tab] && (_focus[_tab] > 0 || _listYours[_tab]))
                 _focus[_tab]++;
         }
     } else {
@@ -1330,6 +1331,12 @@ void App::compress(const std::vector<std::string>& keys) {
                 // ticked for X to try again.
                 if (cantBeUsed(result.message))
                     found->ticked = false;
+                // A game still waiting for its first look when the list became the person's, which the job took, keeps the tick it failed
+                // with as theirs, as any game whose job failed on a list that's theirs does, whether or not that look came first.
+                if (found->yoursAfterLook) {
+                    found->yoursAfterLook = false;
+                    found->yours = true;
+                }
                 // Saved in one file with its DLC, or with the other DLC of a game that isn't there, a file found damaged would only be written
                 // and thrown away again each time this opens, so that's remembered. So is the file of a DLC with none of its own, made with
                 // the setting off. Trouble with the card, the room, memory or a PC may go another way next time.

@@ -202,6 +202,9 @@ int App::tickActionCount() const { return _settings.compress ? 3 : 2; }
 /// What pressing the button would do next, leaving out whatever wouldn't change anything.
 App::TickAction App::nextTickActionLocked() {
     static const TickAction order[] = {TickAction::All, TickAction::None, TickAction::WorthIt};
+    // On a list that's the person's it's Worth it only, as the note says, compression turned on since included.
+    if (_listYours[_tab] && _settings.compress)
+        return TickAction::WorthIt;
     int count = tickActionCount();
     for (int i = 0; i < count; i++) {
         TickAction action = order[(_tickStep[_tab] + i) % count];
