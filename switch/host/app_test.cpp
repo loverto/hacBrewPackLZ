@@ -6907,6 +6907,118 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         ticksTidy();
     };
 
+    // A list left with no games while it's the person's hands ticking back, so a game that comes onto it next is ticked as on a fresh list: Game
+    // files with its games deleted one at a time, and Installed games with its games uninstalled. A look the card turned down leaves the list the
+    // person's, as the games may still be there.
+    auto ticksEmptied = [&] {
+        ticksFresh();
+        std::vector<std::string> names;
+        for (int i = 0; i < 2; i++)
+            names.push_back(ticksGame(ticksFolders, 90 + i, 2u << 20, true));
+        auto rowsOn = [](App& app, int tab) {
+            int rows = 0;
+            for (auto& row : app.snapshot().all)
+                rows += row.tab == tab && row.visible ? 1 : 0;
+            return rows;
+        };
+        // Deletes or uninstalls the game the pointer's on, saying yes, and goes back to the list.
+        auto removeIt = [&](Person& person, App& app, const std::string& item) {
+            chooseInMenu(person, app, item);
+            person.press(ButtonRight);
+            person.press(ButtonA);
+            person.waitUntilIdle();
+            person.press(ButtonA);
+            person.waitUntilIdle();
+        };
+        {
+            auto console = std::make_unique<SimConsole>(root + "/console_ticks_more", keyset);
+            ticksSettings("measureall=0\nhidesmall=0\n");
+            HostPlatform platform(root, keys, console.get());
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            goToTab(person, app, 1);
+            person.waitUntilIdle();
+            person.settle();
+            bool both = tickedOn(app, 1) == std::set<std::string>(names.begin(), names.end());
+            ticksOnGame(person, app, names[0]);
+            person.press(ButtonA);
+            bool yours = fullRow(app, 1, names[1]).yours;
+            _putenv_s("HBP_TEST_REFUSE", ticksFolders.c_str());
+            chooseInMenu(person, app, "Refresh the list");
+            person.waitUntilIdle();
+            _putenv_s("HBP_TEST_REFUSE", "");
+            names.push_back(ticksGame(ticksFolders, 92, 2u << 20, true));
+            chooseInMenu(person, app, "Refresh the list");
+            person.waitFor([&] { return fullRow(app, 1, names[2]).hasEstimate; }, 60);
+            person.waitUntilIdle();
+            person.settle();
+            App::FullRow found = fullRow(app, 1, names[2]);
+            report("ticks: after a look the card turned down, the list is still yours, so a game found then comes unticked",
+                   both && yours && found.hasEstimate && !found.ticked && found.yours,
+                   format("both ticked %d, yours %d; ", both, yours) + found.name + format(": looked at %d, ticked %d, yours %d", found.hasEstimate, found.ticked, found.yours));
+            for (auto& name : names) {
+                ticksOnGame(person, app, name);
+                removeIt(person, app, "Delete this folder");
+            }
+            int left = rowsOn(app, 1);
+            std::string next = ticksGame(ticksFolders, 93, 2u << 20, true);
+            chooseInMenu(person, app, "Refresh the list");
+            person.waitFor([&] { return fullRow(app, 1, next).hasEstimate; }, 60);
+            person.waitUntilIdle();
+            person.settle();
+            App::FullRow fresh = fullRow(app, 1, next);
+            std::string hint = app.snapshot().tickHint;
+            report("ticks: Game files emptied one game at a time hand ticking back, so a game found next is ticked as on a fresh list",
+                   left == 0 && fresh.hasEstimate && fresh.ticked && !fresh.yours && hint != "Worth it only",
+                   format("%d left; ", left) + fresh.name + format(": looked at %d, ticked %d, yours %d; Y says ", fresh.hasEstimate, fresh.ticked, fresh.yours) + hint);
+        }
+
+        // Installed games, each made to save 20%, as measured, so both are ticked: one unticked, and then each uninstalled.
+        {
+            auto console = freshConsole();
+            ticksSettings("measureall=0\n");
+            {
+                HostPlatform platform(root, keys, console.get());
+                App app(platform);
+                app.start();
+                Person person(app, shots);
+                person.waitUntilIdle();
+                goToTab(person, app, 0);
+                person.waitUntilIdle();
+            }
+            changeAnswers([](std::vector<long long>& f) {
+                f[1] = f[0] * 8 / 10;
+                f[6] = 1;
+            });
+            HostPlatform platform(root, keys, console.get());
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            goToTab(person, app, 0);
+            person.waitUntilIdle();
+            person.settle();
+            std::set<std::string> fresh = tickedOn(app, 0);
+            int games = rowsOn(app, 0);
+            person.press(ButtonA);
+            for (int i = 0; i < games; i++)
+                removeIt(person, app, "Uninstall this game");
+            int left = rowsOn(app, 0);
+            console->install(nsps, Storage::Sd);
+            appearance(*console);
+            chooseInMenu(person, app, "Refresh the list");
+            person.waitUntilIdle();
+            person.settle();
+            std::string held;
+            for (auto& row : app.snapshot().all)
+                held += row.tab == 0 && row.yours ? row.name + "; " : "";
+            report("ticks: Installed games emptied one at a time hand ticking back, so games installed next are ticked as on a fresh list",
+                   games > 0 && (int)fresh.size() == games && left == 0 && tickedOn(app, 0) == fresh && held.empty(),
+                   format("%d games, %d left; ticked at first ", games, left) + listOf(fresh) + ", then " + listOf(tickedOn(app, 0)) + "; held " + held);
+        }
+        ticksTidy();
+    };
+
     // Details and Look inside: an installed game's facts, then what it's made of, its icon as a picture, a file of another kind as its bytes
     // and on the whole screen, saving it to the SD card, finding a file by name, and a game file looked inside too.
     auto lookingInside = [&] {
@@ -7491,6 +7603,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         ticksOnFolders();
         ticksPlaceholders();
         ticksOnFiles();
+        ticksEmptied();
         printf("%d passed, %d failed\n", g_passes, g_failures);
         return g_failures > 0 ? 1 : 0;
     }
@@ -8399,6 +8512,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
     ticksOnFolders();
     ticksPlaceholders();
     ticksOnFiles();
+    ticksEmptied();
 
     // The rule, and ticking by hand.
     {
