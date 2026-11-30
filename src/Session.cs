@@ -580,13 +580,14 @@ internal sealed class Session : IUiSink, IDisposable
             LeaveJobViewLocked();
     }
 
-    /// <summary>Back to the list from a job's view: what a check went through is as it was before it.</summary>
+    /// <summary>Back to the list from a job's view: what a check went through is as it was before it, but for a game it found can't be used, which
+    /// keeps saying so, as it's lost its tick.</summary>
     private void LeaveJobViewLocked()
     {
         _jobShown = false;
         if (_checkedBefore.Count == 0)
             return;
-        _rows = _rows.Select(r => _checkedBefore.TryGetValue(r.Key, out var before)
+        _rows = _rows.Select(r => _checkedBefore.TryGetValue(r.Key, out var before) && !(r.State == RowState.Failed && Help.CantBeUsed(r.Failure ?? ""))
             ? r with { State = before.State, DoneAs = before.DoneAs, OutputPath = before.OutputPath, OutputBytes = before.OutputBytes, Failure = before.Failure }
             : r).ToList();
         _checkedBefore = [];
