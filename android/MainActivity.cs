@@ -62,6 +62,9 @@ public sealed class MainActivity : Activity
     private int _tickStep;
     /// <summary>The short note that the list's ticks are the person's now (Session.TicksNote), over the foot of the list.</summary>
     private View _ticksNote = null!;
+    /// <summary>The note's second line: Worth it only drawn as its button, and the words after it.</summary>
+    private LinearLayout _ticksNoteLine = null!;
+    private TextView _ticksNoteRest = null!;
     private ListView _list = null!;
     private TitleAdapter _adapter = null!;
     private ImageButton _add = null!, _options = null!, _more = null!, _details = null!;
@@ -763,8 +766,8 @@ public sealed class MainActivity : Activity
         return (TickAction)(_tickStep % count);
     }
 
-    /// <summary>The tick button: does what it shows, and goes on round from there. Worth it only on a list whose ticks were the person's leaves
-    /// it where it was, so it goes on from there afterwards.</summary>
+    /// <summary>The tick button: does what it shows, and goes on round from there. After Worth it only on a list whose ticks were the person's,
+    /// it carries on from where it was before.</summary>
     private void CycleTicks()
     {
         var s = _state;
@@ -812,9 +815,23 @@ public sealed class MainActivity : Activity
         named.AddView(icon, new LinearLayout.LayoutParams(Look.Dp(18), Look.Dp(18)) { RightMargin = Look.Dp(6) });
         named.AddView(Look.Text(this, Session.WorthItOnly, 14, p.Text, bold: true), Look.Wrap());
         line.AddView(named, Look.Wrap());
-        line.AddView(Look.Text(this, Session.TicksNote[(at + Session.WorthItOnly.Length)..].TrimStart(), 14, p.Text), Look.Wrap(Look.Dp(6)));
+        _ticksNoteRest = Look.Text(this, Session.TicksNote[(at + Session.WorthItOnly.Length)..].TrimStart(), 14, p.Text);
+        line.AddView(_ticksNoteRest, Look.Wrap(Look.Dp(6)));
         note.AddView(line, Look.Wrap(0, Look.Dp(6)));
+        _ticksNoteLine = line;
         return note;
+    }
+
+    /// <summary>The words after Worth it only go beside it where both fit, and under it where they don't, as in the Windows app. With the phone
+    /// on its side the list is narrow, and beside it they'd break in the middle of a word.</summary>
+    private void FitTicksNote()
+    {
+        var named = _ticksNoteLine.GetChildAt(0)!;
+        int room = ((View)_ticksNote.Parent!).Width - Look.Dp(32) - _ticksNote.PaddingLeft - _ticksNote.PaddingRight;
+        named.Measure(0, 0);
+        bool beside = named.MeasuredWidth + Look.Dp(6) + Math.Ceiling(_ticksNoteRest.Paint!.MeasureText(_ticksNoteRest.Text)) <= room;
+        _ticksNoteLine.Orientation = beside ? Android.Widget.Orientation.Horizontal : Android.Widget.Orientation.Vertical;
+        _ticksNoteRest.LayoutParameters = beside ? Look.Wrap(Look.Dp(6)) : Look.Wrap(0, Look.Dp(4));
     }
 
     /// <summary>Puts the note up when ticking by hand says it's due, for as long as Android shows a long toast.</summary>
@@ -823,6 +840,7 @@ public sealed class MainActivity : Activity
         if (!due)
             return;
         var note = _ticksNote;
+        FitTicksNote();
         note.Alpha = 0;
         Show(note, true);
         note.Animate()!.Alpha(1).SetDuration(150);
