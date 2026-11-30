@@ -3,9 +3,10 @@ namespace HacBrewPackLz;
 /// <summary>The list on the main window: a title per row, then anything that couldn't be used, and then the notes. Along the top, what it shows:
 /// what's to do, what's done or everything, as on the Switch. A job has a view of its own: only its games, how each is going and then what came
 /// of it, with what it's doing along the top. Everything about a game, and all that can be done to it, is its Details, behind the info button
-/// at the end of its row, a double click or Enter; a right click has what can be done to it.</summary>
+/// at the end of its row, a double click or Enter; a right click has what can be done to it. The tick box at the top ticks or unticks them
+/// all, and the arrow beside it, or a right click on it, opens Tick all, Untick all and Worth it only (ticksMenu, below the given place).</summary>
 internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll, Action<TitleRow> remove, Action<InputIssue> removeIssue, Action<string> showOutput,
-    Action<TitleRow> openDetails, Action<TitleRow, Rect> gameMenu, Action<GamesShown> setView) : Widget
+    Action<TitleRow> openDetails, Action<TitleRow, Rect> gameMenu, Action<GamesShown> setView, Action<Rect> ticksMenu) : Widget
 {
     private const int TickColumn = 40;
     private const int TickSize = 18;
@@ -26,6 +27,7 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
         Row,
         Tick,
         TickAll,
+        TicksMenu,
         Remove,
         Output,
         Info,
@@ -197,6 +199,14 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
         {
             if (_rows.Length > 0)
                 PaintTick(g, TickBox(new Rect(Bounds.X, Bounds.Y, Bounds.W, S(HeaderHeight))), _rows.All(r => r.Selected), _rows.Any(r => r.Selected), _hoverPart == Part.TickAll && !_busy);
+            // Beside it, the arrow to its menu, drawn as the one on Compress is. Ticks can't change while a job runs, so it's not there then.
+            if (ArrowShown)
+            {
+                var arrow = TicksArrow();
+                if (_hoverPart == Part.TicksMenu)
+                    g.FillRound(arrow, S(4), p.Pressed);
+                g.Icon(Glyph.ChevronDown, arrow, 10, _hoverPart == Part.TicksMenu ? p.Text : p.SubText);
+            }
             // What's shown, with how many games each view has, as one control over the game column where a column would only say "Title":
             // the one shown is filled in, as on the Switch, so it doesn't read as one more column heading, and each can be clicked.
             var control = ViewsControl();
@@ -444,6 +454,11 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
             for (int i = 0; i < _views.Length; i++)
                 yield return ($"view_{_views[i].ToString().ToLowerInvariant()}", ViewArea(i), ViewLabel(i));
             yield return ("rows", Bounds, $"{_rows.Length}");
+            // The tick box at the top, with how many it says are ticked, and the arrow beside it.
+            if (_rows.Length > 0)
+                yield return ("tick_all", TickBox(new Rect(Bounds.X, Bounds.Y, Bounds.W, S(HeaderHeight))), _rows.All(r => r.Selected) ? "all" : _rows.Any(r => r.Selected) ? "some" : "none");
+            if (ArrowShown)
+                yield return ("tick_menu", TicksArrow(), "");
             if (Columns().now is > 0 and var now)
             {
                 int width = Window.TextWidth("Now", Fonts.Small);
@@ -459,6 +474,8 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
             yield return ($"said_{i}", NameArea(row, columnNow, columnAfter) with { Y = row.Y + S(29), H = S(18) }, Said(_rows[i]).text);
             yield return ($"info_{i}", InfoButton(row), "");
             yield return ($"result_{i}", row, $"{Result(_rows[i]).after}|{Result(_rows[i]).saved}");
+            if (_job is null)
+                yield return ($"tick_{i}", TickBox(row), $"{(_rows[i].Selected ? "ticked" : "unticked")} {_rows[i].Name}");
         }
     }
 
@@ -559,7 +576,8 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
     /// bold, so nothing moves when another one is chosen.</summary>
     private Rect ViewArea(int index)
     {
-        int x = Bounds.X + S(TickColumn) + S(6) + S(3);
+        // After the arrow beside the tick box, wherever that's shown or not, so the views don't move.
+        int x = TicksArrow().Right + S(6) + S(3);
         index = Math.Min(index, _views.Length - 1);
         for (int i = 0; i < index; i++)
             x += SegmentWidth(i);
@@ -578,6 +596,15 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
     }
 
     private Rect TickBox(Rect row) => new(row.X + (S(TickColumn) + S(12) - S(TickSize)) / 2, row.Y + (row.H - S(TickSize)) / 2, S(TickSize), S(TickSize));
+
+    /// <summary>The arrow beside the tick box at the top of the list.</summary>
+    private Rect TicksArrow()
+    {
+        var box = TickBox(new Rect(Bounds.X, Bounds.Y, Bounds.W, S(HeaderHeight)));
+        return new Rect(box.Right + S(1), Bounds.Y + (S(HeaderHeight) - S(24)) / 2, S(16), S(24));
+    }
+
+    private bool ArrowShown => _job is null && _rows.Length > 0 && !_busy;
 
     private void PaintTick(Gfx g, Rect box, bool ticked, bool partly, bool hovered)
     {
@@ -704,8 +731,8 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
     private (int index, Part part) PartAt(int x, int y)
     {
         var area = ListArea;
-        if (_job is null && _rows.Length > 0 && y >= Bounds.Y && y < Bounds.Y + S(HeaderHeight) && x >= Bounds.X && x < Bounds.X + S(TickColumn) + S(12))
-            return (-1, Part.TickAll);
+        if (_job is null && _rows.Length > 0 && y >= Bounds.Y && y < Bounds.Y + S(HeaderHeight) && x >= Bounds.X && x < TicksArrow().Right)
+            return (-1, x < TicksArrow().X ? Part.TickAll : Part.TicksMenu);
         for (int i = 0; i < _views.Length && !IsEmpty && _job is null; i++)
         {
             if (ViewArea(i).Contains(x, y))
@@ -787,6 +814,12 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
         {
             selectAll(!_rows.All(r => r.Selected));
         }
+        else if (part == Part.TicksMenu)
+        {
+            // Below the box and its arrow, as a menu goes below its button.
+            var box = TickBox(new Rect(Bounds.X, Bounds.Y, Bounds.W, S(HeaderHeight)));
+            ticksMenu(new Rect(box.X, Bounds.Y, TicksArrow().Right - box.X, S(HeaderHeight)));
+        }
         else if (part == Part.Tick)
         {
             toggle(_rows[index]);
@@ -819,11 +852,17 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
             openDetails(_rows[index]);
     }
 
-    /// <summary>What can be done to the game, at the pointer, which it selects.</summary>
+    /// <summary>What can be done to the game, at the pointer, which it selects. On the tick box at the top, its menu.</summary>
     public override void RightClick(int x, int y)
     {
         var (index, part) = PartAt(x, y);
-        if (index < 0 || index >= _rows.Length || part is Part.View or Part.TickAll or Part.ScrollBar)
+        if (part is Part.TickAll or Part.TicksMenu)
+        {
+            if (!_busy)
+                ticksMenu(new Rect(x, y, 0, 0));
+            return;
+        }
+        if (index < 0 || index >= _rows.Length || part is Part.View or Part.ScrollBar)
             return;
         _selected = index;
         gameMenu(_rows[index], new Rect(x, y, 0, 0));

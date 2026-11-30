@@ -59,6 +59,10 @@ internal static class Glyph
     public const char Log = '';
     public const char Back = '';
     public const char Rename = '';
+    // The tick box's menu: ticking all, none, or only what's worth it.
+    public const char TickAll = '';
+    public const char UntickAll = '';
+    public const char WorthIt = '';
 }
 
 internal sealed record Palette(

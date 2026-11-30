@@ -41,6 +41,10 @@ internal sealed class MainWindow : AppWindow
     /// </summary>
     private Page? _page;
     private readonly Button _back;
+    /// <summary>Until when the status line says that the ticks are the person's now, and what takes it away then.</summary>
+    private long _ticksNoteUntil;
+    private Timer? _ticksNoteTimer;
+    private const int TicksNoteTime = 8000;
 
     public MainWindow(Session session)
     {
@@ -49,8 +53,8 @@ internal sealed class MainWindow : AppWindow
         // Tall enough for the welcome to fit without scrolling.
         CreateTopLevel(AppInfo.Name, 1020, 680, null);
 
-        _list = Add(new TitleList(row => _session.Toggle(row), all => _session.SelectAll(all), row => _session.Remove(row), issue => _session.Remove(issue), Explorer.Show,
-            OpenDetails, GameMenu, view => _session.SetView(view)));
+        _list = Add(new TitleList(row => NoteTicks(_session.Toggle(row)), all => NoteTicks(_session.SelectAll(all)), row => _session.Remove(row), issue => _session.Remove(issue),
+            Explorer.Show, OpenDetails, GameMenu, view => _session.SetView(view), TicksMenu));
         _addFiles = Add(new Button("Add files", ButtonStyle.Secondary, AddFiles, Glyph.Add));
         _addFolder = Add(new Button("Add folder", ButtonStyle.Secondary, AddFolder, Glyph.Folder));
         _search = Add(new Button("Search a location", ButtonStyle.Secondary, OpenSearch, Glyph.Search));
@@ -203,6 +207,7 @@ internal sealed class MainWindow : AppWindow
     protected override void OnClosed()
     {
         Animate(false);
+        _ticksNoteTimer?.Dispose();
         Win32.PostQuitMessage(0);
     }
 
@@ -251,6 +256,9 @@ internal sealed class MainWindow : AppWindow
 
         _state = state;
         _sendNext = sendNext;
+        // Ticking handed back to the app, or a job started, ends the note about the ticks being the person's.
+        if (!state.TicksYours || state.IsBusy)
+            _ticksNoteUntil = 0;
         _list.Repacking = !Compressing;
         _list.SetData(state);
         _log.SetLines(state.Log);
@@ -447,7 +455,14 @@ internal sealed class MainWindow : AppWindow
     {
         if (_page is not null)
             return;
-        TestLayout.Write(this, _list.TestParts().Append(("status", _statusArea, SecondLine())).Append(FirstLineForTest()), ("add", _add), ("options", _options), ("more", _more), ("compress", _compress), ("analyze", _analyze),
+        var parts = _list.TestParts().Append(("status", _statusArea, SecondLine())).Append(FirstLineForTest());
+        if (TicksNoteShown)
+        {
+            var (first, _, font, second) = StatusText();
+            var (_, line, _) = StatusLines(ProgressReporter.KeepFiguresWhole(first), font, ProgressReporter.KeepFiguresWhole(second));
+            parts = parts.Append(("ticks_note_item", NoteLine(line.X, line.Y, line.W).item, Session.WorthItOnly));
+        }
+        TestLayout.Write(this, parts, ("add", _add), ("options", _options), ("more", _more), ("compress", _compress), ("analyze", _analyze),
             ("stop", _stop), ("send", _send), ("details", _details), ("show_output", _showOutput), ("back_to_list", _backToList), ("add_files", _addFiles), ("add_folder", _addFolder), ("search", _search));
     }
 
@@ -538,7 +553,7 @@ internal sealed class MainWindow : AppWindow
         var (first, _, firstFont, _) = StatusText();
         first = ProgressReporter.KeepFiguresWhole(first);
         string second = SecondLine();
-        int said = (first.Length > 0 ? FirstHeight(first, firstFont, width) : 0) + (second.Length > 0 && width > 0 ? (first.Length > 0 ? S(2) : 0) + TextHeight(second, Fonts.Small, width) : 0);
+        int said = (first.Length > 0 ? FirstHeight(first, firstFont, width) : 0) + (second.Length > 0 && width > 0 ? (first.Length > 0 ? S(2) : 0) + SecondHeight(second, width) : 0);
         return Math.Max(S(84), said + S(24) + (_state.IsBusy ? S(14) : 0));
     }
 
@@ -563,23 +578,81 @@ internal sealed class MainWindow : AppWindow
         var (first, firstColor, firstFont, _) = StatusText();
         first = ProgressReporter.KeepFiguresWhole(first);
         string second = SecondLine();
-        var area = _statusArea;
-        if (area.W <= 0 || area.H <= 0)
+        if (_statusArea.W <= 0 || _statusArea.H <= 0)
             return;
+        var (top, below, oneLine) = StatusLines(first, firstFont, second);
+        if (first.Length > 0)
+            g.Text(first, top, firstFont, firstColor, top.H > S(22) ? TextFlags.Wrapped : TextFlags.Line);
+        if (below.H <= 0)
+            return;
+        if (TicksNoteShown)
+            PaintNoteLine(g, below);
+        else
+            g.Text(second, below, Fonts.Small, p.SubText, oneLine ? TextFlags.Line : TextFlags.Wrapped);
+    }
+
+    /// <summary>Where what's said goes in the bar: its line, and below it the rest, as tall as there's room for, the two together in the middle.</summary>
+    private (Rect first, Rect second, bool oneLine) StatusLines(string first, Font firstFont, string second)
+    {
+        var area = _statusArea;
         int lineHeight = first.Length > 0 ? FirstHeight(first, firstFont, area.W) : S(22);
         int room = area.H - (first.Length > 0 ? lineHeight + S(2) : 0);
-        int secondHeight = second.Length == 0 ? 0 : Math.Min(TextHeight(second, Fonts.Small, area.W), Math.Max(room, 0));
+        int secondHeight = second.Length == 0 ? 0 : Math.Min(SecondHeight(second, area.W), Math.Max(room, 0));
         // Measured against a line of the font itself: two lines of it come out under any fixed guess, and were then cut to one.
         bool oneLine = secondHeight <= TextHeight("Ag", Fonts.Small, area.W);
         int used = (first.Length > 0 ? lineHeight : 0) + (first.Length > 0 && secondHeight > 0 ? S(2) : 0) + secondHeight;
         int y = area.Y + Math.Max((area.H - used) / 2, 0);
+        var top = new Rect(area.X, y, area.W, first.Length > 0 ? lineHeight : 0);
         if (first.Length > 0)
-        {
-            g.Text(first, new Rect(area.X, y, area.W, lineHeight), firstFont, firstColor, lineHeight > S(22) ? TextFlags.Wrapped : TextFlags.Line);
             y += lineHeight + S(2);
-        }
-        if (secondHeight > 0)
-            g.Text(second, new Rect(area.X, y, area.W, secondHeight), Fonts.Small, p.SubText, oneLine ? TextFlags.Line : TextFlags.Wrapped);
+        return (top, new Rect(area.X, y, area.W, secondHeight), oneLine);
+    }
+
+    /// <summary>How tall the words below the status line's first are at a width.</summary>
+    private int SecondHeight(string second, int width) => TicksNoteShown ? NoteLine(0, 0, width).height : TextHeight(second, Fonts.Small, width);
+
+    /// <summary>The note that the ticks are the person's now is up: for a few seconds after ticking by hand said it was due.</summary>
+    private bool TicksNoteShown => Environment.TickCount64 < _ticksNoteUntil;
+
+    /// <summary>The note's words after Worth it only.</summary>
+    private static string TicksNoteRest => Session.TicksNote[(Session.TicksNote.IndexOf(Session.WorthItOnly) + Session.WorthItOnly.Length)..].TrimStart();
+
+    /// <summary>The note's second sentence: Worth it only drawn as its item on the tick box's menu, then the rest of the words, beside it where
+    /// they fit and under it where they don't. Where each goes from a place in the status area, and how tall the two are.</summary>
+    private (Rect item, Rect rest, int height) NoteLine(int x, int y, int width)
+    {
+        var item = new Rect(x, y, S(30) + TextWidth(Session.WorthItOnly, Fonts.Body) + S(10), S(26));
+        int restWidth = TextWidth(TicksNoteRest, Fonts.Small) + S(2);
+        if (item.W + S(6) + restWidth <= width)
+            return (item, new Rect(item.Right + S(6), y, restWidth, item.H), item.H);
+        int below = TextHeight(TicksNoteRest, Fonts.Small, width);
+        return (item, new Rect(x, item.Bottom + S(2), width, below), item.H + S(2) + below);
+    }
+
+    private void PaintNoteLine(Gfx g, Rect line)
+    {
+        var p = Theme.P;
+        var (item, rest, _) = NoteLine(line.X, line.Y, line.W);
+        // Drawn as the item looks on its menu under the pointer, with an edge, so it reads as something to find there.
+        g.FillRound(item, S(4), p.Hover);
+        g.StrokeRound(item, S(4), p.StrongBorder);
+        g.Icon(Glyph.WorthIt, new Rect(item.X + S(8), item.Y, S(16), item.H), 14, p.SubText);
+        g.Text(Session.WorthItOnly, new Rect(item.X + S(30), item.Y, item.W - S(30), item.H), Fonts.Body, p.Text);
+        g.Text(TicksNoteRest, rest, Fonts.Small, p.SubText, rest.H > item.H ? TextFlags.Wrapped : TextFlags.Line);
+    }
+
+    /// <summary>When ticking by hand says the note is due, it's up for a few seconds, and then the window is woken to take it away.</summary>
+    private void NoteTicks(bool due)
+    {
+        if (!due)
+            return;
+        _ticksNoteUntil = Environment.TickCount64 + TicksNoteTime;
+        _ticksNoteTimer?.Dispose();
+        _ticksNoteTimer = new Timer(_ =>
+        {
+            Interlocked.Exchange(ref _refreshPending, 1);
+            PostFromWorker();
+        }, null, TicksNoteTime + 50, Timeout.Infinite);
     }
 
     /// <summary>The word more below what's going on, as it's shown: wrapped where it needs to be, but never inside a figure.</summary>
@@ -650,6 +723,14 @@ internal sealed class MainWindow : AppWindow
             return (first, p.Text, Fonts.Strong, second);
         }
 
+        // Once after opening, when ticking by hand stops another game being ticked by itself: what's said on the Switch, its second sentence
+        // starting with Worth it only, which is drawn as the item it names (PaintNoteLine).
+        if (TicksNoteShown)
+        {
+            int at = Session.TicksNote.IndexOf(Session.WorthItOnly);
+            return (Session.TicksNote[..at].TrimEnd(), p.Text, Fonts.Strong, Session.TicksNote[at..]);
+        }
+
         string output = _session.Settings.Get("--nspdir") is { Length: > 0 } folder ? $"Saves to {folder}" : "Saves beside the source files";
         if (s.UpdateNote is { } note)
             return (note, p.Text, Fonts.Strong, output);
@@ -665,7 +746,7 @@ internal sealed class MainWindow : AppWindow
         if (_sendNext)
             return ("Ready for the Switch", p.Text, Fonts.Strong, "Send to Switch shares the games with the Switch, which installs them from here.");
         // Games a first look isn't sure of aren't ticked, and may save more than it seems: a thorough analysis reads them in full, and ticks the
-        // ones worth it. Compressing only does what's ticked.
+        // ones worth it, until the ticks are the person's. Compressing only does what's ticked.
         int notSure = s.Rows.Count(r => r.NotSure && !r.Selected && !r.IsDone(BatchMode.Convert) && !r.IsFolder);
         string maybe = notSure == 0 ? "" : $"{(notSure == 1 ? "1 game" : $"{notSure} games")} not sure yet may save more: Thorough analysis reads {(notSure == 1 ? "it" : "them")} in full. ";
         // On Done with nothing ticked, what compressing them came to, as on the Switch.
@@ -797,6 +878,23 @@ internal sealed class MainWindow : AppWindow
         var details = new DetailsPage(this, _session, row.Key);
         OpenPage(details);
         details.OpenInsideWhenOpen();
+    }
+
+    /// <summary>The arrow beside the tick box at the top of the list, or a right click on the box: ticking them all, none, or only what's worth
+    /// compressing, which hands ticking back to the app. Each is there only when it would change something, as on the Switch, so with
+    /// compression off there's no Worth it only.</summary>
+    private void TicksMenu(Rect at)
+    {
+        if (_state.IsBusy || _state.Rows.Length == 0)
+            return;
+        var items = new List<(string, char, Action)>();
+        if (!_state.Rows.All(r => r.Selected))
+            items.Add(("Tick all", Glyph.TickAll, () => NoteTicks(_session.SelectAll(true))));
+        if (_state.Rows.Any(r => r.Selected))
+            items.Add(("Untick all", Glyph.UntickAll, () => NoteTicks(_session.SelectAll(false))));
+        if (_state.WorthItChanges)
+            items.Add((Session.WorthItOnly, Glyph.WorthIt, () => _session.TickWorthIt()));
+        _ = new PopupList(this, at, items.ToArray());
     }
 
     /// <summary>The arrow on Compress: the other things to do to all the ticked games.</summary>
