@@ -100,8 +100,11 @@ internal static class Program
         CheckEveryEstimate(session);
         CheckUnusableAlone(session);
         int jobs = 0;
+        // Each game as it was after the step before, while the list's ticks were the person's.
+        Dictionary<string, TitleRow>? held = null;
         for (int i = 1; i <= steps; i++)
         {
+            s_ticksTouched = false;
             string did = Step(session, random, ref jobs);
             WaitUntilIdle(session);
             bool compressingNow = session.Settings.Get("--nocompress") != "1";
@@ -125,8 +128,12 @@ internal static class Program
                     running = session.Snapshot();
                 }
             }
+            var all = Everything(session);
+            if (held is not null && !s_ticksTouched)
+                CheckHeld(held, all, step);
+            held = session.Snapshot().TicksYours ? all.ToDictionary(r => r.Key) : null;
             if (!running.ShowingJob)
-                Compare(running, Everything(session), Fresh(session, running), step);
+                Compare(running, all, Fresh(session, running), step);
             CheckViews(session, step);
             CheckAsked(session, step);
             CheckSizes(session, running, step);
@@ -589,10 +596,12 @@ internal static class Program
                 if (rows.Length == 0)
                     return "nothing to tick";
                 var row = rows[random.Next(rows.Length)];
+                s_ticksTouched = true;
                 session.Toggle(row);
                 return $"ticked or unticked {row.Name}";
             case 5:
                 // Tick all, Untick all, or Worth it only, which hands ticking back to the app.
+                s_ticksTouched = true;
                 switch (random.Next(3))
                 {
                     case 0:
@@ -616,7 +625,10 @@ internal static class Program
                     return "nothing run, enough has been";
                 jobs++;
                 if (session.TickedWithoutUpdate().Length > 0 && random.Next(2) == 0)
+                {
+                    s_ticksTouched = true;
                     session.UntickWithoutUpdate();
+                }
                 // What's ticked and still to do, and nothing else, as on the Switch: a game a first look can't vouch for waits for a thorough
                 // analysis to tick it.
                 var before = session.Snapshot();
@@ -1291,8 +1303,9 @@ internal static class Program
                 Close(held);
                 return;
             }
-            held.Toggle(a);
-            held.Toggle(a);
+            // Everything's been read in full, so ticking stops nothing being ticked by itself, and the note isn't due.
+            bool heldNote = held.Toggle(a) | held.Toggle(a);
+            Report("ticks stay yours: once every game is measured, ticking one says nothing about the rest", !heldNote);
             Set(held, "--minsaving", "50%");
             WaitUntilIdle(held);
             var under = Everything(held).Where(r => r.Key != a.Key && before.GetValueOrDefault(r.Key) && r.BelowMinimum is not null && !r.NotSure).ToList();
@@ -1336,7 +1349,9 @@ internal static class Program
                 Close(placed);
                 return;
             }
-            placed.Toggle(b);
+            // Quick, the others' first looks decide their ticks, which unticking this one doesn't change, so the note isn't due.
+            bool placedNote = placed.Toggle(b);
+            Report("ticks stay yours: unticking a game with Quick analysis, before anything's analyzed, says nothing", !placedNote);
             placed.Analyze();
             WaitUntilIdle(placed);
             var looked = Everything(placed).Where(r => r.Key != b.Key && r.Estimate is not null).ToList();
@@ -1344,19 +1359,6 @@ internal static class Program
             var unticked = looked.Where(r => !r.Selected && waiting.Any(w => w.Key == r.Key && w.Selected)).ToList();
             Report("ticks stay yours: a game waiting for its first look when another is unticked is ticked as that look says",
                 decided.Count == 0 && unticked.Count > 0, $"{unticked.Count} unticked by it; not as it says: " + string.Join(", ", decided.Select(r => r.Name)));
-            // One that turns up afterwards is the same: here, one taken off the list and put back.
-            if (unticked.FirstOrDefault() is { } late)
-            {
-                placed.Remove(late);
-                WaitUntilIdle(placed);
-                placed.AddInputs([games]);
-                WaitUntilIdle(placed);
-                placed.Analyze();
-                WaitUntilIdle(placed);
-                var back = Everything(placed).FirstOrDefault(r => r.Key == late.Key);
-                Report("ticks stay yours: a game that turns up afterwards is ticked as its first look says", back is { Selected: false, Estimate: not null },
-                    back is null ? "not back" : $"{(back.Selected ? "ticked" : "unticked")}, {back.DetailWithEstimate}");
-            }
             var decidedTicks = Ticks(placed);
             Set(placed, "--minsaving", "Off");
             WaitUntilIdle(placed);
@@ -1384,11 +1386,110 @@ internal static class Program
             var handedBack = noted.Snapshot();
             Report("ticks stay yours: Worth it only ticks what the app would, and hands ticking back", handed && worth.Length == 0 && !handedBack.TicksYours
                 && !handedBack.WorthItChanges, $"done {handed}, yours {handedBack.TicksYours}, changes something {handedBack.WorthItChanges}; {worth}");
+            // Ticking by hand again stops the same games being ticked by itself, but the note has been said since the program opened.
+            bool againNote = noted.Toggle(c);
+            Report("ticks stay yours: the note isn't due a second time, after Worth it only and a tick by hand again",
+                !againNote && Everything(noted).Any(r => !r.Selected && r.NotSure && r.Estimate is { Measured: false }));
             Set(noted, "--nocompress", "1");
             noted.Toggle(c);
             var off = noted.Snapshot();
             Report("ticks stay yours: with compression off there's no Worth it only", !noted.TickWorthIt() && off.TicksYours && !off.WorthItChanges);
             Close(noted);
+
+            // Untick all while games a first look couldn't vouch for are still to be read in full stops them being ticked by itself, so the note
+            // is due, as on the Switch.
+            var unticking = Open([games], "--minsaving=50%", "--measure=0");
+            unticking.Analyze();
+            WaitUntilIdle(unticking);
+            Set(unticking, "--measure", "");
+            bool notSureLeft = Everything(unticking).Any(r => r.NotSure && r.Estimate is { Measured: false });
+            unticking.SetView(GamesShown.Everything);
+            bool untickNote = unticking.SelectAll(false);
+            Report("ticks stay yours: Untick all while games are still to be read in full says so", notSureLeft && untickNote, $"waiting {notSureLeft}, note {untickNote}");
+            Close(unticking);
+
+            // With Thorough analysis, a tick before anything's analyzed holds the games still waiting for their first look: one that comes back
+            // not sure stays unticked once it's read in full, so the note is due.
+            var early = Open([games], "--minsaving=50%");
+            bool earlyNote = early.Toggle(early.Snapshot().Rows.First());
+            Report("ticks stay yours: with Thorough analysis, a tick before anything's analyzed says so", earlyNote);
+            Close(early);
+
+            // A game that turns up once the list is yours comes in unticked, and stays so, though its first look finds it worth it: here, one taken
+            // off the list and put back. It's analyzed all the same, and Worth it only ticks it.
+            var arriving = Open([games], "--minsaving=Off", "--measure=0");
+            arriving.Analyze();
+            WaitUntilIdle(arriving);
+            var worthIt = Everything(arriving).Where(r => r.Selected && r.Estimate is not null && !r.IsCompressed).ToList();
+            if (worthIt.Count < 2)
+            {
+                Report("ticks stay yours: two games are ticked once analyzed, to try one turning up later on", false, string.Join("; ", Everything(arriving).Select(r => $"{r.Name} {r.DetailWithEstimate}")));
+                Close(arriving);
+                return;
+            }
+            var late = worthIt[1];
+            arriving.Toggle(worthIt[0]);
+            var ticksThen = Ticks(arriving);
+            arriving.Remove(late);
+            WaitUntilIdle(arriving);
+            arriving.AddInputs([games]);
+            WaitUntilIdle(arriving);
+            var turnedUp = Everything(arriving).FirstOrDefault(r => r.Key == late.Key);
+            string Line(TitleRow? row) => row is null ? "not there" : $"{(row.Selected ? "ticked" : "unticked")}, {(row.Yours ? "" : "not ")}held, {row.DetailWithEstimate}";
+            Report("ticks stay yours: a game that turns up once the list is yours comes in unticked", turnedUp is { Selected: false, Yours: true }, Line(turnedUp));
+            arriving.Analyze();
+            WaitUntilIdle(arriving);
+            turnedUp = Everything(arriving).FirstOrDefault(r => r.Key == late.Key);
+            ticksThen[late.Key] = false;
+            string others = Changed(arriving, ticksThen);
+            Report("ticks stay yours: and once analyzed, it says what it saves, and it and the rest stay as they were",
+                turnedUp is { Selected: false, Estimate: not null, BelowMinimum: null, NotSure: false } && others.Length == 0, $"{Line(turnedUp)}; {others}");
+            arriving.TickWorthIt();
+            turnedUp = Everything(arriving).FirstOrDefault(r => r.Key == late.Key);
+            Report("ticks stay yours: and Worth it only ticks it", turnedUp is { Selected: true }, Line(turnedUp));
+            Close(arriving);
+
+            // A game whose ticket is missing can't be done, so it loses its tick. Once the keys are read again and can open it, here as its ticket
+            // is back, it's to do again with the tick it had, which here was the person's.
+            string? patchBase = s_inputs.FirstOrDefault(p => Path.GetFileName(p) == "base.nsp");
+            string? patchUpdate = s_inputs.FirstOrDefault(p => Path.GetFileName(p) == "update.nsp");
+            if (patchBase is not null && patchUpdate is not null)
+            {
+                string ticketFolder = Path.Combine(folder, "ticket");
+                Directory.CreateDirectory(ticketFolder);
+                File.Copy(patchBase, Path.Combine(ticketFolder, "base.nsp"), true);
+                string noTicket = Path.Combine(ticketFolder, "update.nsp");
+                File.WriteAllBytes(noTicket, WithoutTickets(File.ReadAllBytes(patchUpdate)));
+                var ticket = Open([ticketFolder], "--minsaving=Off");
+                TitleRow? Patched() => Everything(ticket).FirstOrDefault(r => r.Files.Any(f => Path.GetFileName(f) == "update.nsp"));
+                // In plain words, as a failure here names the title's rights.
+                string Says(TitleRow? row) => row is null ? "no row"
+                    : $"{row.State}, {(row.Selected ? "ticked" : "unticked")}, {(row.Failure is { } failure ? Help.PlainReason(failure, null) : "")}";
+                if (Patched() is { } patched)
+                {
+                    ticket.Toggle(patched);
+                    ticket.Toggle(patched);
+                }
+                ticket.Analyze();
+                WaitUntilIdle(ticket);
+                var lost = Patched();
+                Report("ticks stay yours: a ticked game whose ticket is missing loses its tick", lost is { State: RowState.Failed, Selected: false }
+                    && Help.PlainReason(lost.Failure ?? "", null) == "This game's ticket is missing.", Says(lost));
+                File.Copy(patchUpdate, noTicket, true);
+                ticket.ReloadKeys();
+                WaitUntilIdle(ticket);
+                var reopened = Patched();
+                Report("and once the keys are read again and open it, it's ticked and to do again", reopened is { State: RowState.Ready, Selected: true, Failure: null }, Says(reopened));
+                ticket.Analyze();
+                WaitUntilIdle(ticket);
+                reopened = Patched();
+                Report("and analyzed, it says what it saves, still ticked", reopened is { State: RowState.Ready, Selected: true, Estimate: not null }, Says(reopened));
+                Close(ticket);
+            }
+            else
+            {
+                Console.WriteLine("skipped: a game whose ticket is missing, as the patch test's base.nsp and update.nsp aren't among the games");
+            }
 
             // A game found damaged can't be done, so it loses its tick, whoever gave it.
             string damaged = Path.Combine(folder, "damaged", "Damaged.nsp");
@@ -1972,11 +2073,15 @@ internal static class Program
         fresh.SetView(shown.View);
         if (shown.Rows.Any(r => r.Estimate is not null))
         {
-            // Ticked to be analyzed, then handed back, so what it ticks is the app's, as it is in the running one until a game is ticked by hand.
-            fresh.SelectAll(true);
+            // Compressing, ticked to be analyzed, then handed back, so what it ticks is the app's. With compression off there's no handing back,
+            // so it analyzes what it ticks itself, and its ticks stay the app's.
+            bool compressing = fresh.Settings.Get("--nocompress") != "1";
+            if (compressing)
+                fresh.SelectAll(true);
             fresh.Analyze();
             WaitUntilIdle(fresh);
-            fresh.TickWorthIt();
+            if (compressing)
+                fresh.TickWorthIt();
         }
         var snapshot = fresh.Snapshot();
         fresh.Dispose();
@@ -1987,6 +2092,53 @@ internal static class Program
     }
 
     private static string WithoutDigits(string text) => new(text.Select(c => char.IsDigit(c) ? '#' : c).ToArray());
+
+    /// <summary>An NSP less its tickets and certificates, as matrix.py's without_tickets makes one: a game that can't be read for want of its title
+    /// key.</summary>
+    private static byte[] WithoutTickets(byte[] nsp)
+    {
+        int count = BitConverter.ToInt32(nsp, 4), size = BitConverter.ToInt32(nsp, 8);
+        int start = 0x10 + count * 0x18 + size;
+        var kept = new List<(string Name, byte[] Body)>();
+        for (int i = 0; i < count; i++)
+        {
+            int entry = 0x10 + i * 0x18;
+            long offset = BitConverter.ToInt64(nsp, entry), length = BitConverter.ToInt64(nsp, entry + 8);
+            int nameAt = 0x10 + count * 0x18 + BitConverter.ToInt32(nsp, entry + 16);
+            string name = System.Text.Encoding.ASCII.GetString(nsp, nameAt, Array.IndexOf(nsp, (byte)0, nameAt) - nameAt);
+            if (!name.EndsWith(".tik", StringComparison.Ordinal) && !name.EndsWith(".cert", StringComparison.Ordinal))
+                kept.Add((name, nsp.AsSpan(start + (int)offset, (int)length).ToArray()));
+        }
+        var names = new List<byte>();
+        var places = new List<int>();
+        foreach (var (name, _) in kept)
+        {
+            places.Add(names.Count);
+            names.AddRange(System.Text.Encoding.ASCII.GetBytes(name + "\0"));
+        }
+        while (names.Count % 0x20 != 0)
+            names.Add(0);
+        using var output = new MemoryStream();
+        using var writer = new BinaryWriter(output);
+        writer.Write("PFS0"u8);
+        writer.Write(kept.Count);
+        writer.Write(names.Count);
+        writer.Write(0);
+        long position = 0;
+        for (int i = 0; i < kept.Count; i++)
+        {
+            writer.Write(position);
+            writer.Write((long)kept[i].Body.Length);
+            writer.Write(places[i]);
+            writer.Write(0);
+            position += kept[i].Body.Length;
+        }
+        writer.Write(names.ToArray());
+        foreach (var (_, body) in kept)
+            writer.Write(body);
+        writer.Flush();
+        return output.ToArray();
+    }
 
     /// <summary>A job where nothing can be written, before anything's been compressed, so there's something for it to fail on: the games that
     /// couldn't be done come first, saying why, and are still to do back on the list. Everything is ticked for it, and stays so.</summary>
@@ -2135,6 +2287,20 @@ internal static class Program
         Report($"{step}: back on the list, what the job compressed is under Done", problems.Count == 0, string.Concat(problems.Take(8).Select(d => "\n      " + d)));
     }
 
+    /// <summary>A step ticked or unticked games, Worth it only included.</summary>
+    private static bool s_ticksTouched;
+
+    /// <summary>While the list's ticks are the person's, a step that doesn't tick or untick anything changes no tick, but for a game still waiting
+    /// for its first look, which that look decides, one a job has done, and one that can't be used any more.</summary>
+    private static void CheckHeld(Dictionary<string, TitleRow> before, TitleRow[] now, string step)
+    {
+        var changed = now.Where(r => before.TryGetValue(r.Key, out var was) && was.Selected != r.Selected
+            && !(was.Estimate is null && !was.Yours && !was.ChosenByHand) && r.State != RowState.Done
+            && !(r.State == RowState.Failed && Help.CantBeUsed(r.Failure ?? ""))).ToList();
+        Report($"{step}: the ticks are yours, and none changed by itself", changed.Count == 0,
+            string.Join("; ", changed.Take(8).Select(r => $"'{r.Name}' {(r.Selected ? "ticked" : "unticked")} ({r.DetailWithEstimate})")));
+    }
+
     /// <summary>What a job has made in this run. A fresh session finds it where NSPs go and takes it in place of the game it was made from, while
     /// this one goes on showing that game, done, and once an option changes, to do again, until its list is read again.</summary>
     private static readonly HashSet<string> s_made = [];
@@ -2188,9 +2354,10 @@ internal static class Program
                 if (row.Estimate.Measured == f.Estimate.Measured && WithoutDigits(row.DetailWithEstimate) != WithoutDigits(f.DetailWithEstimate))
                     differences.Add($"{name} says \"{row.DetailWithEstimate}\", but \"{f.DetailWithEstimate}\" in a fresh session");
             }
-            // Ticks only compare while both lists' ticks are the app's, and the two know the same about the game.
+            // Ticks only compare where both are the app's, and the two know the same about the game. CheckHeld sees to the person's.
             bool same = both ? row.Estimate!.Measured == f.Estimate!.Measured : row.Estimate is null && f.Estimate is null;
-            if (!a.TicksYours && !b.TicksYours && !row.ChosenByHand && same && row.Selected != f.Selected)
+            bool apps = !row.ChosenByHand && !row.Yours && !f.ChosenByHand && !f.Yours && !b.TicksYours;
+            if (apps && same && row.Selected != f.Selected)
                 differences.Add($"{name} is {(row.Selected ? "ticked" : "unticked")}, but {(f.Selected ? "ticked" : "unticked")} in a fresh session");
         }
         Report($"{step}: a fresh session shows the same", differences.Count == 0, string.Concat(differences.Take(8).Select(d => "\n      " + d)));
