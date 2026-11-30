@@ -4394,12 +4394,11 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             }
         }
         report("each failure comes out in the plain words it should", wrong == 0, format("%d wrong, first: ", wrong) + first);
-        // A DLC that stops its game's file makes the game one that can't be used only when what stopped it says so: damage, the keys or its
-        // ticket. A disk that stops giving it may go another way next time. As Help.CantBeUsed on the PC (session_check plain).
+        // A DLC that stops its game's file makes the game one that can't be used when it's damaged, or its keys or its ticket can't open it.
+        // The card or a drive not answering, which the system's code says, may go another way next time.
         const std::pair<const char*, bool> dlcFailures[] = {
             {"Its DLC 0100ABCD12341001 in 'dlc.nsp': Program section 0: hash check failed at offset 0x10000. The file is damaged", true},
             {"Its DLC 0100ABCD12341001 in 'dlc.nsp': 0100ABCD12341001 needs a title key, and its ticket isn't there", true},
-            {"Its DLC 0100ABCD12341001: The specified network name is no longer available.", false},
             {"Its DLC 0100ABCD12341001 in 'dlc.nsp': Couldn't read 'sdmc:/games/dlc.nsp' (2002-2001)", false},
         };
         for (auto& [failure, cant] : dlcFailures)

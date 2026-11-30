@@ -220,13 +220,6 @@ inline bool passingBlock(const std::string& blocked) {
 /// The game itself can't be done as it is: it's damaged, an update isn't for it, or the keys or its ticket can't open it. It loses its tick,
 /// whoever gave it. Trouble with the card, the room, memory or a PC may go another way next time.
 inline bool cantBeUsed(const std::string& failure) {
-    // A DLC that stops its game's file says why after its name (saveNsps), and only that decides it, as on the PC.
-    if (failure.rfind("Its DLC", 0) == 0) {
-        size_t at = failure.find("': ");
-        at = at != std::string::npos ? at + 1 : failure.find(": ");
-        if (at != std::string::npos)
-            return cantBeUsed(failure.substr(at + 2));
-    }
     std::string plain = plainReason(failure);
     auto has = [&](const char* text) { return plain.find(text) != std::string::npos; };
     return wantsKeys(failure) || (!has("SD card") && (has("amaged") || has("keys") || has("ticket") || has("different copy") || has("needs the")));
