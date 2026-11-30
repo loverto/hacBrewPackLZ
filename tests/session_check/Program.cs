@@ -2184,7 +2184,8 @@ internal static class Program
                 long allowed = Math.Max(3 * Math.Max(row.Estimate!.MarginBytes, f.Estimate!.MarginBytes) + row.InputBytes / 100, 1 << 20);
                 if (Math.Abs(row.Estimate.OutputBytes - f.Estimate.OutputBytes) > allowed)
                     differences.Add($"{name} comes to {row.Estimate.OutputBytes}, but {f.Estimate.OutputBytes} in a fresh session");
-                if (WithoutDigits(row.DetailWithEstimate) != WithoutDigits(f.DetailWithEstimate))
+                // A compress job measures a ticked game a first look can't vouch for, which a fresh session with Quick analysis hasn't.
+                if (row.Estimate.Measured == f.Estimate.Measured && WithoutDigits(row.DetailWithEstimate) != WithoutDigits(f.DetailWithEstimate))
                     differences.Add($"{name} says \"{row.DetailWithEstimate}\", but \"{f.DetailWithEstimate}\" in a fresh session");
             }
             // Ticks only compare while both lists' ticks are the app's, and the two know the same about the game.
