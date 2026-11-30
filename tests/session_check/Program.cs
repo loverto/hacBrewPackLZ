@@ -1405,14 +1405,72 @@ internal static class Program
                 }
             }
             var checking = Open([damaged], "--minsaving=Off");
-            checking.SelectAll(true);
             bool checkedIt = checking.Check();
             WaitUntilIdle(checking);
             var result = checking.Snapshot().Rows.FirstOrDefault();
             Report("ticks stay yours: a ticked game found damaged loses its tick", checkedIt && result is { State: RowState.Failed, Selected: false }
                 && Help.PlainReason(result.Failure ?? "", null).StartsWith("Damaged", StringComparison.Ordinal),
                 result is null ? $"checked {checkedIt}, no row" : $"{result.State}, {(result.Selected ? "ticked" : "unticked")}, {result.Failure}");
+            // Back on the list, it still says why, and changing a setting doesn't tick it again.
+            checking.BackToList();
+            Set(checking, "--minsaving", "10%");
+            var listed = checking.Snapshot().Rows.FirstOrDefault();
+            Report("and back on the list it still says why, and a setting changed doesn't tick it again", listed is { State: RowState.Failed, Selected: false },
+                listed is null ? "no row" : $"{listed.State}, {(listed.Selected ? "ticked" : "unticked")}, {listed.Failure}");
             Close(checking);
+
+            // A compressed copy without its original is under Done, unticked, and nobody has analyzed it: a setting changed doesn't tick it. Ticked
+            // by hand there, analyzing To do again, Untick all on To do and the keys not working for a while all leave its tick alone, and the
+            // same goes for a game unticked by hand.
+            var repeats = s_inputs.Where(p => Path.GetFileName(p).StartsWith("Repeats Test", StringComparison.Ordinal)).ToArray();
+            var shared = s_inputs.Where(p => Path.GetFileName(p).StartsWith("Shared Pieces Test", StringComparison.Ordinal)).ToList();
+            if (repeats.Length == 0 || shared.Count == 0)
+            {
+                Console.WriteLine("skipped: ticks on a compressed copy, as Repeats Test or Shared Pieces Test isn't among the games");
+                return;
+            }
+            string copies = Path.Combine(folder, "copy");
+            Directory.CreateDirectory(copies);
+            foreach (string file in shared)
+                File.Copy(file, Path.Combine(copies, Path.GetFileName(file)), true);
+            Ui.Sink = new QuietSink();
+            using (var set = TitleSet.Load(repeats, s_keyset!))
+                new TitleConverter(Options.Parse(["--nspdir", copies]), s_keyset!).Run(set.Jobs[0], set);
+            var copy = Open([copies], "--minsaving=Off", "--measure=0");
+            TitleRow? Copy() => Everything(copy).FirstOrDefault(r => r.IsCompressed);
+            string Said(TitleRow? row) => row is null ? "no row" : $"{row.Name} {(row.Selected ? "ticked" : "unticked")}, {row.DetailWithEstimate}";
+            var game = Everything(copy).FirstOrDefault(r => !r.IsCompressed);
+            Set(copy, "--minsaving", "5%");
+            Report("ticks stay yours: a setting changed doesn't tick a compressed copy nobody analyzed", game is not null && Copy() is { Selected: false }, Said(Copy()));
+            copy.SetView(GamesShown.Done);
+            // Ticked by hand, whatever it was.
+            if (Copy() is { } compressedCopy)
+                copy.Toggle(compressedCopy);
+            if (Copy() is { Selected: false } untickedCopy)
+                copy.Toggle(untickedCopy);
+            copy.Analyze();
+            WaitUntilIdle(copy);
+            copy.SetView(GamesShown.ToDo);
+            bool analyzedAgain = copy.AnalyzeAgain();
+            WaitUntilIdle(copy);
+            Report("ticks stay yours: analyzing To do again leaves a game ticked under Done as it was", analyzedAgain && Copy() is { Selected: true, Estimate: not null },
+                $"analyzed again {analyzedAgain}; {Said(Copy())}");
+            copy.SelectAll(false);
+            Report("ticks stay yours: Untick all on To do leaves a tick under Done", Copy() is { Selected: true }, Said(Copy()));
+            string keysWere = copy.Settings.Get("--keyset");
+            copy.Settings.Set("--keyset", Path.Combine(folder, "no such prod.keys"));
+            copy.Settings.Save();
+            copy.ReloadKeys();
+            WaitUntilIdle(copy);
+            bool gone = copy.Snapshot() is { KeyProblem: not null, EverythingCount: 0 };
+            copy.Settings.Set("--keyset", keysWere);
+            copy.Settings.Save();
+            copy.ReloadKeys();
+            WaitUntilIdle(copy);
+            var gameBack = Everything(copy).FirstOrDefault(r => r.Key == game?.Key);
+            Report("ticks stay yours: games off the list while the keys don't work come back ticked as they were",
+                gone && Copy() is { Selected: true } && gameBack is { Selected: false }, $"gone {gone}; {Said(Copy())}; {Said(gameBack)}");
+            Close(copy);
         }
         finally
         {
