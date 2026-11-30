@@ -361,6 +361,8 @@ InstalledGame SimConsole::describe(u64 applicationId) {
 
 void SimConsole::readControl(InstalledGame& game) {
     tick();
+    if (int slow = slowControlMs.load())
+        sys::sleepMs(slow);
     auto appearance = _appearance.find(game.applicationId);
     game.name = appearance != _appearance.end() ? appearance->second.first : format("Game %016llx", (unsigned long long)game.applicationId);
     if (appearance != _appearance.end())

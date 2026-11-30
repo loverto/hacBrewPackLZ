@@ -123,6 +123,8 @@ public:
 
     /// How often names and icons have been read, which is what takes the time on the real thing.
     std::atomic<int> controlReads{0};
+    /// Set by a test, what reading a game's name and icon takes, in milliseconds, so something can be done while it's read.
+    std::atomic<int> slowControlMs{0};
     /// Writes of new contents, and how many of them started or ended inside one of the 16 KB blocks the console encrypts an installed game
     /// in on the SD card, other than where the content ends. Each of those has that block written twice on the real thing.
     std::atomic<int> contentWrites{0};
