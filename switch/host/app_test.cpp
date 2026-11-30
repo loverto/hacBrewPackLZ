@@ -7459,6 +7459,65 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         ticksTidy();
     };
 
+    // A game its makers compressed is only made again when it's ticked by hand, so one still to be read in full isn't a game that ticking another
+    // stops being ticked by itself: with Thorough analysis, and that the only game still to be read, the note isn't said.
+    auto ticksNoteMakers = [&] {
+        ticksFresh();
+        auto console = freshConsole();
+        ticksSettings("measureall=0\n");
+        std::string makersKey, other;
+        {
+            HostPlatform platform(root, keys, console.get());
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            person.waitUntilIdle();
+            goToTab(person, app, 0);
+            person.waitUntilIdle();
+            for (auto& row : app.snapshot().all) {
+                if (row.tab != 0)
+                    continue;
+                if (row.name.find("LZ") != std::string::npos)
+                    makersKey = row.key;
+                else
+                    other = row.name;
+            }
+        }
+        changeAnswers([](std::vector<long long>& f) {
+            f[1] = f[0] * 8 / 10;
+            f[6] = 1;
+        });
+        changeAnswers([](std::vector<long long>& f) {
+            f[6] = 0;
+            if (f.size() > 8)
+                f[8] = 1;
+        }, makersKey + "|");
+        ticksSettings("measureall=1\n");
+        _putenv_s("HBP_TEST_SLOW_MEASURE", "600000");
+        {
+            HostPlatform platform(root, keys, console.get());
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            goToTab(person, app, 0);
+            bool measuring = person.waitFor([&] { return app.snapshot().measuring && app.snapshot().tab == 0; }, 120);
+            person.settle();
+            App::FullRow theirs;
+            for (auto& row : app.snapshot().all) {
+                if (row.tab == 0 && row.key == makersKey)
+                    theirs = row;
+            }
+            ticksOnGame(person, app, other);
+            person.press(ButtonA);
+            std::string said = app.snapshot().toast;
+            report("ticks: a game its makers compressed, still to be read in full, doesn't make ticking another game say nothing else gets ticked",
+                   measuring && !makersKey.empty() && theirs.unmeasured && !theirs.ticked && said != ticksNote,
+                   theirs.name + format(": measuring %d, still to be read %d, ticked %d; said ", measuring, theirs.unmeasured, theirs.ticked) + said);
+        }
+        _putenv_s("HBP_TEST_SLOW_MEASURE", "");
+        ticksTidy();
+    };
+
     // Details and Look inside: an installed game's facts, then what it's made of, its icon as a picture, a file of another kind as its bytes
     // and on the whole screen, saving it to the SD card, finding a file by name, and a game file looked inside too.
     auto lookingInside = [&] {
@@ -8047,6 +8106,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         ticksEmptied();
         ticksDriveGone();
         ticksBlockedNoLook();
+        ticksNoteMakers();
         printf("%d passed, %d failed\n", g_passes, g_failures);
         return g_failures > 0 ? 1 : 0;
     }
@@ -8959,6 +9019,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
     ticksEmptied();
     ticksDriveGone();
     ticksBlockedNoLook();
+    ticksNoteMakers();
 
     // The rule, and ticking by hand.
     {
