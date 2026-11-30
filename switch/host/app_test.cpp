@@ -7393,6 +7393,72 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         ticksTidy();
     };
 
+    // An update and DLC installed without their game can't be done, so they're unticked, and they wait for a first look until their game is
+    // installed. Another game ticked by hand makes the list yours, so once their game is installed and their first look comes, they stay
+    // unticked: a tick that came by itself on a list that's yours would be one nobody saw.
+    auto ticksBlockedNoLook = [&] {
+        ticksFresh();
+        // What each game saves, remembered as measured, so the app ticks each of them once it can.
+        {
+            auto console = freshConsole();
+            ticksSettings("measureall=0\n");
+            HostPlatform platform(root, keys, console.get());
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            person.waitUntilIdle();
+            goToTab(person, app, 0);
+            person.waitUntilIdle();
+        }
+        changeAnswers([](std::vector<long long>& f) {
+            f[1] = f[0] * 8 / 10;
+            f[6] = 1;
+        });
+        std::string here = root + "/console_ticks_base";
+        sys::removeTree(here);
+        {
+            SimConsole console(here, keyset);
+            console.install({nsps[0], nsps[1]}, Storage::Sd);
+            console.install({nsps[3], nsps[4]}, Storage::Sd);
+            appearance(console);
+            HostPlatform platform(root, keys, &console);
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            goToTab(person, app, 0);
+            person.waitUntilIdle();
+            person.settle();
+            std::string lone, other;
+            for (auto& row : app.snapshot().all) {
+                if (row.tab == 0)
+                    (row.blocked ? lone : other) = row.blocked ? row.key : row.name;
+            }
+            auto byKey = [&](const std::string& key) {
+                for (auto& row : app.snapshot().all) {
+                    if (row.tab == 0 && row.key == key)
+                        return row;
+                }
+                return App::FullRow();
+            };
+            App::FullRow before = byKey(lone);
+            ticksOnGame(person, app, other);
+            person.press(ButtonA);
+            console.install({nsps[2]}, Storage::Sd);
+            appearance(console);
+            chooseInMenu(person, app, "Refresh the list");
+            person.waitFor([&] { return byKey(lone).hasEstimate; }, 60);
+            person.waitUntilIdle();
+            person.settle();
+            App::FullRow after = byKey(lone);
+            report("ticks: a game that couldn't be done when the list became yours stays unticked once it can be and has its first look",
+                   !lone.empty() && !before.ticked && !before.hasEstimate && !after.blocked && after.hasEstimate && !after.ticked && after.yours,
+                   before.name + format(": blocked %d, ticked %d, looked at %d; then ", before.blocked, before.ticked, before.hasEstimate) + after.name +
+                       format(": blocked %d, ticked %d, looked at %d, yours %d", after.blocked, after.ticked, after.hasEstimate, after.yours));
+        }
+        sys::removeTree(here);
+        ticksTidy();
+    };
+
     // Details and Look inside: an installed game's facts, then what it's made of, its icon as a picture, a file of another kind as its bytes
     // and on the whole screen, saving it to the SD card, finding a file by name, and a game file looked inside too.
     auto lookingInside = [&] {
@@ -7980,6 +8046,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         ticksOnFiles();
         ticksEmptied();
         ticksDriveGone();
+        ticksBlockedNoLook();
         printf("%d passed, %d failed\n", g_passes, g_failures);
         return g_failures > 0 ? 1 : 0;
     }
@@ -8891,6 +8958,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
     ticksOnFiles();
     ticksEmptied();
     ticksDriveGone();
+    ticksBlockedNoLook();
 
     // The rule, and ticking by hand.
     {

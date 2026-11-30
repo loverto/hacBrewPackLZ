@@ -108,7 +108,9 @@ bool App::takeTicksLocked(const Row* changed) {
         bool firstLook = !hidden && row.ready && !row.hasEstimate && row.blocked.empty() && row.state == RowState::Ready;
         bool waiting = firstLook || (_settings.thorough && unmeasuredLocked(row));
         wouldTick = wouldTick || (&row != changed && waiting && (!ticked || (_settings.thorough && firstLook && !byHand && !row.byMakers)));
-        if (hidden && !row.hasEstimate && !byHand) {
+        // One that couldn't be done when the list became the person's, as it's blocked, or hidden under 1 MB, was never shown ticked, so it's
+        // unticked and theirs. Its first look, once it can be done, doesn't tick it.
+        if ((hidden || !row.blocked.empty()) && !row.hasEstimate && !byHand) {
             row.ticked = false;
             row.yours = true;
         } else if (!row.hasEstimate && !byHand && (row.state == RowState::Ready || row.state == RowState::Working)) {
