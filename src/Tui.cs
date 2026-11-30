@@ -674,6 +674,9 @@ internal sealed partial class Tui
     /// no Worth it only.</summary>
     private TickAction NextTickAction(SessionSnapshot s)
     {
+        // Handed back some other way, as by a list left with no games, T goes on from where it was before the list became the person's.
+        if (!s.TicksYours && _tickSkipped >= 0)
+            (_tickStep, _tickSkipped) = (_tickSkipped, -1);
         int count = Compressing ? 3 : 2;
         for (int i = 0; i < count; i++)
         {
