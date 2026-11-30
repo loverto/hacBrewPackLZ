@@ -742,6 +742,8 @@ private:
     /// What's under the folders the list of game files looks in, so that it can pick up where it left off after making way for the other list.
     struct FoundGames {
         bool walked = false;
+        /// The system turned down a folder, so games may be there that aren't among these.
+        bool turnedDown = false;
         std::vector<std::pair<std::string, i64>> files;
         std::vector<std::pair<std::string, i64>> extracted;
     };
@@ -1085,6 +1087,9 @@ private:
     bool tickAll(bool ticked);
     bool takeTicksLocked(const Row* changed);
     void tickWorthIt();
+    void handBackLocked(int tab);
+    /// A list left with no games, once it's settled, hands ticking back as Worth it only does.
+    void handBackIfEmptyLocked(int tab);
     int tickActionCount() const;
     bool tickActionChangesLocked(TickAction action);
     TickAction nextTickActionLocked();

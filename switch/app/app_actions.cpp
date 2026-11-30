@@ -134,9 +134,15 @@ bool App::takeTicksLocked(const Row* changed) {
 /// Ticks what's worth it, and hands ticking on the list back to the app, until a game on it is ticked or unticked by hand again.
 void App::tickWorthIt() {
     sys::Lock lock(_mutex);
-    _listYours[_tab] = false;
+    handBackLocked(_tab);
+    judgeAllLocked();
+}
+
+/// Ticking on the list goes back to the app: a game ticked or unticked by hand keeps its tick, and every other is the app's to judge.
+void App::handBackLocked(int tab) {
+    _listYours[tab] = false;
     for (auto& row : _rows) {
-        if (row.tab != _tab)
+        if (row.tab != tab)
             continue;
         // Doing just one game first puts back what that changed.
         auto saved = _savedTicks.find(row.key);
@@ -150,13 +156,29 @@ void App::tickWorthIt() {
     }
     // A game off the list for now comes back as the app's to tick, unless it was ticked or unticked by hand.
     for (auto held = _heldTicks.begin(); held != _heldTicks.end();) {
-        if (held->first.rfind(format("%d ", _tab), 0) != 0) {
+        if (held->first.rfind(format("%d ", tab), 0) != 0) {
             ++held;
             continue;
         }
         held->second.yours = held->second.yoursAfterLook = false;
         held = held->second.byHand ? std::next(held) : _heldTicks.erase(held);
     }
+}
+
+/// A list that's the person's and has no games left, as when they've deleted or hidden them one at a time or the drive they were on has gone,
+/// hands ticking back, as clearing the list does on the PC. A game that comes onto it next is ticked as on a fresh list, and Y starts again from
+/// where it was before the list became theirs. Not while the list is still coming up or the card turned it down, as the games may still be there.
+void App::handBackIfEmptyLocked(int tab) {
+    if (!_listYours[tab])
+        return;
+    for (auto& row : _rows) {
+        if (row.tab == tab && inViewLocked(row, View::Everything))
+            return;
+    }
+    handBackLocked(tab);
+    if (_tickSkipped[tab] >= 0)
+        _tickStep[tab] = _tickSkipped[tab];
+    _tickSkipped[tab] = -1;
     judgeAllLocked();
 }
 
@@ -831,6 +853,7 @@ void App::hideFocused() {
     _hidden.insert(key);
     saveHiddenLocked();
     _rows.erase(std::remove_if(_rows.begin(), _rows.end(), [&](const Row& r) { return r.key == key; }), _rows.end());
+    handBackIfEmptyLocked(_tab);
     _focus[_tab] = std::max(0, std::min(index, (int)rows.size() - 2));
     _listChanged = true;
     _dirty = true;

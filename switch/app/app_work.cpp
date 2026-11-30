@@ -2257,6 +2257,8 @@ void App::remove(const std::vector<std::string>& keys) {
         _rows.erase(std::remove_if(_rows.begin(), _rows.end(), [&](const Row& r) { return std::find(removed.begin(), removed.end(), r.key) != removed.end(); }), _rows.end());
         if (!uninstalled.empty())
             installedGoneLocked(uninstalled);
+        // Game files are looked through again, which says whether another copy of a game takes its place.
+        handBackIfEmptyLocked(TabInstalled);
         for (auto& path : paths) {
             _fileIndex.erase(path);
             _fileIndexChanged = true;

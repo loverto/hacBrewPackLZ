@@ -542,6 +542,7 @@ void App::scanInstalled() {
     sys::Lock lock(_mutex);
     if (_scanned[TabFiles])
         showIndexRowsLocked(_listedPaths, true);
+    handBackIfEmptyLocked(TabInstalled);
 }
 
 // -------------------------------------------------------------------------------------------------------------------
@@ -582,6 +583,8 @@ App::FoundGames App::lookForGames(const std::vector<std::string>& roots) {
     for (auto& root : roots) {
         if (sys::isDirectory(root) && std::find(level.begin(), level.end(), root) == level.end())
             level.push_back(root);
+        else if (sys::folderPresence(root) == sys::Presence::CantTell)
+            found.turnedDown = true;
     }
 
     int folders = 0;
@@ -661,6 +664,7 @@ App::FoundGames App::lookForGames(const std::vector<std::string>& roots) {
         }
     }
     if (!turnedDown.empty()) {
+        found.turnedDown = true;
         std::sort(turnedDown.begin(), turnedDown.end());
         std::vector<std::string> named(turnedDown.begin(), turnedDown.begin() + std::min<size_t>(turnedDown.size(), 5));
         logLine(format("Couldn't look in %d folders, as the system kept turning them down, so game files in them aren't on the list: %s", (int)turnedDown.size(),
@@ -915,6 +919,9 @@ void App::scanFiles() {
     copiesInNspFolder(roots, paths);
     sys::Lock lock(_mutex);
     showIndexRowsLocked(paths, true);
+    // Nothing found and nothing turned down, so the games have gone.
+    if (paths.empty() && !_found.turnedDown)
+        handBackIfEmptyLocked(TabFiles);
     logLine(format("%d game files and folders on this list, %d of them opened, gone over in %.2f s", (int)paths.size(), (int)toRead.size(), sys::now() - started));
     logWhatsDoneLocked();
 }
