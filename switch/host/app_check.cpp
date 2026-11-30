@@ -103,6 +103,7 @@ private:
     void checkEveryEstimate();
     void compare(const App::Snapshot& running, const App::Snapshot& fresh, const std::string& step, bool fromNothing);
     void checkSizes(const App::Snapshot& running, const std::string& step);
+    void checkHeld(const std::map<std::string, bool>& held, const App::Snapshot& running, const std::string& did, const std::string& step);
     void checkQuestion(const App::Snapshot& asked, const std::string& step);
     std::string step(Person& person, App& app, std::mt19937& random);
     void backToList(Person& person, App& app);
@@ -416,6 +417,24 @@ void Checker::compare(const App::Snapshot& running, const App::Snapshot& fresh, 
     for (size_t i = 0; i < differences.size() && i < 8; i++)
         detail += "\n      " + differences[i];
     report(step + (fromNothing ? ": worked out from nothing, it comes to the same" : ": a fresh start shows the same"), differences.empty(), detail);
+}
+
+/// A tick that's the person's, given by hand or held as their list's, changes only when they change it: not with a setting, a sort, a view, the
+/// list looked through again, measuring or anything else a step does, except ticking (A, Y), a job, a game analyzed again, and a game that can't
+/// be done any more. The fresh start can't tell, as it only knows the app's ticks.
+void Checker::checkHeld(const std::map<std::string, bool>& held, const App::Snapshot& running, const std::string& did, const std::string& step) {
+    static const char* const ticking[] = {"ticked or unticked", "pressed Y", "pressed X", "chose Extract", "chose Install", "chose Analyze"};
+    for (const char* each : ticking) {
+        if (did.rfind(each, 0) == 0)
+            return;
+    }
+    std::string changed;
+    for (auto& row : running.all) {
+        auto was = held.find(row.key);
+        if (was != held.end() && was->second != row.ticked && row.state == "Ready" && !row.blocked)
+            changed += "\n      '" + row.name + format("' is %s now (%s)", row.ticked ? "ticked" : "unticked", row.second.c_str());
+    }
+    report(step + ": no tick that's the person's changed by itself", changed.empty(), changed);
 }
 
 /// What converting a row's files really comes to, with the settings it's shown with.
@@ -1454,6 +1473,7 @@ int Checker::run(unsigned seed, int steps) {
     goToTab(person, app, (int)(random() % 2));
     person.waitUntilIdle();
 
+    std::map<std::string, bool> held;
     for (int i = 1; i <= steps; i++) {
         std::string did = step(person, app, random);
         person.waitUntilIdle();
@@ -1463,6 +1483,12 @@ int Checker::run(unsigned seed, int steps) {
         std::string name = format("step %d (%s; %s)", i, did.c_str(), describe(settingsOf(app)).c_str());
         printf("%s\n", name.c_str());
         App::Snapshot running = app.snapshot();
+        checkHeld(held, running, did, name);
+        held.clear();
+        for (auto& row : running.all) {
+            if (row.byHand || row.yours)
+                held[row.key] = row.ticked;
+        }
         compare(running, freshStart(running, false, format("check_%u_%02d_fresh", seed, i)), name, false);
         if (i % 4 == 0)
             compare(running, freshStart(running, true, format("check_%u_%02d_cold", seed, i)), name, true);
