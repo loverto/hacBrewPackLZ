@@ -4358,6 +4358,16 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             }
         }
         report("each failure comes out in the plain words it should", wrong == 0, format("%d wrong, first: ", wrong) + first);
+        // A DLC that stops its game's file makes the game one that can't be used only when what stopped it says so: damage, the keys or its
+        // ticket. A disk that stops giving it may go another way next time. As Help.CantBeUsed on the PC (session_check plain).
+        const std::pair<const char*, bool> dlcFailures[] = {
+            {"Its DLC 0100ABCD12341001 in 'dlc.nsp': Program section 0: hash check failed at offset 0x10000. The file is damaged", true},
+            {"Its DLC 0100ABCD12341001 in 'dlc.nsp': 0100ABCD12341001 needs a title key, and its ticket isn't there", true},
+            {"Its DLC 0100ABCD12341001: The specified network name is no longer available.", false},
+            {"Its DLC 0100ABCD12341001 in 'dlc.nsp': Couldn't read 'sdmc:/games/dlc.nsp' (2002-2001)", false},
+        };
+        for (auto& [failure, cant] : dlcFailures)
+            report(format("a DLC that stopped its game's file with \"%s\" %s", strstr(failure, ": ") + 2, cant ? "can't be used" : "may go another way"), app::cantBeUsed(failure) == cant);
         // And each fits the line under a game's name, 500 wide at 14.5 as app_draw.cpp draws it, measured with the font that stands in for
         // the console's here. The console's own isn't to be had on the PC, so this is close rather than exact.
         {
@@ -5664,6 +5674,14 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             chooseInMenu(person, app, "Analyze every game again");
             person.waitUntilIdle();
             report("ticks: with compression off, every game analyzed again leaves them unticked, as they were left", tickedOn(app, 0).empty(), listOf(tickedOn(app, 0)));
+            // Compression turned on with the list already the person's: Y offers Worth it only, as the note would have said.
+            goToOption(person, app, "Compression");
+            person.press(ButtonRight);
+            std::string compression = optionValue(app, "Compression");
+            goToTab(person, app, 0);
+            person.waitUntilIdle();
+            std::string hint = app.snapshot().tickHint;
+            report("ticks: compression turned on once the list is the person's, Y offers Worth it only", compression == "On" && hint == "Worth it only", compression + ", Y says " + hint);
         }
 
         // A job that fails for the card's sake leaves its games ticked, for X to try them again, the list looked for again or not.
@@ -6765,6 +6783,122 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         ticksTidy();
     };
 
+    // Games still waiting for their first look when the list became the person's, that a job takes and that fail for the card's sake, stay
+    // ticked for X to try them again: the list looked through again after X, and after one of them installed on its own from the + menu. With
+    // the pointer on the top game under Done, once the list is the person's, a game measured since that comes into Done above it leaves the
+    // pointer where it was.
+    auto ticksFailedPlaceholders = [&] {
+        ticksFresh();
+        std::vector<std::string> names;
+        for (int i = 0; i < 4; i++)
+            names.push_back(ticksGame(ticksFolders, 100 + i, 2u << 20, true));
+        auto console = std::make_unique<SimConsole>(root + "/console_ticks_more", keyset);
+        // With first looks slow, the list made the person's by the first game unticked and ticked again, and the games still waiting.
+        auto opened = [&](const std::function<void(Person&, App&, const std::set<std::string>&)>& then) {
+            wipeData(root);
+            ticksSettings("measureall=0\nhidesmall=0\n");
+            _putenv_s("HBP_TEST_SLOW_LOOK", "3000");
+            HostPlatform platform(root, keys, console.get());
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            goToTab(person, app, 1);
+            person.waitFor([&] { return app.snapshot().scanned[1] && app.snapshot().rows.size() == names.size(); }, 120);
+            ticksOnGame(person, app, names[0]);
+            person.press(ButtonA);
+            person.press(ButtonA);
+            std::set<std::string> waiting;
+            for (auto& row : app.snapshot().all) {
+                if (row.tab == 1 && !row.hasEstimate && row.ticked && row.name != names[0])
+                    waiting.insert(row.name);
+            }
+            then(person, app, waiting);
+            _putenv_s("HBP_TEST_SLOW_LOOK", "");
+            _putenv_s("HBP_TEST_PROBLEM", "");
+        };
+        opened([&](Person& person, App& app, const std::set<std::string>& waiting) {
+            _putenv_s("HBP_TEST_PROBLEM", "job");
+            person.press(ButtonX);
+            std::string results = ticksResults(person, app);
+            _putenv_s("HBP_TEST_PROBLEM", "");
+            _putenv_s("HBP_TEST_SLOW_LOOK", "");
+            chooseInMenu(person, app, "Refresh the list");
+            person.waitUntilIdle();
+            person.settle();
+            std::string lost;
+            for (auto& name : waiting) {
+                App::FullRow row = fullRow(app, 1, name);
+                if (row.state != "Failed" || !row.ticked)
+                    lost += name + format(" (%s, ticked %d); ", row.state.c_str(), row.ticked);
+            }
+            report("ticks: games waiting for their first look that X takes, failing for the card's sake, stay ticked once the list is looked through again",
+                   !waiting.empty() && lost.empty(), format("%d waiting; ", (int)waiting.size()) + lost + results);
+        });
+        opened([&](Person& person, App& app, const std::set<std::string>& waiting) {
+            std::string other = waiting.empty() ? std::string() : *waiting.begin();
+            _putenv_s("HBP_TEST_PROBLEM", "job");
+            bool chosen = !other.empty() && ticksOnGame(person, app, other) && chooseInMenu(person, app, "Install this game");
+            std::string results = ticksResults(person, app);
+            _putenv_s("HBP_TEST_PROBLEM", "");
+            _putenv_s("HBP_TEST_SLOW_LOOK", "");
+            person.waitUntilIdle();
+            person.settle();
+            App::FullRow row = fullRow(app, 1, other);
+            report("ticks: and one waiting for its first look, installed on its own from the + menu and failing for the card's sake, stays ticked once the ticks are back",
+                   chosen && row.state == "Failed" && row.ticked && fullRow(app, 1, names[0]).ticked, other + format(": %s, ticked %d; ", row.state.c_str(), row.ticked) + results);
+        });
+
+        // A first look at each, Quick, then each answer made into one that can't vouch for it, so measuring with a minimum of 50% settles each
+        // under Done as it's read. Under Done, the pointer on the top game, ticked by hand.
+        wipeData(root);
+        ticksSettings("measureall=0\nhidesmall=0\n");
+        {
+            HostPlatform platform(root, keys, console.get());
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            person.waitUntilIdle();
+            goToTab(person, app, 1);
+            person.waitUntilIdle();
+        }
+        changeAnswers([](std::vector<long long>& f) {
+            f[1] = f[0];
+            f[6] = 0;
+        });
+        {
+            ticksSettings("measureall=1\nhidesmall=0\nminimumsaving=50\nviewfiles=0\n");
+            _putenv_s("HBP_TEST_SLOW_MEASURE", "2500");
+            HostPlatform platform(root, keys, console.get());
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            goToTab(person, app, 1);
+            bool one = person.waitFor([&] { return measuredOn(app, 1) >= 1; }, 120);
+            person.settle(150);
+            for (int i = 0; i < 2 && app.snapshot().views[1] != "Done"; i++)
+                person.press(app.snapshot().views[1] == "To do" ? ButtonRight : ButtonLeft);
+            App::Snapshot s = app.snapshot();
+            std::string top = !s.rows.empty() && s.focus == 0 ? s.rows[0].name : std::string();
+            person.press(ButtonA);
+            int measured = measuredOn(app, 1);
+            bool another = person.waitFor([&] { return measuredOn(app, 1) > measured; }, 60);
+            auto onIt = [&] {
+                App::Snapshot now = app.snapshot();
+                return now.focus >= 0 && now.focus < (int)now.rows.size() ? now.rows[(size_t)now.focus].name : std::string();
+            };
+            std::string straightAfter = onIt();
+            person.settle(180);
+            std::string settled = onIt();
+            _putenv_s("HBP_TEST_SLOW_MEASURE", "");
+            report("ticks: under Done on a list that's yours, a game measured since that comes in above the pointer at the top leaves it on its game",
+                   one && !top.empty() && fullRow(app, 1, top).byHand && another && (int)app.snapshot().rows.size() >= 2 && straightAfter == top && settled == top,
+                   format("one measured %d, another %d, %d shown; ", one, another, (int)app.snapshot().rows.size()) + "was on " + top + ", then " + straightAfter + ", then " + settled);
+            person.waitUntilIdle();
+        }
+        sys::removeTree(root + "/console_ticks_more");
+        ticksTidy();
+    };
+
     // Game files: a tick the person gave a game stays with it when the list is looked through again and when another copy of it is the one
     // listed. "Untick it", with compression off, is the person's too. What Extract made from a game comes onto the list unticked.
     auto ticksOnFiles = [&] {
@@ -7602,6 +7736,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         ticksPutBack();
         ticksOnFolders();
         ticksPlaceholders();
+        ticksFailedPlaceholders();
         ticksOnFiles();
         ticksEmptied();
         printf("%d passed, %d failed\n", g_passes, g_failures);
@@ -8511,6 +8646,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
     ticksPutBack();
     ticksOnFolders();
     ticksPlaceholders();
+    ticksFailedPlaceholders();
     ticksOnFiles();
     ticksEmptied();
 
