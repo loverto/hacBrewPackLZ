@@ -1098,8 +1098,6 @@ internal sealed partial class Tui
         }
         // Gone once ticking is handed back, or anything starts.
         _ticksNote &= s.TicksYours && !s.IsBusy;
-        if (_ticksNote)
-            return TicksNoteLines(width);
 
         var line = new Line(width).To(Margin);
         switch (s.Activity)
@@ -1126,6 +1124,9 @@ internal sealed partial class Tui
         }
 
         var foot = NextLines(s, width, c);
+        // Below the next step, which stays where it is.
+        if (_ticksNote)
+            foot.AddRange(TicksNoteLines(width));
         if (s.UpdateNote is { } note)
             foot.AddRange(Wrapped(note, width, Sgr.Accent));
         return foot;
