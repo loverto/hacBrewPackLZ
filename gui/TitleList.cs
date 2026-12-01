@@ -811,11 +811,16 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
             return;
         }
         var (index, part) = PartAt(x, y);
-        // Measuring goes on behind the list, so the views and a game's Details still open, as on the home screen and Android, and the arrow
-        // beside the tick box says to stop measuring first.
-        if (_busy && !(_measuring && (part == Part.Info || part == Part.View || part == Part.TicksMenu)))
+        // Measuring goes on behind the list, so the views and a game's Details still open, as on the home screen and Android, and the tick box
+        // and the arrow beside it say to stop measuring first (ticksMenu).
+        if (_busy && !(_measuring && (part == Part.Info || part == Part.View || part == Part.TicksMenu || part == Part.TickAll)))
             return;
-        if (part == Part.TickAll)
+        if (part == Part.TickAll && _busy)
+        {
+            var box = TickBox(new Rect(Bounds.X, Bounds.Y, Bounds.W, S(HeaderHeight)));
+            ticksMenu(new Rect(box.X, Bounds.Y, TicksArrow().Right - box.X, S(HeaderHeight)));
+        }
+        else if (part == Part.TickAll)
         {
             selectAll(!_rows.All(r => r.Selected));
         }

@@ -1203,9 +1203,38 @@ def walk_measuring(tool, keys, large, work):
         said = wait_until(lambda: layout.text('status_first') == 'Stop measuring first', 3)
         report('and clicking it says to stop measuring first, in the status line', said, repr(layout.text('status_first')))
         shot(window, 'ticks_arrow_measuring')
+        # Stopped, and measuring again within the few seconds the words stay: the status line says what's measured.
+        if layout.text('stop') is not None:
+            click(window, *layout.stop())
+            wait_until(lambda: layout.text('stop') is None, 15)
+        if layout.text('analyze') is not None:
+            click(window, *layout.analyze())
+        again = wait_until(lambda: layout.text('measuring') is not None, 15)
+        report('stopped and measuring again at once, the status line says what is measured', again and (layout.text('status_first') or '').startswith('Measuring'),
+               repr(layout.text('status_first')))
+        # The tick box beside the arrow says so too, and ticks nothing, once nothing else is saying it.
+        wait_until(lambda: layout.text('status_first') != 'Stop measuring first', 10)
+        before = layout.text('tick_all')
+        if before is not None and layout.text('measuring') is not None:
+            click(window, *layout.middle('tick_all'))
+        said = wait_until(lambda: layout.text('status_first') == 'Stop measuring first', 3)
+        report('a click on the tick box while it measures says so too, and ticks nothing', said and layout.text('tick_all') == before,
+               f"{layout.text('status_first')!r}, the box says {layout.text('tick_all')!r} after {before!r}")
+    else:
+        report('it was still measuring when the arrow beside the tick box was looked at', False, 'measuring had already ended')
     if layout.text('stop') is not None:
         click(window, *layout.stop())
         wait_until(lambda: layout.text('stop') is None, 15)
+    # Once measuring stops, the arrow is as it always was, and opens its menu.
+    report('once measuring stops, the arrow beside the tick box is no longer an outline', layout.text('tick_menu') == '', repr(layout.text('tick_menu')))
+    popup = None
+    if layout.text('tick_menu') is not None:
+        click(window, *layout.middle('tick_menu'))
+        popup = find(POPUP_CLASS, '', 3)
+    report('and it opens its menu', bool(popup))
+    if popup:
+        user32.PostMessageW(popup, WM_KEYDOWN, VK_ESCAPE, 0)
+        time.sleep(0.3)
     finish(process, window)
 
 

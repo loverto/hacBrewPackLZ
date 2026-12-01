@@ -261,6 +261,9 @@ internal sealed class MainWindow : AppWindow
         // Ticking handed back to the app, or a job started, ends the note about the ticks being the person's.
         if (!state.TicksYours || state.IsBusy)
             _ticksNoteUntil = 0;
+        // And measuring stopped ends saying to stop it first.
+        if (state.Activity != SessionActivity.Measuring)
+            _stopFirstUntil = 0;
         _list.Repacking = !Compressing;
         _list.SetData(state);
         _log.SetLines(state.Log);
