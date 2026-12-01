@@ -9017,6 +9017,26 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
                 report("and its details say why in full", opened && noted.find("doesn't have, so the game won't start") != std::string::npos, noted);
                 person.shot("original_details");
                 person.press(ButtonB);
+                person.settle();
+                // It can't be done as it is, whatever its line says about the SD card: ticked by hand, the job that tries it takes its tick, and
+                // the next X doesn't take it again.
+                bool ticked = ticksOnGame(person, app, row.name);
+                if (ticked && !lzRow(app, 0).ticked)
+                    person.press(ButtonA);
+                ticked = ticked && lzRow(app, 0).ticked;
+                if (ticked)
+                    person.press(ButtonX);
+                std::string results = ticked ? ticksResults(person, app) : "not ticked by hand";
+                App::FullRow after = lzRow(app, 0);
+                person.press(ButtonX);
+                person.waitFor([&] { return !app.snapshot().dialog.empty(); }, 10);
+                std::string again = app.snapshot().dialog;
+                bool askedAgain = startsWith(again, "Compress") || startsWith(again, "Repack") || app.snapshot().screen == "Results";
+                if (!again.empty())
+                    person.press(ButtonB);
+                report("a game whose update needs the original game loses the tick it was given by hand once a job tries it, and the next X doesn't take it",
+                       ticked && !after.ticked && after.second == nextStep && !askedAgain,
+                       results + "; then " + after.state + ", " + (after.ticked ? "ticked" : "unticked") + ", " + after.second + "; X asks: " + again);
             }
             sys::removeTree(here);
         }

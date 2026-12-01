@@ -222,7 +222,9 @@ inline bool passingBlock(const std::string& blocked) {
 inline bool cantBeUsed(const std::string& failure) {
     std::string plain = plainReason(failure);
     auto has = [&](const char* text) { return plain.find(text) != std::string::npos; };
-    return wantsKeys(failure) || (!has("SD card") && (has("amaged") || has("keys") || has("ticket") || has("different copy") || has("needs the")));
+    // An update that needs the original game says to put its file on the SD card, which is no trouble with the card.
+    return wantsKeys(failure) || plain.rfind("Needs the original game", 0) == 0 ||
+           (!has("SD card") && (has("amaged") || has("keys") || has("ticket") || has("different copy") || has("needs the")));
 }
 
 /// What a row says of a game compressed before that analyzing finds worth making again, and of one its developer or another tool compressed,
