@@ -90,8 +90,9 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
         }
         _rows = state.Rows;
         _issues = state.Issues;
-        // Below a job's games, once it's over, what to know about what it made, wrapped as the notes are.
-        _notes = state.Job is { } job ? job.Said : state.Notes;
+        // Below a job's games, once it's over, what to know about what it made, wrapped as the notes are. That a later update may need the
+        // original game is said in the status line as the job starts instead, where a job of many games can't push it out of sight.
+        _notes = state.Job is { } job ? job.Said.Where(n => n != TitleJob.LaterUpdateMayNeedOriginal).ToArray() : state.Notes;
         _view = state.View;
         _views = state.ViewsOffered;
         for (int i = 0; i < _views.Length; i++)
@@ -480,6 +481,12 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
             yield return ($"result_{i}", row, $"{Result(_rows[i]).after}|{Result(_rows[i]).saved}");
             if (_job is null)
                 yield return ($"tick_{i}", TickBox(row), $"{(_rows[i].Selected ? "ticked" : "unticked")} {_rows[i].Name}");
+        }
+        // What's said below the games, where it's drawn.
+        for (int i = 0; i < _notes.Length; i++)
+        {
+            int index = _rows.Length + _issues.Length + i;
+            yield return ($"note_{i}", new Rect(Bounds.X, area.Y + ItemTop(index) - _scroll.Offset, Bounds.W, ItemHeight(index)), _notes[i]);
         }
     }
 

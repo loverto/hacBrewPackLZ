@@ -806,6 +806,8 @@ def walk_compress(tool, keys, nsp):
     report('compressing makes an NSP beside the input', len(made) == 1, str(os.listdir(folder)))
     # What came of it, with the way back to the list, and sending what it made as the main thing to do next.
     report('then it says what came of it', wait_until(lambda: layout.heading().startswith('Compressed 1 game'), 10), layout.heading())
+    report('a job with no game made one with its update says nothing about a later update', LATER_UPDATE not in notes(layout)
+           and any(n.startswith('The new files are') for n in notes(layout)), str(notes(layout)))
     report('with a way back to the list', layout.text('back_to_list') == 'Back to the list', str(layout.text('back_to_list')))
     report('and sending what it made as the next thing', layout.text('compress') == 'Send to Switch', str(layout.text('compress')))
     shot(window, 'compressed')
@@ -872,6 +874,64 @@ def walk_compress(tool, keys, nsp):
            f"{layout.text('compress')} / {layout.text('send')}")
     shot(window, 'done_unticked')
     report('closes after a job', finish(process, window))
+
+
+LATER_UPDATE = 'A later update may need the original game: keep its file.'
+
+
+def notes(layout):
+    """What's said below the games on the list or a job's own view, in order."""
+    said = []
+    while (text := layout.text(f'note_{len(said)}')) is not None:
+        said.append(text)
+    return said
+
+
+def walk_original(tool, keys, source, work):
+    """A game made one with its update keeps only the parts of the original game that update reads, and a later update can read others. A
+    job that makes a game one with its update says so as it starts, for a few seconds, in the status line's first line, with how far the job
+    is under it, where a job of more games than fit can't push it out of sight. It isn't said again below the games. From the big button and
+    from Compress this game on a game's Details alike. The game's update is the one make_patch_test.py writes beside it."""
+    update = os.path.join(os.path.dirname(source), 'update.nsp')
+    if not os.path.exists(update):
+        print(f'skipped: what a job with a game and its update says, as there is no {update}', flush=True)
+        return
+    for way in ('the big button', 'Compress this game on its Details'):
+        folder = os.path.join(work, 'original', str(len(way)))
+        os.makedirs(folder, exist_ok=True)
+        write_settings(f'--nspdir={folder}', '--minsaving=Off')
+        process, window = open_gui(tool, keys, [source, update])
+        if not window:
+            report('the main window opens with a game and its update', False)
+            return
+        time.sleep(3)
+        layout = Layout(window)
+        if way == 'the big button':
+            click(window, *layout.compress())
+        else:
+            click(window, *layout.middle('info_0'))
+            if wait_for_name(layout, 'compress_this'):
+                time.sleep(1)
+                click(window, *layout.middle('compress_this'))
+        started = time.time()
+        running = wait_until(lambda: layout.heading().startswith('Compressing 1 game') or layout.heading().startswith('Compressed 1 game'), 10)
+        first, second = layout.text('status_first') or '', layout.text('status') or ''
+        report(f'a job making a game one with its update, from {way}, says as it starts, first in the status line, that a later update may need the original game',
+               running and first == LATER_UPDATE, f'{layout.heading()} / {first} / {second}')
+        if way == 'the big button':
+            report('with how far the job is still under it', second.startswith('All together') or second.endswith('under Done.'), second)
+            report('and not again below the games', LATER_UPDATE not in notes(layout), str(notes(layout)))
+            shot(window, 'original_note')
+        report('the job finishes', wait_until(lambda: layout.heading().startswith('Compressed 1 game'), 120), layout.heading())
+        gone = wait_until(lambda: (layout.text('status_first') or '') != LATER_UPDATE, max(started + 12 - time.time(), 1))
+        report(f'after a few seconds the status line says what the job came to again ({way})', gone and time.time() - started >= 7,
+               f"{time.time() - started:.1f} s: {layout.text('status_first')}")
+        if way == 'the big button':
+            report('the notes below the games say where the new files are, once', any(n.startswith('The new files are') for n in notes(layout))
+                   and LATER_UPDATE not in notes(layout), str(notes(layout)))
+            shot(window, 'original_note_over')
+        report('closes after a job', finish(process, window))
+    write_settings()
 
 
 def walk_failed(tool, keys, source, work):
@@ -1481,6 +1541,7 @@ def main():
         walk_no_keys(tool, nsp, work)
         walk_titles(tool, keys, nsp, extra)
         walk_compress(tool, keys, nsp)
+        walk_original(tool, keys, source, work)
         walk_failed(tool, keys, source, work)
         walk_pick_compressed(tool, keys, work)
         walk_rename(tool, keys, work)

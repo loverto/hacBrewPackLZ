@@ -47,6 +47,9 @@ internal sealed class MainWindow : AppWindow
     private const int TicksNoteTime = 8000;
     /// <summary>Until when the status line says to stop measuring first, after the tick box's arrow was clicked while measuring.</summary>
     private long _stopFirstUntil;
+    /// <summary>Until when the status line says a later update may need the original game, from the start of a job that makes a game one with its
+    /// update. Where the job's other notes go, below its games, it's out of sight in a job of more games than fit.</summary>
+    private long _laterUpdateUntil;
 
     public MainWindow(Session session)
     {
@@ -256,6 +259,12 @@ internal sealed class MainWindow : AppWindow
             || (state.KeyProblem is null) != (_state.KeyProblem is null) || (state.Summary is null) != (_state.Summary is null)
             || (state.LastOutput is null) != (_state.LastOutput is null) || (state.Issues.Length == 0) != (_state.Issues.Length == 0);
 
+        // A job that makes a game one with its update says so as it starts, even one over before the window looks again. Going back to the
+        // list ends it.
+        if (state.Job is { } job && job.Said.Contains(TitleJob.LaterUpdateMayNeedOriginal) && (_state.Job is null || (job.Running && !_state.Job.Running)))
+            _laterUpdateUntil = ShownForAWhile();
+        else if (state.Job is null)
+            _laterUpdateUntil = 0;
         _state = state;
         _sendNext = sendNext;
         // Ticking handed back to the app, or a job started, ends the note about the ticks being the person's.
@@ -619,6 +628,8 @@ internal sealed class MainWindow : AppWindow
     /// <summary>The note that the ticks are the person's now is up: for a few seconds after ticking by hand said it was due.</summary>
     private bool TicksNoteShown => Environment.TickCount64 < _ticksNoteUntil;
 
+    private bool LaterUpdateNoteShown => Environment.TickCount64 < _laterUpdateUntil;
+
     /// <summary>The note's words after Worth it only.</summary>
     private static string TicksNoteRest => Session.TicksNote[(Session.TicksNote.IndexOf(Session.WorthItOnly) + Session.WorthItOnly.Length)..].TrimStart();
 
@@ -678,34 +689,49 @@ internal sealed class MainWindow : AppWindow
         if (s.Activity == SessionActivity.Sending)
             return SendingText(s);
 
-        // A job's own view: the game it's on and all of it together while it runs, which the bar shows. Once it's over, what it came to, and
-        // where the games are once the list is gone back to.
         if (s.Job is { } job)
         {
-            if (job.Running)
-            {
-                _progress.Fraction = job.Overall;
-                string doing = s.CurrentCount > 1 ? $"{job.Doing} {s.CurrentIndex} of {s.CurrentCount}: {s.CurrentTitle}" : $"{job.Doing} {s.CurrentTitle}";
-                return (doing, p.Text, Fonts.Strong, $"All together {job.Overall * 100:0}%  ·  {job.Progress}");
-            }
-            var made = s.Rows.Where(r => r.State == RowState.Done).ToList();
-            if (made.Count == 0)
-                return (s.Summary ?? job.Headline("→").what, job.Outcome == UiLevel.Error ? p.Bad : p.Warn, Fonts.Strong,
-                    job.Kind == SessionActivity.Verifying ? "What was found is beside each game, and in the log."
-                        : "Back on the list, what wasn't done is still to do." + (job.Failed > 0 ? " The log says what happened." : ""));
-            // A check changes nothing, so all there is to say is what it found.
-            if (job.Kind == SessionActivity.Verifying)
-                return (s.Summary ?? job.Headline("→").what, job.Outcome == UiLevel.Success ? p.Good : p.Bad, Fonts.Strong,
-                    job.Failed > 0 ? "What was found is beside each game, and in the log." : "Back on the list, every game is as it was.");
-            if (job.Kind == SessionActivity.Extracting)
-                return (s.Summary ?? job.Headline("→").what, p.Good, Fonts.Strong, "Show in folder opens where the files are.");
-            string sizes = $"{ProgressReporter.Format(made.Sum(r => r.InputBytes))} → {ProgressReporter.Format(made.Sum(r => r.OutputBytes))}";
-            if (job.Repacking)
-                return (s.Summary ?? job.Headline("→").what, p.Good, Fonts.Strong, sizes + ".");
-            return (job.SavedBytes > 0 ? $"{ProgressReporter.Format(job.SavedBytes)} saved" : job.Headline("→").what, job.Outcome == UiLevel.Success ? p.Good : p.Warn, Fonts.Strong,
-                $"{sizes}. Back on the list, they're under Done.");
+            var said = JobStatusText(s, job);
+            // For a few seconds from the start of a job that makes a game one with its update, the first line says a later update may need the
+            // original game, as the Switch says it in the job's question. The line under it goes on saying how far the job is.
+            return LaterUpdateNoteShown ? (TitleJob.LaterUpdateMayNeedOriginal, p.Text, Fonts.Strong, said.second) : said;
         }
+        return ListStatusText(s);
+    }
 
+    /// <summary>A job's own view: the game it's on and all of it together while it runs, which the bar shows. Once it's over, what it came to,
+    /// and where the games are once the list is gone back to.</summary>
+    private (string first, Rgb firstColor, Font firstFont, string second) JobStatusText(SessionSnapshot s, JobSnapshot job)
+    {
+        var p = Theme.P;
+        if (job.Running)
+        {
+            _progress.Fraction = job.Overall;
+            string doing = s.CurrentCount > 1 ? $"{job.Doing} {s.CurrentIndex} of {s.CurrentCount}: {s.CurrentTitle}" : $"{job.Doing} {s.CurrentTitle}";
+            return (doing, p.Text, Fonts.Strong, $"All together {job.Overall * 100:0}%  ·  {job.Progress}");
+        }
+        var made = s.Rows.Where(r => r.State == RowState.Done).ToList();
+        if (made.Count == 0)
+            return (s.Summary ?? job.Headline("→").what, job.Outcome == UiLevel.Error ? p.Bad : p.Warn, Fonts.Strong,
+                job.Kind == SessionActivity.Verifying ? "What was found is beside each game, and in the log."
+                    : "Back on the list, what wasn't done is still to do." + (job.Failed > 0 ? " The log says what happened." : ""));
+        // A check changes nothing, so all there is to say is what it found.
+        if (job.Kind == SessionActivity.Verifying)
+            return (s.Summary ?? job.Headline("→").what, job.Outcome == UiLevel.Success ? p.Good : p.Bad, Fonts.Strong,
+                job.Failed > 0 ? "What was found is beside each game, and in the log." : "Back on the list, every game is as it was.");
+        if (job.Kind == SessionActivity.Extracting)
+            return (s.Summary ?? job.Headline("→").what, p.Good, Fonts.Strong, "Show in folder opens where the files are.");
+        string sizes = $"{ProgressReporter.Format(made.Sum(r => r.InputBytes))} → {ProgressReporter.Format(made.Sum(r => r.OutputBytes))}";
+        if (job.Repacking)
+            return (s.Summary ?? job.Headline("→").what, p.Good, Fonts.Strong, sizes + ".");
+        return (job.SavedBytes > 0 ? $"{ProgressReporter.Format(job.SavedBytes)} saved" : job.Headline("→").what, job.Outcome == UiLevel.Success ? p.Good : p.Warn, Fonts.Strong,
+            $"{sizes}. Back on the list, they're under Done.");
+    }
+
+    /// <summary>What the status line says on the list, while analyzing or measuring, and of what's ticked.</summary>
+    private (string first, Rgb firstColor, Font firstFont, string second) ListStatusText(SessionSnapshot s)
+    {
+        var p = Theme.P;
         if (s.IsBusy)
         {
             string name = s.Activity switch
