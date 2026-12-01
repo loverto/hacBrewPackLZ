@@ -1809,8 +1809,10 @@ std::set<std::string> App::installedFilesLocked(const std::vector<std::string>& 
             candidates.insert(row.updateFile);
         candidates.insert(row.dlcFiles.begin(), row.dlcFiles.end());
     }
+    // A file can hold the updates of several games, and each is only installed with its own game.
     auto covers = [](const Row* row, const std::string& path, const IndexedTitle& title) {
-        if ((row->mainFile == path && row->titleId == title.id) || (row->updateFile == path && title.type == Cnmt::MetaPatch))
+        if ((row->mainFile == path && row->titleId == title.id) ||
+            (row->updateFile == path && title.type == Cnmt::MetaPatch && title.linked == row->application))
             return true;
         for (size_t i = 0; i < row->dlcFiles.size(); i++) {
             if (row->dlcFiles[i] == path && row->dlcIds[i] == title.id)

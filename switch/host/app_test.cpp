@@ -7621,6 +7621,75 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         ticksTidy();
     };
 
+    // One file holding the updates of two games, with "Once a file is installed: Delete it": installing only one game leaves the file, as the
+    // other game's update in it isn't installed yet, and that game keeps it. Installing both deletes it.
+    auto sharedUpdateKept = [&] {
+        std::string shared = ticksFolders + "/two updates.nsp", here = root + "/console_shared_update";
+        auto prepare = [&] {
+            ticksFresh();
+            linkOrCopy(nsps[2], ticksFolders + "/game a.nsp");
+            linkOrCopy(nsps[0], ticksFolders + "/game c.nsp");
+            std::vector<std::pair<std::string, SourcePtr>> files;
+            for (auto& path : {nsps[3], nsps[1]}) {
+                auto archive = std::make_shared<FileArchive>(path);
+                for (auto& entry : archive->entries())
+                    files.emplace_back(entry.name, archive->open(entry));
+            }
+            SourcePtr both = buildPfs0(files);
+            sys::File out(shared, sys::File::Mode::Create);
+            Bytes chunk(4 << 20);
+            for (i64 at = 0; at < both->length(); at += (i64)chunk.size()) {
+                size_t count = (size_t)std::min<i64>((i64)chunk.size(), both->length() - at);
+                both->read(at, chunk.data(), count);
+                out.write(at, chunk.data(), count);
+            }
+            ticksSettings("measureall=0\nhidesmall=0\ninstallgamefiles=1\ndeleteinstalled=1\n");
+            sys::removeTree(here);
+        };
+        auto rowNamed = [](App& app, const std::string& part) {
+            for (auto& row : app.snapshot().all) {
+                if (row.tab == 1 && row.name.find(part) != std::string::npos)
+                    return row;
+            }
+            return App::FullRow();
+        };
+        // Installs what's ticked once the games given are ticked and the rest unticked, and says what came of it.
+        auto install = [&](const std::vector<std::string>& which, std::string& said) {
+            SimConsole console(here, keyset);
+            HostPlatform platform(root, keys, &console);
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            goToTab(person, app, 1);
+            person.waitUntilIdle();
+            person.settle();
+            App::FullRow a = rowNamed(app, "LZ Test"), c = rowNamed(app, "ANIMAL");
+            bool sharing = app::fileNameOf(a.updateFile) == "two updates.nsp" && app::fileNameOf(c.updateFile) == "two updates.nsp";
+            for (auto* game : {&a, &c}) {
+                bool wanted = std::any_of(which.begin(), which.end(), [&](const std::string& part) { return game->name.find(part) != std::string::npos; });
+                ticksOnGame(person, app, game->name);
+                if (rowNamed(app, game->name).ticked != wanted)
+                    person.press(ButtonA);
+            }
+            person.press(ButtonX);
+            said = ticksResults(person, app) + "; ";
+            App::FullRow left = rowNamed(app, "ANIMAL");
+            said += format("sharing %d; ", sharing) + left.name + ": update file " + app::fileNameOf(left.updateFile) + format(", has its update %d", left.hasUpdate);
+            return std::make_pair(sharing, left);
+        };
+        prepare();
+        std::string onlyA, both;
+        auto [sharingFirst, cAfter] = install({"LZ Test"}, onlyA);
+        bool keptAfterA = sys::exists(shared);
+        report("installing one game, a file holding another game's update too stays, and that game keeps its update",
+               sharingFirst && keptAfterA && cAfter.hasUpdate && app::fileNameOf(cAfter.updateFile) == "two updates.nsp", onlyA + format("; the file kept %d", keptAfterA));
+        prepare();
+        bool sharingBoth = install({"LZ Test", "ANIMAL"}, both).first;
+        report("installing both games, the file holding both their updates is deleted", sharingBoth && !sys::exists(shared), both);
+        sys::removeTree(here);
+        ticksTidy();
+    };
+
     // An update and DLC installed without their game can't be done, so they're unticked, and they wait for a first look until their game is
     // installed. Another game ticked by hand makes the list yours, so once their game is installed and their first look comes, they stay
     // unticked: a tick that came by itself on a list that's yours would be one nobody saw.
@@ -8334,6 +8403,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         ticksEmptied();
         ticksDriveGone();
         ticksInstalledDeleted();
+        sharedUpdateKept();
         ticksBlockedNoLook();
         ticksNoteMakers();
         printf("%d passed, %d failed\n", g_passes, g_failures);
@@ -9248,6 +9318,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
     ticksEmptied();
     ticksDriveGone();
     ticksInstalledDeleted();
+    sharedUpdateKept();
     ticksBlockedNoLook();
     ticksNoteMakers();
 
