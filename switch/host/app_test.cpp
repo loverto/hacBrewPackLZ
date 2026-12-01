@@ -2992,6 +2992,68 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         }
         sys::removeFile(games + "/another game.nsp");
 
+        // Tried again from its Details after its DLC stopped it, and stopped part way, the game's failure is still remembered, so the next look
+        // through the list shows it failed again, and turning the setting off then gives its tick back.
+        sys::removeTree(saved);
+        settingsWith("installgamefiles=0\n");
+        {
+            SimConsole console(consoleHere, keyset);
+            HostPlatform platform(root, keys, &console);
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            person.waitUntilIdle();
+            goToTab(person, app, 1);
+            person.waitUntilIdle();
+            person.settle();
+            if (gameIn(app.snapshot()).ticked)
+                person.press(ButtonA);
+            person.press(ButtonA);
+            person.press(ButtonX);
+            person.waitFor([&] { return !app.snapshot().dialog.empty(); }, 60);
+            person.press(ButtonA);
+            person.waitUntilIdle();
+            if (app.snapshot().screen == "Results")
+                person.press(ButtonA);
+            person.settle();
+            Listed failed = gameIn(app.snapshot());
+            bool opened = goToMenuRow(person, app, "Details");
+            if (opened) {
+                person.press(ButtonA);
+                person.waitFor([&] { return app.snapshot().insideReady; }, 60);
+                person.press(ButtonX);
+                person.waitFor([&] { return !app.snapshot().dialog.empty(); }, 30);
+                person.press(ButtonA);
+            }
+            bool running = person.waitFor([&] { return app.snapshot().screen == "Job"; }, 30);
+            person.press(ButtonB);
+            bool asked = person.waitFor([&] { return app.snapshot().dialog == "Stop?"; }, 10);
+            for (int i = 0; i < 3; i++)
+                person.press(ButtonRight);
+            person.press(ButtonA);
+            person.waitFor([&] { return app.snapshot().screen == "Results"; }, 120);
+            std::string stopped = app.snapshot().resultsTitle;
+            for (int i = 0; i < 4 && app.snapshot().screen != "Main"; i++) {
+                person.press(ButtonB);
+                person.settle();
+            }
+            Listed afterStop = gameIn(app.snapshot());
+            chooseInMenu(person, app, "Refresh the list");
+            person.waitUntilIdle();
+            person.settle();
+            Listed recalled = gameIn(app.snapshot());
+            goToOption(person, app, "Game and DLC in one file");
+            person.press(ButtonA);
+            person.waitUntilIdle();
+            person.settle();
+            Listed off = gameIn(app.snapshot());
+            report("tried again from its Details and stopped, a game its DLC stopped is failed again when the list is looked through, and turned off it's ticked",
+                   failed.state == "Failed" && opened && running && asked && afterStop.state != "Failed" && recalled.state == "Failed" && off.state != "Failed" &&
+                       off.ticked,
+                   format("opened %d, running %d, asked %d, %s; ", opened, running, asked, stopped.c_str()) + "after the stop " + afterStop.said + "looked through " +
+                       recalled.said + "turned off " + off.said);
+        }
+
         // The same for DLC without their game, which go into one file: the damaged one is the first in it, so it's just damaged.
         fresh();
         copyTo(from + "/dlc_small.nsp", games + "/dlc_small.nsp");

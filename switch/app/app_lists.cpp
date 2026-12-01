@@ -264,9 +264,10 @@ std::string App::gameOf(const Row& row) {
 }
 
 void App::keepTickLocked(const Row& row) {
-    // The tick a damaged DLC took goes with it only while that failure stands.
+    // The tick a damaged DLC took goes with it as it is: the mark goes when the failure does (analyzeAgain, a job done), and reading the list
+    // again holds every game for a moment.
     if (row.chosen() || row.yoursAfterLook)
-        _heldTicks[gameOf(row)] = HeldTick{row.ticked, row.byHand, row.yours, row.yoursAfterLook, row.heldToDo, row.lostTick && row.stoppedByItsDlc()};
+        _heldTicks[gameOf(row)] = HeldTick{row.ticked, row.byHand, row.yours, row.yoursAfterLook, row.heldToDo, row.lostTick};
 }
 
 // -------------------------------------------------------------------------------------------------------------------
