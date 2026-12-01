@@ -725,15 +725,33 @@ def check_ticks(keys, work, settings, source, more):
             report(f'T for {done} leaves {count} ticked, and then says {next_one}', changed and says == next_one, f'{ticked(console)} ticked, then {says}')
             close_menu(console)
 
-        # Ticks wait for measuring, which goes on behind the list, so T says to stop measuring first while it does. Esc stops it.
+        # Ticks wait for measuring, which goes on behind the list, so T says to stop measuring first while it does, under the line saying
+        # what's measured. In More, T stays, its key in plain text rather than the colour of a key that does something now. Once measuring
+        # ends, the words go by themselves and T works again.
         console.type('a')
         measuring = console.wait_for('Measuring', 30)
+        mark = len(read_frames(log)) if os.path.exists(log) else 0
+        said = tick_key_says(console) if measuring else None
+        time.sleep(0.5)
+        menu = next((f for _, f in reversed(read_frames(log)[mark:])
+                     if re.search(r' T(?:\x1b\[0m)? +(?:\x1b\[[0-9;]*m)?(?:Tick all|Untick all|Worth it only)', f)), '')
+        report('More still has T while it measures, its key in plain text', measuring and said is not None and menu != '' and '\x1b[1;38;5;80m T\x1b[0m' not in menu,
+               f'T says {said}, {"drawn" if menu else "not drawn"}')
+        console.shot('home_t_menu_while_measuring')
+        close_menu(console)
         if measuring:
             console.type('t')
         report('while games are measured, T says to stop measuring first', measuring and console.wait_for('Stop measuring first', 3), ' / '.join(foot(console)))
+        report('under the line saying what is measured, which stays', any('Measuring' in r for r in foot(console)), ' / '.join(foot(console)))
         console.shot('home_t_while_measuring')
-        console.press('esc')
-        wait_until(lambda: not any('Measuring' in r for r in console.rows()), 30)
+        # No key from here until measuring ends, so the words have to go by themselves.
+        ended = wait_until(lambda: not any('Measuring' in r for r in console.rows()), 180)
+        report('once measuring ends by itself, the foot no longer says to stop it', ended and not any('Stop measuring first' in r for r in foot(console)),
+               ' / '.join(foot(console)))
+        console.type('t')
+        worked = wait_until(lambda: ticked(console) > 0, 5)
+        report('and T works again, saying nothing about measuring', worked and not any('Stop measuring first' in r for r in console.rows()),
+               f'{ticked(console)} ticked; ' + ' / '.join(foot(console)))
     finally:
         close(console)
 

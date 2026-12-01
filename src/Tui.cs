@@ -72,6 +72,9 @@ internal sealed partial class Tui
     private IReadOnlyList<(string From, string To)> _renameOne = [], _renameTicked = [], _renaming = [];
     private string? _renameOnly;
     private string? _message;
+    /// <summary>T was pressed while measuring: a line under the one saying what's measured says to stop it first, until a key is pressed or
+    /// measuring ends.</summary>
+    private bool _stopFirst;
     /// <summary>The note that the list's ticks are the person's now is on the line above the keys (Session.TicksNote).</summary>
     private bool _ticksNote;
     /// <summary>Where T is in going round Tick all, Untick all and Worth it only, as Y on the Switch, and where it was when the list became the
@@ -594,7 +597,12 @@ internal sealed partial class Tui
     private static bool Blocked(SessionSnapshot s) => s.IsBusy && s.Activity != SessionActivity.Measuring;
 
     /// <summary>One thing the menu does, with the key that does it straight away from the list, if it has one.</summary>
-    private sealed record MenuChoice(string Key, string Label, Action Act);
+    private sealed record MenuChoice(string Key, string Label, Action Act)
+    {
+        /// <summary>It waits for something going on, so its key is drawn in plain text rather than the colour of a key that works now. It
+        /// still says what to do when it's pressed.</summary>
+        public bool Waits { get; init; }
+    }
 
     /// <summary>The Switch's + menu pages, side by side: the game the pointer's on, the ticked games, the list, and help.</summary>
     private sealed record MenuGroup(string Title, List<MenuChoice> Choices);
@@ -633,7 +641,7 @@ internal sealed partial class Tui
                 some.Add(new("", "Check them for damage", () => StartJob(_session.Check(), "Games' folders have nothing packed in them to check.")));
                 some.Add(new("", "Analyze them again", () => _session.AnalyzeAgain()));
             }
-            some.Add(new("T", TickLabel(NextTickAction(s)), CycleTicks));
+            some.Add(new("T", TickLabel(NextTickAction(s)), CycleTicks) { Waits = s.Activity == SessionActivity.Measuring });
             if (ticked > 0 && _renameTicked.Count > 0)
                 some.Add(new("", "Rename ticked", () => AskToRename(null)));
             if (ticked > 0)
@@ -697,7 +705,7 @@ internal sealed partial class Tui
         var s = _session.Snapshot();
         // Ticks can't change while something's going on, measuring included, which goes on behind the list, so T says so then.
         if (s.Rows.Length > 0 && s.Activity == SessionActivity.Measuring)
-            _message = Session.StopMeasuringFirst;
+            _stopFirst = true;
         if (s.Rows.Length == 0 || s.Activity != SessionActivity.Idle)
             return;
         var action = NextTickAction(s);
@@ -802,7 +810,7 @@ internal sealed partial class Tui
                         line.To(x - Margin).Add(chosen ? Terminal.Pointer.ToString() : " ", Sgr.Accent).To(x);
                         // In a column of their own, which says they're keys: boxed, one under another, they'd run together into one grey bar.
                         if (choice.Key.Length > 0)
-                            line.Add($" {choice.Key}", Sgr.AccentStrong);
+                            line.Add($" {choice.Key}", choice.Waits ? "" : Sgr.AccentStrong);
                         line.To(x + KeyWidth).Add(choice.Label, chosen ? Sgr.Strong : "");
                     }
                     x += widths[g] + Gap;
@@ -1106,6 +1114,7 @@ internal sealed partial class Tui
         }
         // Gone once ticking is handed back, or anything starts.
         _ticksNote &= s.TicksYours && !s.IsBusy;
+        _stopFirst &= s.Activity == SessionActivity.Measuring;
 
         var line = new Line(width).To(Margin);
         switch (s.Activity)
@@ -1119,6 +1128,9 @@ internal sealed partial class Tui
                 line.Add(s.CurrentCount > 0 ? $"{what} {s.CurrentIndex} of {s.CurrentCount}: {s.CurrentTitle}" : what + Terminal.Ellipsis, Sgr.Accent);
                 if (s.Progress is { Total: > 0 } p)
                     Measure(line, c, (double)p.Done / p.Total, Sgr.AccentStrong, Sgr.Accent);
+                // Under it, after T while measuring, that ticks wait for it.
+                if (_stopFirst)
+                    return [line.ToString(), .. Wrapped(Session.StopMeasuringFirst, width, Sgr.Warn)];
                 return [line.ToString()];
             }
             case SessionActivity.Sending:
@@ -2175,6 +2187,7 @@ internal sealed partial class Tui
     {
         var snapshot = _session.Snapshot();
         _message = null;
+        _stopFirst = false;
         // The note about ticks stays while the pointer moves and games are ticked one after another, and goes with any other key.
         if (key.Key is not (ConsoleKey.UpArrow or ConsoleKey.DownArrow or ConsoleKey.PageUp or ConsoleKey.PageDown or ConsoleKey.Home or ConsoleKey.End
             or ConsoleKey.Spacebar))
