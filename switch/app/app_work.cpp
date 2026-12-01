@@ -1847,12 +1847,38 @@ void App::deleteInstalledFiles(const std::vector<std::string>& installed, std::s
     for (auto& path : paths) {
         if (sys::removeFile(path)) {
             deleted++;
+            gone.insert(path);
             logLine("Deleted " + path);
         } else {
             logLine("Couldn't delete " + path);
         }
     }
     sys::commit(nspFolder());
+    // Deleted as the person asked, a game whose files are all gone is off Game files, as one they delete is (remove), rather than off it for now.
+    {
+        sys::Lock lock(_mutex);
+        auto allGone = [&](const Row& row) {
+            if (row.tab != TabFiles || !row.extracted.empty())
+                return false;
+            std::vector<std::string> files{row.mainFile, row.updateFile};
+            files.insert(files.end(), row.dlcFiles.begin(), row.dlcFiles.end());
+            bool any = false;
+            for (auto& file : files) {
+                if (file.empty())
+                    continue;
+                if (!gone.count(file))
+                    return false;
+                any = true;
+            }
+            return any;
+        };
+        _rows.erase(std::remove_if(_rows.begin(), _rows.end(), allGone), _rows.end());
+        for (auto& path : gone)
+            _fileIndex.erase(path);
+        _fileIndexChanged = _fileIndexChanged || !gone.empty();
+        _listChanged = true;
+        _dirty = true;
+    }
     if (deleted > 0)
         detail += deleted == 1 ? " 1 file deleted." : format(" %d files deleted.", deleted);
 }
