@@ -562,6 +562,49 @@ def check_rename(keys, work, settings):
 
 
 TICKS_NOTE = ('Nothing else gets ticked by itself now.', chip('T', 'Worth it only') + ' turns that back on.')
+# What a job that makes games one with their updates says, as the Switch says it in the question before such a job.
+LATER_UPDATE = 'A later update may need the original game: keep its file.'
+
+
+def check_original(keys, work, settings, source, more):
+    """A game made one with its update keeps only the parts of the original game that update reads, and a later update can read others. A
+    job that makes games one with their updates says so once, below its games, from its start and once it's over, however many such games
+    it has."""
+    folder = os.path.join(work, 'original')
+    out = os.path.join(work, 'original_out')
+    os.makedirs(folder, exist_ok=True)
+    os.makedirs(out, exist_ok=True)
+    for path in [source, *more]:
+        shutil.copyfile(path, os.path.join(folder, os.path.basename(path)))
+    with open(settings, 'w', encoding='utf-8') as f:
+        f.write(f'--noautoupdate=1\n--nspdir={out}\nwelcomed=1\nproblemsasked=1\n--minsaving=Off\n--measure=0\n')
+    console = Console(TOOL, keys, [])
+    try:
+        console.resize(1000, 560)
+        console.wait_for('Drop game files or folders', 10)
+        time.sleep(0.5)
+        console.type(f'"{folder}"')
+        games = 1 + len(more) // 2
+        listed = wait_until(lambda: any(f'To do {games}' in r for r in console.rows()), 60)
+        time.sleep(1)
+        for _ in range(3):
+            if ticked(console) == games:
+                break
+            console.type('t')
+            wait_until(lambda: ticked(console) == games, 2)
+        console.type('c')
+        running = console.wait_for('All together', 30)
+        said = sum(LATER_UPDATE in r for r in console.rows())
+        report('a job making games one with their updates says once, below its games as it starts, that a later update may need the original game',
+               listed and running and said == 1, f'{ticked(console)} ticked; ' + ' / '.join(r for r in console.rows() if r))
+        none_cut(console, 'the note while the job runs', [r for r in console.rows() if 'later update' in r])
+        console.shot('home_original_note')
+        finished = console.wait_for(f'Compressed {games} games', 300)
+        rows = check_layout(console, 'the note once the job is over', ['hacBrewPackLZ', LATER_UPDATE])
+        report('and still once it is over', finished and sum(LATER_UPDATE in r for r in rows) == 1, ' / '.join(r for r in rows if r))
+        console.shot('home_original_note_over')
+    finally:
+        close(console)
 
 
 def close(console):
@@ -1014,6 +1057,8 @@ def main():
             report('while compressing, it says how far it all is', console.wait_for('Compressing 1 game', 1), ' / '.join(console.rows()))
             console.shot('job_running')
         report('compressing finishes, with what was saved', console.wait_for('Compressed 1 game', 180) and console.wait_for(' saved', 5), ' / '.join(console.rows()))
+        report('a job with no game made one with its update says nothing about a later update', not any(LATER_UPDATE in r for r in console.rows()),
+               ' / '.join(r for r in console.rows() if r))
         console.shot('job_finished')
         rows = check_layout(console, 'finished job', ['hacBrewPackLZ', 'Compressed 1 game', chip('Enter', 'Back to the list')])
         report('it says where the new files are', any('The new files are in ' in r for r in rows), ' / '.join(r for r in rows if r))
@@ -1176,6 +1221,7 @@ def main():
         if more:
             check_notes_room(keys, work, settings, source, more)
             check_ticks(keys, work, settings, source, more)
+            check_original(keys, work, settings, source, more)
         if failures and SHOTS and os.path.exists(screen_log):
             # What it drew, frame by frame, to work out what went wrong.
             shutil.copyfile(screen_log, os.path.join(SHOTS, 'screen.log'))

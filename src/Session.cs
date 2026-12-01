@@ -516,8 +516,11 @@ internal sealed class Session : IUiSink, IDisposable
         int failed = rows.Count(r => r.State == RowState.Failed);
         int leftOut = running ? 0 : rows.Count(r => r.State == RowState.Ready && r.LeftOut is not null);
         bool stopped = !running && _summaryLevel == UiLevel.Warning;
+        // A game made one with its update keeps only the parts of the original game that update reads, and a later update can read others:
+        // said once, from the job's start, however many such games it has, as the Switch says it in the job's question.
+        string[] first = _jobKind == SessionActivity.Compressing && rows.Any(r => r.HasUpdate) ? [TitleJob.LaterUpdateMayNeedOriginal] : [];
         return new JobSnapshot(_jobKind, _jobRepacking, running, stopped, _jobKeys.Count, done, failed, leftOut, _jobBefore, _jobAfter, overall, secondsLeft, saved,
-            _jobClock.Elapsed, running ? [] : JobSaidLocked(rows));
+            _jobClock.Elapsed, running ? first : [.. first, .. JobSaidLocked(rows)]);
     }
 
     /// <summary>What to know about what a job made once it's over: where the new files are, and that an official update can't go on top of a

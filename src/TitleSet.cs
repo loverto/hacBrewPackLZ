@@ -80,6 +80,10 @@ internal sealed class TitleJob
     /// <summary>It's come up: a game compressed on its own, with its original update installed beside it, doesn't open.</summary>
     public const string UpdatesWontWork = "An official update installed over a compressed game stops it starting. To add a newer one, give it to this app along with the compressed game, and they come out as one title.";
 
+    /// <summary>Said before a job that makes a game one with its update: the game keeps only the parts of the original game that update reads,
+    /// and a later update can read others, as Orange Season 1.0.5 did over its 1.0.4 copy. The Switch says it in the job's question.</summary>
+    public const string LaterUpdateMayNeedOriginal = "A later update may need the original game: keep its file.";
+
     public required TitleItem Main { get; init; }
     public TitleItem? Update { get; init; }
     public required List<ContentPair> Contents { get; init; }
@@ -717,7 +721,7 @@ internal sealed class TitleSet : IDisposable
             // map of what that update kept, its file says; with one, only the original game can make up for it.
             string give = main.Meta.Version > 0 && !mapped
                 ? $"It has update v{main.Meta.Version} in it already. Give that update's file along with them, or the original game"
-                : "Give the original game along with it, and they're compressed together";
+                : "Needs the original game: add its file";
             why = $"'{updateName}' (v{update.Meta.Version}) needs parts of the original game that the compressed game in '{copyName}' doesn't have. {give}";
         }
         catch (Exception e) when (e is ToolException or IOException or UnauthorizedAccessException or CryptographicException)

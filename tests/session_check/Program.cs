@@ -29,6 +29,10 @@ internal static class Program
     private static readonly Dictionary<string, long> s_realSizes = [];
     /// <summary>What of it was found held again while compressing, which no estimate knows of.</summary>
     private static readonly Dictionary<string, long> s_foundSizes = [];
+    /// <summary>What's said before a job makes a game one with its update, and what a line says when an update needs the original game, as
+    /// the Switch says them (app_test's originalNeeded) in the PC's words.</summary>
+    private const string OriginalNote = "A later update may need the original game: keep its file.";
+    private const string OriginalNextStep = "Needs the original game: add its file.";
 
     private static void Report(string name, bool ok, string detail = "")
     {
@@ -87,6 +91,7 @@ internal static class Program
         s_keyset = Keyset.Load(keys);
         CheckDlcInGameFile(keys, settings);
         CheckCompressedAgain(keys, settings);
+        CheckOriginalNeeded(keys);
         CheckNameTicks(keys, settings);
         CheckRename(keys, settings);
         CheckTicksStayYours(keys, settings);
@@ -209,10 +214,10 @@ internal static class Program
             ("'update.nsp' (v65536) can't be made part of the compressed game in 'Game.nsp': f110b369185b0cf03a501931939e5dd1.nca section 1: hash check " +
              "failed at offset 0x10000. The game's data there doesn't match its own hashes, so the game is damaged. Dump or download the game again.",
              "The game is damaged: dump or download it again."),
-            ("Program: the update needs a part of the original game that the cut-down game doesn't have", "This update needs the original game."),
-            ("Program: the update needs a part of the original game that the compressed game doesn't have", "This update needs the original game."),
-            ("Program: the update needs a part of the original game that the repacked game doesn't have", "This update needs the original game."),
-            ("Program: the update needs a part of the original game that the compressed copy doesn't have", "This update needs the original game."),
+            ("Program: the update needs a part of the original game that the cut-down game doesn't have", OriginalNextStep),
+            ("Program: the update needs a part of the original game that the compressed game doesn't have", OriginalNextStep),
+            ("Program: the update needs a part of the original game that the repacked game doesn't have", OriginalNextStep),
+            ("Program: the update needs a part of the original game that the compressed copy doesn't have", OriginalNextStep),
             ("Couldn't create 'sdmc:/config/hacBrewPackLZ/analysis.txt' (2001-0123)", "The SD card stopped answering. Open the app again."),
             ("Couldn't create 'sdmc:/switch/hacBrewPackLZ/journal/journal.new' (2001-0106)", "The SD card was busy. Try again."),
             ("'Game.nsp' isn't a readable NCA3. Your keys may not be your console's, or may be damaged: dump them again with Lockpick_RCM.", "Your keys can't open this game."),
@@ -274,6 +279,9 @@ internal static class Program
         foreach (var (failure, cant) in dlcFailures)
             Report($"a DLC that stopped its game's file with \"{failure[(failure.IndexOf("': ", StringComparison.Ordinal) + 3)..]}\" {(cant ? "can't be used" : "may go another way")}",
                 Help.CantBeUsed(failure) == cant);
+        // A game whose update needs the original game can't be done as it is, so it loses its tick, whatever its line says.
+        foreach (var (failure, said) in seen.Where(s => s.said == OriginalNextStep))
+            Report($"\"{failure[..Math.Min(50, failure.Length)]}...\" can't be used as it is", Help.CantBeUsed(failure));
         CheckSendingWhileShown();
         CheckCopyMarks();
         CheckFileNames();
@@ -2272,6 +2280,94 @@ internal static class Program
         finally
         {
             Environment.SetEnvironmentVariable("HACBREWPACKLZ_SETTINGS", settings);
+        }
+    }
+
+    /// <summary>
+    /// A game made one with its update keeps only the parts of the original game that update reads, and a later update can read others, as
+    /// Orange Season 1.0.5 did over its 1.0.4 copy (2026-12-01). A job that makes games one with their updates says so once, from its start
+    /// and after it, however many such games it has, and a job with none says nothing about it. A copy with its update in it, given with a
+    /// newer update that reads parts of the original the first one replaced, says on the list to add the original game's file.
+    /// </summary>
+    private static void CheckOriginalNeeded(string keys)
+    {
+        string? inputs = Environment.GetEnvironmentVariable("HBP_TEST_DLC_INPUTS");
+        string[] pairs = s_inputs.Where(p => Path.GetFileName(p).StartsWith("Shared Pieces Test", StringComparison.Ordinal)
+            || Path.GetFileName(p).StartsWith("Repeats Test", StringComparison.Ordinal)).ToArray();
+        if (string.IsNullOrEmpty(inputs) || pairs.Length != 4)
+        {
+            Console.WriteLine("skipped: what's said about the original game, as it needs HBP_TEST_DLC_INPUTS and the Shared Pieces and Repeats games");
+            return;
+        }
+        string folder = Path.Combine(s_work, "original");
+        string own = Path.Combine(folder, "settings.txt");
+        Directory.CreateDirectory(folder);
+        string previous = Environment.GetEnvironmentVariable("HACBREWPACKLZ_SETTINGS")!;
+        Environment.SetEnvironmentVariable("HACBREWPACKLZ_SETTINGS", own);
+        try
+        {
+            Session Listed(string[] given, string output)
+            {
+                File.WriteAllLines(own, ["welcomed=1", $"--keyset={keys}", "--noautoupdate=1", $"--nspdir={Path.Combine(folder, output)}", "--minsaving=Off"]);
+                var session = new Session();
+                Ui.Sink = session;
+                session.AddInputs(given);
+                WaitUntilIdle(session);
+                return session;
+            }
+            void Close(Session session)
+            {
+                session.Dispose();
+                Ui.Token = CancellationToken.None;
+            }
+            int Times(string[] said) => said.Count(s => s == OriginalNote);
+            string alone = Path.Combine(inputs, "base.nsp");
+
+            // Two games with their updates and one without, in one job: said once, as it starts and once it's over.
+            var session = Listed([alone, .. pairs], "out");
+            session.SelectAll(true);
+            var rows = Everything(session);
+            bool started = session.Compress();
+            var running = session.Snapshot().Job;
+            WaitUntilIdle(session);
+            var over = session.Snapshot().Job;
+            string Said(JobSnapshot? job) => job is null ? "no job" : $"{(job.Running ? "running" : "over")}, {job.Games}: {string.Join(" / ", job.Said)}";
+            Report("a job making two games one with their updates says once, as it starts, that a later update may need the original game",
+                started && rows.Count(r => r.HasUpdate && r.Selected) == 2 && rows.Count(r => r.Selected) == 3 && running is { Running: true } && Times(running.Said) == 1,
+                $"{rows.Length} rows, {rows.Count(r => r.HasUpdate && r.Selected)} ticked with their update; {Said(running)}");
+            Report("and still once it's over, first", over is { Running: false, Done: 3 } && Times(over.Said) == 1 && over.Said[0] == OriginalNote, Said(over));
+            Close(session);
+
+            // The game without its update by itself: nothing about the original game.
+            session = Listed([alone], "out alone");
+            var only = Everything(session).FirstOrDefault();
+            started = only is not null && session.Compress(only.Key);
+            running = session.Snapshot().Job;
+            WaitUntilIdle(session);
+            over = session.Snapshot().Job;
+            Report("a job with no game made one with its update says nothing about the original game",
+                started && only is { HasUpdate: false } && running is not null && over is { Done: 1 }
+                && !running.Said.Concat(over.Said).Any(s => s.Contains("original game", StringComparison.Ordinal)), $"{Said(running)}; {Said(over)}");
+            Close(session);
+
+            // A copy with its update in it, as Orange Season 1.0.4's was, and a newer update that reads parts of the original the first one replaced.
+            string copyFolder = Path.Combine(folder, "copy");
+            Ui.Sink = new QuietSink();
+            using (var set = TitleSet.Load([alone, Path.Combine(inputs, "update.nsp")], s_keyset!))
+                new TitleConverter(Options.Parse(["--nspdir", copyFolder]), s_keyset!).Run(set.Jobs[0], set);
+            string copy = Directory.GetFiles(copyFolder, "*.nsp").Single();
+            session = Listed([copy, Path.Combine(inputs, "update_same_v2.nsp")], "out copy");
+            var snapshot = session.Snapshot();
+            var issue = snapshot.Issues.FirstOrDefault(i => Path.GetFileName(i.Path) == "update_same_v2.nsp");
+            Report("a newer update that needs the original game says, on the list, to add the original game's file",
+                issue is not null && issue.Message.Contains(OriginalNextStep.TrimEnd('.'), StringComparison.Ordinal)
+                && issue.Message.Contains("needs parts of the original game that the compressed game", StringComparison.Ordinal),
+                string.Join(" / ", snapshot.Issues.Select(i => i.Message)));
+            Close(session);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("HACBREWPACKLZ_SETTINGS", previous);
         }
     }
 

@@ -1949,10 +1949,16 @@ def section_copies():
         folders = [os.path.join(target, f) for f in os.listdir(target)] if rc == 0 and os.path.isdir(target) else []
         return tree_hashes(os.path.join(folders[0], 'romfs')) if len(folders) == 1 else None
 
+    # A game made one with its update keeps only the parts of the original game that update reads, and a later update can read others: said
+    # once before the job, and never for a job with no game made one with its update.
+    later = 'A later update may need the original game: keep its file.'
     copy, out = made('copy', [base])
     report('copies: a compressed copy of the game alone', copy is not None, out[-300:])
+    report('copies: which says nothing about a later update needing the original game', later not in out, out[-300:])
     merged, out = made('merged', [base, update])
     report('copies: and one with its update made part of it', merged is not None, out[-300:])
+    report('copies: which says once, before the game, that a later update may need the original game',
+           out.count(later) == 1 and out.find(later) < out.find('[1/1]'), out[:500])
     if not copy or not merged:
         return
 
@@ -1976,8 +1982,8 @@ def section_copies():
     _, out = made('merged_newer', [merged, os.path.join(d, 'update_v2.nsp')])
     report('copies: a copy with its update in it and a newer update are made one title', 'is used in place of the original game' in out, out[-500:])
     _, out = made('merged_all', [merged, os.path.join(d, 'update_same_v2.nsp')])
-    report('copies: a newer update needing parts the copy lacks says so, and to give the original game',
-           'needs parts of the original game that the compressed game' in out and 'Give the original game along with it' in out
+    report('copies: a newer update needing parts the copy lacks says so, and to add the original game\'s file',
+           'needs parts of the original game that the compressed game' in out and 'Needs the original game: add its file' in out
            and "that update's file" not in out, out[-500:])
 
     # A game repacked with compression off, with its update in it, and a newer one, as on the Switch: the newer update reads the parts of the

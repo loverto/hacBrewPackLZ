@@ -1259,10 +1259,11 @@ internal sealed partial class Tui
         var foot = JobFooter(s, width, c);
         int footer = height - 3 - foot.Count - hints.Count;
 
-        // Once it's over, below the games and wrapped rather than cut short: why the one the pointer's on couldn't be done or was left out,
-        // then where the new files are and what to know about them.
+        // Below the games and wrapped rather than cut short, with room kept for it however many games there are: from the start, what's said
+        // first, and once it's over, why the one the pointer's on couldn't be done or was left out, then where the new files are and what to
+        // know about them.
         _jobSelected = Math.Clamp(_jobSelected, 0, Math.Max(s.Rows.Length - 1, 0));
-        var below = job.Running ? [] : JobNotes(s, width);
+        var below = JobNotes(s, width);
         int visible = Math.Max(footer - rows.Count - (below.Count > 0 ? below.Count + 1 : 0), Math.Min(s.Rows.Length, 3));
         // While it runs, the game being done stays in view.
         int working = Array.FindIndex(s.Rows, r => r.State == RowState.Working);
@@ -1358,8 +1359,8 @@ internal sealed partial class Tui
         return new Cells("·", Sgr.Faint, row.Name, nameStyle, reason is null ? "not done" : "left out", reason is null ? Sgr.Dim : Sgr.Warn, "", now, "", "", "", "", null, "");
     }
 
-    /// <summary>Below a job's games once it's over: why the one the pointer's on wasn't done, then what went wrong with the job as a whole,
-    /// if anything did, and then where the new files are and what to know about them.</summary>
+    /// <summary>Below a job's games: while it runs, only what it says from its start. Once it's over, why the one the pointer's on wasn't
+    /// done, then what went wrong with the job as a whole, if anything did, and then what it says, such as where the new files are.</summary>
     private List<(string text, string style)> JobNotes(SessionSnapshot s, int width)
     {
         var job = s.Job!;
@@ -1368,6 +1369,12 @@ internal sealed partial class Tui
         {
             foreach (string row in Terminal.Wrap(text, width - Margin * 2))
                 lines.Add((row, style));
+        }
+        if (job.Running)
+        {
+            if (job.Said.Length > 0)
+                Say(string.Join(" ", job.Said), Sgr.Dim);
+            return lines;
         }
         if (_jobSelected < s.Rows.Length)
         {

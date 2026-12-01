@@ -28,7 +28,8 @@ internal static class Help
             "If it's none of these, report the problem, with the game and the error code.",
             "a-game-wont-start"),
         new("Updating a compressed game",
-            "An update has to be made part of a compressed game, which this app does. Add the compressed game and the new update here together and compress them, and they come out as one compressed game. On the Switch, the Switch app makes an update part of the installed game, whether it was installed the usual way or sent to it. The original game isn't needed, except for some games an older version of this app compressed, and for games their developer compressed, such as many newer ones. It says so when it is.\n\n" +
+            "An update has to be made part of a compressed game, which this app does. Add the compressed game and the new update here together and compress them, and they come out as one compressed game. On the Switch, the Switch app makes an update part of the installed game, whether it was installed the usual way or sent to it.\n\n" +
+            "A game compressed alone takes any later update. One compressed with its update in it usually does too, but a later update can need the original game, so keep its file. Some games an older version of this app compressed need it too, and so do games their developer compressed, such as many newer ones. This app says so when one does.\n\n" +
             "To stop the console updating games by itself, turn off Auto-Update Software in its System Settings, under System.",
             "updating-a-game"),
         new("A key is missing",
@@ -85,7 +86,7 @@ internal static class Help
             // A game compressed, repacked or cut down that doesn't have a part of the original an update reads. Before 1.5 the error said "the
             // compressed copy", which a saved error can still say.
             : Has("compressed game doesn't have") || Has("repacked game doesn't have") || Has("cut-down game doesn't have") || Has("the compressed copy doesn't have")
-                ? "This update needs the original game."
+                ? "Needs the original game: add its file."
             : Has("enough room") || Has("not enough space") ? "There isn't enough free space."
             : Has("Couldn't tell how much room is left") ? "The console didn't say how much room is left. Try again."
             : Has("enough memory") || Has("enough free memory") ? "There isn't enough memory."
@@ -109,7 +110,7 @@ internal static class Help
             return CantBeUsed(failure[(at + 3)..]);
         string plain = PlainReason(failure, null);
         bool Has(string text) => plain.Contains(text, StringComparison.Ordinal);
-        return !Has("SD card") && (Has("amaged") || Has("keys") || Has("ticket") || Has("different copy") || Has("needs the"));
+        return !Has("SD card") && (Has("amaged") || Has("keys") || Has("ticket") || Has("different copy") || Has("eeds the"));
     }
 
     /// <summary>Of those, the keys or its ticket couldn't open it, which other keys may.</summary>
