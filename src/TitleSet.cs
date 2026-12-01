@@ -721,7 +721,7 @@ internal sealed class TitleSet : IDisposable
             // map of what that update kept, its file says; with one, only the original game can make up for it.
             string give = main.Meta.Version > 0 && !mapped
                 ? $"It has update v{main.Meta.Version} in it already. Give that update's file along with them, or the original game"
-                : "Needs the original game: add its file";
+                : "Give the original game along with it, and they're compressed together";
             why = $"'{updateName}' (v{update.Meta.Version}) needs parts of the original game that the compressed game in '{copyName}' doesn't have. {give}";
         }
         catch (Exception e) when (e is ToolException or IOException or UnauthorizedAccessException or CryptographicException)

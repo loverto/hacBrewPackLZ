@@ -1982,8 +1982,8 @@ def section_copies():
     _, out = made('merged_newer', [merged, os.path.join(d, 'update_v2.nsp')])
     report('copies: a copy with its update in it and a newer update are made one title', 'is used in place of the original game' in out, out[-500:])
     _, out = made('merged_all', [merged, os.path.join(d, 'update_same_v2.nsp')])
-    report('copies: a newer update needing parts the copy lacks says so, and to add the original game\'s file',
-           'needs parts of the original game that the compressed game' in out and 'Needs the original game: add its file' in out
+    report('copies: a newer update needing parts the copy lacks says so, and to give the original game',
+           'needs parts of the original game that the compressed game' in out and 'Give the original game along with it' in out
            and "that update's file" not in out, out[-500:])
 
     # A game repacked with compression off, with its update in it, and a newer one, as on the Switch: the newer update reads the parts of the

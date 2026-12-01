@@ -2287,7 +2287,7 @@ internal static class Program
     /// A game made one with its update keeps only the parts of the original game that update reads, and a later update can read others, as
     /// Orange Season 1.0.5 did over its 1.0.4 copy (2026-12-01). A job that makes games one with their updates says so once, from its start
     /// and after it, however many such games it has, and a job with none says nothing about it. A copy with its update in it, given with a
-    /// newer update that reads parts of the original the first one replaced, says on the list to add the original game's file.
+    /// newer update that reads parts of the original the first one replaced, says on the list to give the original game along with it.
     /// </summary>
     private static void CheckOriginalNeeded(string keys)
     {
@@ -2359,8 +2359,8 @@ internal static class Program
             session = Listed([copy, Path.Combine(inputs, "update_same_v2.nsp")], "out copy");
             var snapshot = session.Snapshot();
             var issue = snapshot.Issues.FirstOrDefault(i => Path.GetFileName(i.Path) == "update_same_v2.nsp");
-            Report("a newer update that needs the original game says, on the list, to add the original game's file",
-                issue is not null && issue.Message.Contains(OriginalNextStep.TrimEnd('.'), StringComparison.Ordinal)
+            Report("a newer update that needs the original game says, on the list, to give the original game along with it",
+                issue is not null && issue.Message.EndsWith("doesn't have. Give the original game along with it, and they're compressed together", StringComparison.Ordinal)
                 && issue.Message.Contains("needs parts of the original game that the compressed game", StringComparison.Ordinal),
                 string.Join(" / ", snapshot.Issues.Select(i => i.Message)));
             Close(session);
