@@ -934,6 +934,44 @@ def walk_original(tool, keys, source, work):
     write_settings()
 
 
+def walk_original_small(tool, keys, source, large, work):
+    """In the smallest window, the note that a later update may need the original game shows whole while the job runs, over as many lines
+    as it takes, with how far the job is still under it. The big game goes in the same job, so the job is still running while the note is
+    up. The job is stopped once that's seen."""
+    update = os.path.join(os.path.dirname(source), 'update.nsp')
+    if not os.path.exists(update):
+        print(f'skipped: the note in the smallest window, as there is no {update}', flush=True)
+        return
+    folder = os.path.join(work, 'original_small')
+    os.makedirs(folder, exist_ok=True)
+    write_settings(f'--nspdir={folder}', '--minsaving=Off')
+    process, window = open_gui(tool, keys, [source, update, large])
+    if not window:
+        report('the main window opens with a game, its update and a big game', False)
+        return
+    layout = Layout(window)
+    listed = wait_until(lambda: layout.heading().startswith('*To do 2') and layout.text('compress') is not None, 30)
+    # The narrowest the window goes (MainWindow's MinimumSize).
+    user32.SetWindowPos(window, None, 0, 0, 660, 499, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE)
+    time.sleep(0.4)
+    click(window, *layout.compress())
+    shown = wait_until(lambda: layout.heading().startswith('Compressing') and layout.text('status_first') == LATER_UPDATE, 15)
+    running = layout.heading().startswith('Compressing')
+    _, _, needs, given = layout.where('status_first') if shown else (0, 0, 0, 0)
+    _, _, width, height = layout.where('status') if layout.text('status') is not None else (0, 0, 0, 0)
+    second = layout.text('status') or ''
+    report('in the smallest window, all of the note about the original game shows while the job runs',
+           listed and shown and running and (needs <= width or given > layout.s(22)),
+           f'{layout.size[0]} wide, {layout.heading()}; the note needs {needs} of {width} by {given}')
+    report('with how far the job is still under it', running and second.startswith('All together') and height >= given + layout.s(14),
+           f'{second!r} in {height} under {given}')
+    shot(window, 'original_note_small')
+    click(window, *layout.stop())
+    report('Stop stops that job', wait_until(lambda: layout.text('back_to_list') is not None, 60), layout.heading())
+    report('closes after stopping a job', finish(process, window))
+    write_settings()
+
+
 def walk_failed(tool, keys, source, work):
     """A game that couldn't be done says what went wrong in a few plain words under its name, with the error itself behind its info button."""
     folder = os.path.join(work, 'failing')
@@ -1542,6 +1580,7 @@ def main():
         walk_titles(tool, keys, nsp, extra)
         walk_compress(tool, keys, nsp)
         walk_original(tool, keys, source, work)
+        walk_original_small(tool, keys, source, large, work)
         walk_failed(tool, keys, source, work)
         walk_pick_compressed(tool, keys, work)
         walk_rename(tool, keys, work)

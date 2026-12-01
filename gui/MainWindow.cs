@@ -572,8 +572,9 @@ internal sealed class MainWindow : AppWindow
     }
 
     /// <summary>How tall the line that says what's going on is: one line while a job runs, where only a game's name may be shortened,
-    /// and otherwise as many as it takes, so a summary is never cut short.</summary>
-    private int FirstHeight(string first, Font font, int width) => _state.IsBusy || width <= 0 ? S(22) : Math.Max(S(22), TextHeight(first, font, width));
+    /// and otherwise as many as it takes, so a summary is never cut short. The note about the original game as a job starts isn't either.</summary>
+    private int FirstHeight(string first, Font font, int width) => (_state.IsBusy && first != TitleJob.LaterUpdateMayNeedOriginal) || width <= 0
+        ? S(22) : Math.Max(S(22), TextHeight(first, font, width));
 
     /// <summary>For the test: the line that says what's going on, as wide as it needs and as tall as it's given.</summary>
     private (string, Rect, string) FirstLineForTest()

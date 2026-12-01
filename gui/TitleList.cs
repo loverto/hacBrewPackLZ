@@ -173,7 +173,7 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
         {
             var probe = new Rect(Bounds.X, 0, Bounds.W, 0);
             for (int i = 0; i < _issues.Length; i++)
-                _tailHeights[i] = Math.Max(S(RowHeight), Window.TextHeight(_issues[i].Message, Fonts.Small, IssueText(probe).W) + S(12));
+                _tailHeights[i] = Math.Max(S(RowHeight), Window.TextHeight(Help.IssueLine(_issues[i]), Fonts.Small, IssueText(probe).W) + S(12));
             // A note with a link stays on one line, as it's short: only the others can need more.
             for (int i = 0; i < _notes.Length; i++)
                 _tailHeights[_issues.Length + i] = Math.Max(S(NoteHeight), Window.TextHeight(_notes[i], Fonts.Small, NoteText(probe).W) + S(16));
@@ -422,7 +422,7 @@ internal sealed class TitleList(Action<TitleRow> toggle, Action<bool> selectAll,
         if (hovered && !_busy)
             g.Fill(r, p.Hover);
         g.Icon(Glyph.Warning, new Rect(r.X + S(14), r.Y, S(20), r.H), 15, p.Warn);
-        g.Text(issue.Message, IssueText(r), Fonts.Small, p.Warn, TextFlags.Wrapped);
+        g.Text(Help.IssueLine(issue), IssueText(r), Fonts.Small, p.Warn, TextFlags.Wrapped);
         if (hovered && !_busy)
             PaintRowButton(g, RemoveButton(r), Glyph.Close, _hoverPart == Part.Remove);
         g.Fill(new Rect(r.X + S(16), r.Bottom - 1, r.W - S(32), 1), p.Border);
