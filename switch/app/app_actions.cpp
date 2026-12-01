@@ -1602,8 +1602,9 @@ void App::askToCompress(bool toConsole) {
     std::vector<std::string> copyNames;
     i64 mostCopy = 0;
     // A game made one with its update keeps only the parts of the original game that update reads, and a later update can read others. Said
-    // once, however many such games the job has. An update file on Game files by itself, installed over its game, replaces the installed
-    // original as Installed games does, and that's said first. Otherwise, on Game files, what Delete it does to the original's file.
+    // once, however many such games the job has. On Game files with Delete it on, an original's file deleted once it's in is the bigger loss,
+    // so that's said first. Then an update file by itself, installed over its game, replaces the installed original, as Installed games does.
+    // A game on Installed games has no file, so there nothing is deleted.
     int merged = 0;
     bool overInstalled = false, originalDeleted = false;
     {
@@ -1636,10 +1637,10 @@ void App::askToCompress(bool toConsole) {
     else if (developer > 1)
         say(format("%d of them: once one is %s here, its updates need the original game file.", developer, again));
     if (merged > 0)
-        say(replacing || overInstalled ? "A later update may need the original game, which this replaces. Keep its file if you have one."
-            : originalDeleted ? "A later update may need the original game, and its file is deleted once it's in. Copy it to a PC first, or change Once a file "
-                                "is installed, in Settings."
-                              : "A later update may need the original game: keep its file.");
+        say(originalDeleted ? "A later update may need the original game, and its file is deleted once it's in. Copy it to a PC first, or change Once a file "
+                              "is installed, in Settings."
+            : replacing || overInstalled ? "A later update may need the original game, which this replaces. Keep its file if you have one."
+                                         : "A later update may need the original game: keep its file.");
     // Only what's ticked is done. Thorough, the games a first look can't vouch for that are still to be read in full may be ticked afterwards,
     // which is worth knowing before pressing it, unless their ticks are the person's. Not when what's ticked is to be installed as it is.
     int toMeasure = 0;

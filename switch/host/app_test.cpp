@@ -8963,8 +8963,8 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         };
 
         // Game files with only LZ Test's update file, over the installed game: the job makes the game one with it in place of the installed
-        // original, so the question says the job replaces it. It says the same, once, with ANIMAL WELL and its update file in the job too,
-        // and with Delete it on.
+        // original, so the question says the job replaces it. It says the same, once, with ANIMAL WELL and its update file in the job too. With
+        // Delete it on, ANIMAL WELL's original file is deleted once it's in, the bigger loss, so then that's what it says, once.
         for (bool deleteIt : {false, true}) {
             ticksFresh();
             linkOrCopy(nsps[3], ticksFolders + "/LZ Test update.nsp");
@@ -8989,12 +8989,13 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             person.settle();
             which += "then " + onlyTicked(person, app, {"LZ Test", "ANIMAL"});
             App::Snapshot both = asked(person, app);
-            auto replaces = [&](const App::Snapshot& s) {
-                return startsWith(s.dialog, "Install") && times(s.dialogText, said) == 1 && s.dialogText.find(onInstalled) != std::string::npos;
+            auto says = [&](const App::Snapshot& s, const std::string& words) {
+                return startsWith(s.dialog, "Install") && times(s.dialogText, said) == 1 && s.dialogText.find(words) != std::string::npos;
             };
-            report(deleteIt ? "with Delete it on as well, a job with that update says once that it replaces the original game"
+            report(deleteIt ? "with Delete it on, that update by itself says the job replaces the original game, and with another game's original file "
+                              "deleted too, it says once that the file is deleted"
                             : "on Game files, an update over the installed game says once that the job replaces the original game, with another game and its update too",
-                   over && replaces(alone) && replaces(both),
+                   over && says(alone, onInstalled) && says(both, deleteIt ? deleting : onInstalled),
                    which + format("; over the installed game %d; ", over) + alone.dialog + ": " + alone.dialogText + " / " + both.dialog + ": " + both.dialogText);
             if (!deleteIt)
                 person.shot("original_note_files_over");
