@@ -2816,6 +2816,57 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             person.waitUntilIdle();
             report("and turned on again, it's failed and unticked again, and doing what's ticked writes nothing",
                    on.one && on.state == "Failed" && !on.ticked && on.second == damagedSaid && savedFiles().empty(), on.said + savedSaid());
+            Listed offAgain = turn();
+            report("and turned off a second time, it's to do again, with its tick back again", offAgain.one && offAgain.state != "Failed" && offAgain.ticked,
+                   offAgain.said);
+        }
+
+        // The same with the game off the list for now when the setting is turned off, as on a USB drive taken out: when it's back, it's to do,
+        // with its tick back.
+        sys::removeTree(saved);
+        settingsWith("installgamefiles=0\n");
+        {
+            SimConsole console(consoleHere, keyset);
+            HostPlatform platform(root, keys, &console);
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            person.waitUntilIdle();
+            goToTab(person, app, 1);
+            person.waitUntilIdle();
+            person.settle();
+            if (gameIn(app.snapshot()).ticked)
+                person.press(ButtonA);
+            person.press(ButtonA);
+            person.press(ButtonX);
+            person.waitFor([&] { return !app.snapshot().dialog.empty(); }, 60);
+            person.press(ButtonA);
+            person.waitUntilIdle();
+            if (app.snapshot().screen == "Results")
+                person.press(ButtonA);
+            person.settle();
+            Listed failed = gameIn(app.snapshot());
+            std::string aside = games + " aside";
+            std::error_code gone, back;
+            std::filesystem::rename(std::filesystem::u8path(games), std::filesystem::u8path(aside), gone);
+            chooseInMenu(person, app, "Refresh the list");
+            person.waitUntilIdle();
+            person.settle();
+            bool away = !gameIn(app.snapshot()).one;
+            goToOption(person, app, "Game and DLC in one file");
+            person.press(ButtonA);
+            person.waitUntilIdle();
+            person.press(ButtonB);
+            person.settle();
+            std::filesystem::rename(std::filesystem::u8path(aside), std::filesystem::u8path(games), back);
+            chooseInMenu(person, app, "Refresh the list");
+            person.waitFor([&] { return gameIn(app.snapshot()).one; }, 60);
+            person.waitUntilIdle();
+            person.settle();
+            Listed returned = gameIn(app.snapshot());
+            report("turned off while that game is off the list for now, it comes back to do, with its tick back",
+                   failed.state == "Failed" && !failed.ticked && away && !gone && !back && returned.one && returned.state != "Failed" && returned.ticked,
+                   failed.said + (gone ? gone.message() + "; " : "") + (back ? back.message() + "; " : "") + format("away %d; then ", away) + returned.said);
         }
 
         // The same for DLC without their game, which go into one file: the damaged one is the first in it, so it's just damaged.

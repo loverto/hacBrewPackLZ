@@ -236,8 +236,12 @@ void App::bringIn(Row row, std::map<std::string, Row>* previous) {
     bool recalled = recallEstimateLocked(row);
     if (recalled)
         _sortedByGain[row.tab] = true;
-    else if ((!row.blocked.empty() && !(row.chosen() && passingBlock(row.blocked))) || (row.state == RowState::Failed && (!row.chosen() || cantBeUsed(row.message))))
+    else if ((!row.blocked.empty() && !(row.chosen() && passingBlock(row.blocked))) || (row.state == RowState::Failed && (!row.chosen() || cantBeUsed(row.message)))) {
+        // A damaged DLC remembered to stop its game's file takes the tick again, which turning Game and DLC in one file off gives back.
+        if (row.state == RowState::Failed && row.message.rfind("Its DLC", 0) == 0)
+            row.lostTick = row.lostTick || row.ticked;
         row.ticked = false;
+    }
     _listChanged = _listChanged || row.tab == TabInstalled;
     _rows.push_back(std::move(row));
     // A compressed file is known to be one without being analyzed, and is judged on that, as it's on the list with how its game is

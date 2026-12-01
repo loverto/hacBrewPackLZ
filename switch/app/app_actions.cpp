@@ -2529,14 +2529,21 @@ void App::buildOptions() {
             saveSettings();
             // Which copy of a game is used, and what's left to do with it, depend on it.
             sys::Lock lock(_mutex);
-            // Turned off, as its row says to, a game a damaged DLC stopped is to do again, with the tick that took away, as on the PC. Turning it
-            // on doesn't mend the DLC, so nothing is tried again then, which would only write the game for nothing.
-            for (auto& row : _rows) {
-                if (!_settings.dlcInGameFile && row.state == RowState::Failed && row.message.rfind("Its DLC", 0) == 0) {
-                    row.state = RowState::Ready;
-                    row.message.clear();
-                    row.ticked = row.ticked || row.lostTick;
-                    row.lostTick = false;
+            // Turned off, as its row says to, a game a damaged DLC stopped is to do again, with the tick that took away, as on the PC. So is one
+            // off the list for now, as on a USB drive that's out, for when it's back. Turning it on doesn't mend the DLC, so nothing is tried
+            // again then, which would only write the game for nothing.
+            if (!_settings.dlcInGameFile) {
+                for (auto& row : _rows) {
+                    if (row.state == RowState::Failed && row.message.rfind("Its DLC", 0) == 0) {
+                        row.state = RowState::Ready;
+                        row.message.clear();
+                        row.ticked = row.ticked || row.lostTick;
+                        row.lostTick = false;
+                    }
+                }
+                for (auto& held : _heldTicks) {
+                    held.second.ticked = held.second.ticked || held.second.lostTick;
+                    held.second.lostTick = false;
                 }
             }
             if (_scanned[TabFiles])

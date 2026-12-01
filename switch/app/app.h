@@ -382,7 +382,7 @@ private:
         bool yoursAfterLook = false;
         /// Ticked as the person's while it was to do, and then found not worth it: it stays in To do, where X does it.
         bool heldToDo = false;
-        /// It lost its tick as it couldn't be done. If a damaged DLC did that, turning Game and DLC in one file off gives it back.
+        /// It lost its tick to a damaged DLC that stopped its game's file. Turning Game and DLC in one file off gives it back.
         bool lostTick = false;
         /// Its tick is the person's, as they gave it or as their list's.
         bool chosen() const { return byHand || yours; }
