@@ -773,16 +773,21 @@ internal sealed class Session : IUiSink, IDisposable
 
     /// <summary>A list left with no games once the person has taken them all off, one at a time, by removing the ticked ones or with Remove all,
     /// hands ticking back, as Remove all does: the games added next are ticked as on a fresh list. A file still on it that isn't a game, such as
-    /// a damaged one or a game under 1 MB that's hidden, doesn't change that. Not while a game whose file or folder is still on it is only off
-    /// the list for now, as when the drive it's on is taken out or a PC stops sharing: it keeps its tick for when it comes back. Not while the
-    /// keys don't work either.</summary>
-    private void HandBackIfEmptyLocked()
+    /// a damaged one, or a game under 1 MB that's hidden, doesn't change that. Not while a game on it is only off the list for now: its file or
+    /// folder is missing, as when the drive it's on is taken out or a PC stops sharing, or another program has it open. Then it keeps its tick
+    /// for when it comes back. Not while the keys don't work either. A tick given by hand to a game off the list stays with it, unless no file
+    /// is left on the list at all.</summary>
+    /// <param name="missing">A file on the list wasn't there to read.</param>
+    /// <param name="hiddenSmall">The games left off for being under 1 MB, by their rows' keys.</param>
+    private void HandBackIfEmptyLocked(bool missing, IReadOnlySet<string> hiddenSmall)
     {
-        bool away = _heldTicks.Values.Any(h => h.Files.Any(f => _files.Contains(f, LocalNames.PathComparer) || _folders.Contains(f, LocalNames.PathComparer)));
+        bool away = missing || _heldTicks.Any(h => !hiddenSmall.Contains(h.Key)
+            && h.Value.Files.Any(f => _files.Contains(f, LocalNames.PathComparer) || _folders.Contains(f, LocalNames.PathComparer)));
         if (_rows.Count > 0 || away)
             return;
         HandBackTicksLocked();
-        _heldTicks = [];
+        if (_files.Count == 0 && _folders.Count == 0)
+            _heldTicks = [];
     }
 
     /// <summary>A row's tick as reading the list leaves it, before anyone has touched it: a compressed game, or one its developer compressed,
@@ -2015,8 +2020,11 @@ internal sealed class Session : IUiSink, IDisposable
         }
         // Games under 1 MB, like forwarders, are left off as on the Switch, with the option to list them.
         var current = TryReadOptions();
+        var smallIds = set.Jobs.Select(j => j.ApplicationId).ToHashSet();
         if (current is not null)
             set.LeaveOutSmall(current);
+        smallIds.ExceptWith(set.Jobs.Select(j => j.ApplicationId));
+        var hiddenSmall = smallIds.Select(id => $"game|{id:X16}").ToHashSet();
 
         // Game folders are only read again when they're new, as their size means going through every file in them.
         var opened = new Dictionary<string, GameFolder>();
@@ -2157,7 +2165,7 @@ internal sealed class Session : IUiSink, IDisposable
             }
             var listed = _rows.Select(r => r.Key).ToHashSet();
             KeepTicksLocked(previous.Values.Where(r => !listed.Contains(r.Key)));
-            HandBackIfEmptyLocked();
+            HandBackIfEmptyLocked(set.Problems.Any(p => p.NotFound), hiddenSmall);
             if (_bestFirst)
                 _rows = BestFirst(_rows);
             _issues = Grouped(set.Problems.Concat(folderProblems));

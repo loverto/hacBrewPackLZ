@@ -1552,8 +1552,8 @@ internal static class Program
                 + $"{(lateBack is null ? $"the late one not back ({lateOne?.Name ?? "none"})" : $"{lateBack.Name} {(lateBack.Selected ? "ticked" : "unticked")}")}; yours {vanish.Snapshot().TicksYours}");
             Close(vanish);
 
-            // Emptied one game at a time with a file still on it that isn't a game, here a damaged one, as a game under 1 MB that's hidden is,
-            // it's still the person who emptied it, so it hands ticking back.
+            // Emptied one game at a time with a damaged file still on it, which isn't a game, it's still the person who emptied it, so it hands
+            // ticking back.
             string withDamaged = Path.Combine(folder, "with a damaged file");
             Directory.CreateDirectory(withDamaged);
             File.Copy(s_inputs[0], Path.Combine(withDamaged, Path.GetFileName(s_inputs[0])), true);
@@ -1570,10 +1570,86 @@ internal static class Program
                 WaitUntilIdle(lone);
             }
             var loneLeft = lone.Snapshot();
-            Report("ticks stay yours: and so does one emptied with a file still on it that isn't a game, as with a game under 1 MB that's hidden",
+            Report("ticks stay yours: and so does one emptied with a damaged file still on it",
                 loneYours && loneLeft is { EverythingCount: 0, TicksYours: false } && loneLeft.Issues.Length > 0,
                 $"yours at first {loneYours}, {loneLeft.EverythingCount} left, {loneLeft.Issues.Length} issues, yours {loneLeft.TicksYours}");
             Close(lone);
+
+            // And one emptied after a game under 1 MB on it was hidden, once the list was yours: that game is only hidden, as on the Switch. It's
+            // made from a game's folder with its data taken out, under a title ID of its own.
+            string withSmall = Path.Combine(folder, "with a small game");
+            Directory.CreateDirectory(withSmall);
+            string sharedBase = s_inputs.FirstOrDefault(p => Path.GetFileName(p).StartsWith("Shared Pieces Test") && p.Contains("[BASE]")) ?? s_inputs[0];
+            File.Copy(sharedBase, Path.Combine(withSmall, Path.GetFileName(sharedBase)), true);
+            Ui.Sink = new QuietSink();
+            string smallFrom;
+            using (var set = TitleSet.Load([sharedBase], s_keyset!))
+                smallFrom = new TitleExtractor(Options.Parse(["--outdir", Path.Combine(folder, "small extracted")])).Run(set.Jobs[0], set).path;
+            foreach (string data in Directory.GetFiles(Path.Combine(smallFrom, "romfs"), "*.bin", SearchOption.AllDirectories))
+                File.Delete(data);
+            var smallBuild = GameFolder.Open(smallFrom).BuildOptions(Options.Parse([]));
+            smallBuild.TitleId = 0x0100ABCD12370000;
+            smallBuild.TitleName = "Small Forwarder";
+            smallBuild.OutputPath = Path.Combine(withSmall, "Small Forwarder.nsp");
+            new Builder(smallBuild, s_keyset!).Run();
+            long smallBytes = new FileInfo(smallBuild.OutputPath).Length;
+            var hiding = Open([withSmall], "--minsaving=Off", "--measure=0", "--hidesmall=0");
+            int shownFirst = Everything(hiding).Length;
+            if (Everything(hiding).FirstOrDefault(r => r.Name != "Small Forwarder") is { } bigger)
+                hiding.Toggle(bigger);
+            bool hidingYours = hiding.Snapshot().TicksYours;
+            Set(hiding, "--hidesmall", "1");
+            WaitUntilIdle(hiding);
+            int shownHidden = Everything(hiding).Length;
+            for (int i = 0; i < 10 && Everything(hiding) is [var row, ..]; i++)
+            {
+                hiding.Remove(row);
+                WaitUntilIdle(hiding);
+            }
+            var hidingLeft = hiding.Snapshot();
+            Report("ticks stay yours: and so does one emptied after a game under 1 MB on it was hidden",
+                smallBytes < 1 << 20 && shownFirst == 2 && hidingYours && shownHidden == 1 && hidingLeft is { EverythingCount: 0, TicksYours: false },
+                $"the small game {smallBytes} bytes, {shownFirst} listed, {shownHidden} once it's hidden, yours at first {hidingYours}; {hidingLeft.EverythingCount} left, yours {hidingLeft.TicksYours}");
+            Close(hiding);
+
+            // A game whose row is this tool's copy in the NSP folder, with its original on a drive that's taken out: the list is still yours, and
+            // when the drive is back, so is the game's tick.
+            string originals = Path.Combine(folder, "originals"), originalsAside = Path.Combine(folder, "originals aside"), copyFolder = Path.Combine(folder, "copies");
+            Directory.CreateDirectory(originals);
+            Directory.CreateDirectory(originalsAside);
+            Directory.CreateDirectory(copyFolder);
+            string repeatsBase = s_inputs.FirstOrDefault(p => Path.GetFileName(p).StartsWith("Repeats Test") && p.Contains("[BASE]")) ?? s_inputs[0];
+            string original = Path.Combine(originals, Path.GetFileName(repeatsBase));
+            File.Copy(repeatsBase, original, true);
+            var copied = Open([originals], "--minsaving=Off", "--measure=0", $"--nspdir={copyFolder}");
+            if (copied.Snapshot().Rows.FirstOrDefault(r => !r.Selected) is { } notTickedYet)
+                copied.Toggle(notTickedYet);
+            copied.Compress();
+            WaitUntilIdle(copied);
+            copied.BackToList();
+            copied.ReloadKeys();
+            WaitUntilIdle(copied);
+            var copyRow = Everything(copied).FirstOrDefault();
+            if (copyRow is not null)
+            {
+                copied.Toggle(copyRow);
+                copyRow = Everything(copied).FirstOrDefault(r => r.Key == copyRow.Key);
+            }
+            bool fromCopy = copyRow is not null && copyRow.Files.All(f => f.StartsWith(copyFolder, StringComparison.OrdinalIgnoreCase));
+            File.Move(original, Path.Combine(originalsAside, Path.GetFileName(original)), true);
+            copied.ReloadKeys();
+            WaitUntilIdle(copied);
+            var whileOut = copied.Snapshot();
+            File.Move(Path.Combine(originalsAside, Path.GetFileName(original)), original, true);
+            copied.ReloadKeys();
+            WaitUntilIdle(copied);
+            var copyBack = Everything(copied).FirstOrDefault(r => r.Key == copyRow?.Key);
+            Report("ticks stay yours: a game listed as its copy in the NSP folder keeps the list yours while its original's drive is out, and its tick",
+                fromCopy && whileOut is { EverythingCount: 0, TicksYours: true } && copyBack is not null && copyBack.Selected == copyRow!.Selected
+                && copyBack.ChosenByHand && copied.Snapshot().TicksYours,
+                $"from the copy {fromCopy} ({string.Join(", ", copyRow?.Files.Select(Path.GetFileName) ?? [])}), {whileOut.EverythingCount} listed while out, yours {whileOut.TicksYours}; "
+                + $"{(copyBack is null ? "not back" : $"{(copyBack.Selected ? "ticked" : "unticked")}, by hand {copyBack.ChosenByHand}")}, was {(copyRow?.Selected == true ? "ticked" : "unticked")}; yours {copied.Snapshot().TicksYours}");
+            Close(copied);
 
             // A game whose ticket is missing can't be done, so it loses its tick. Once the keys are read again and can open it, here as its ticket
             // is back, it's to do again with the tick it had, which here was the person's.

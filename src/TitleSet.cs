@@ -19,6 +19,9 @@ internal sealed record InputIssue(string Path, string Message)
 
     /// <summary>Turned up by going through a folder rather than added by itself, so it's left off the list unless that's asked for.</summary>
     public bool FoundInFolder { get; init; }
+
+    /// <summary>It wasn't there to read, as when the drive it's on has been taken out.</summary>
+    public bool NotFound { get; init; }
 }
 
 /// <summary>What's known of a title from the start of its file.</summary>
@@ -410,7 +413,7 @@ internal sealed class TitleSet : IDisposable
             }
             else if (!File.Exists(input))
             {
-                problems.Add(new InputIssue(input, $"'{input}' not found"));
+                problems.Add(new InputIssue(input, $"'{input}' not found") { NotFound = true });
             }
             else
             {
