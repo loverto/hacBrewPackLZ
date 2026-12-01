@@ -98,6 +98,9 @@ internal sealed record TitleRow(string Key, string Name, string Detail, long Inp
     /// <summary>It lost its tick as it couldn't be used: if that was the keys or its ticket, new keys give it back.</summary>
     public bool LostTick { get; init; }
 
+    /// <summary>Listed as this tool's copy found in the NSP folder, the files on the list that copy was found for, which go with it.</summary>
+    public string[] Originals { get; init; } = [];
+
     /// <summary>Why the minimum saving would leave this title out, if it would.</summary>
     public string? BelowMinimum { get; init; }
 
@@ -646,8 +649,8 @@ internal sealed class Session : IUiSink, IDisposable
             if (_activity != SessionActivity.Idle)
                 return;
             EndJobViewLocked();
-            _files.RemoveAll(f => row.Files.Contains(f, LocalNames.PathComparer));
-            _folders.RemoveAll(f => row.Files.Contains(f, LocalNames.PathComparer));
+            _files.RemoveAll(f => row.Files.Contains(f, LocalNames.PathComparer) || row.Originals.Contains(f, LocalNames.PathComparer));
+            _folders.RemoveAll(f => row.Files.Contains(f, LocalNames.PathComparer) || row.Originals.Contains(f, LocalNames.PathComparer));
             _rows.RemoveAll(r => r.Key == row.Key);
             _reloadNeeded = true;
         }
@@ -774,16 +777,14 @@ internal sealed class Session : IUiSink, IDisposable
     /// <summary>A list left with no games once the person has taken them all off, one at a time, by removing the ticked ones or with Remove all,
     /// hands ticking back, as Remove all does: the games added next are ticked as on a fresh list. A file still on it that isn't a game, such as
     /// a damaged one, or a game under 1 MB that's hidden, doesn't change that. Not while a game on it is only off the list for now, as when the
-    /// drive it's on is taken out or a PC stops sharing: its tick is held, and a file of its own is still on the list, or one on the list is
-    /// missing. Then it keeps its tick for when it comes back. Not while the keys don't work either. Handing back, only a game hidden for
-    /// being under 1 MB keeps a tick given by hand, for when it's shown again.</summary>
-    /// <param name="missing">A file on the list wasn't there to read.</param>
+    /// drive it's on is taken out or a PC stops sharing: its tick is held, and a file of its own, or the original its copy was found for, is
+    /// still on the list. Then it keeps its tick for when it comes back. Not while the keys don't work either. Handing back, only a game hidden
+    /// for being under 1 MB keeps a tick given by hand, for when it's shown again.</summary>
     /// <param name="hiddenSmall">The games left off for being under 1 MB, by their rows' keys.</param>
-    private void HandBackIfEmptyLocked(bool missing, IReadOnlySet<string> hiddenSmall)
+    private void HandBackIfEmptyLocked(IReadOnlySet<string> hiddenSmall)
     {
-        var held = _heldTicks.Where(h => !hiddenSmall.Contains(h.Key)).ToList();
-        bool away = held.Count > 0 && (missing || held.Any(h => h.Value.Files.Any(f => _files.Contains(f, LocalNames.PathComparer)
-            || _folders.Contains(f, LocalNames.PathComparer))));
+        bool away = _heldTicks.Any(h => !hiddenSmall.Contains(h.Key) && h.Value.Files.Concat(h.Value.Originals)
+            .Any(f => _files.Contains(f, LocalNames.PathComparer) || _folders.Contains(f, LocalNames.PathComparer)));
         if (_rows.Count > 0 || away)
             return;
         HandBackTicksLocked();
@@ -1616,8 +1617,8 @@ internal sealed class Session : IUiSink, IDisposable
             var ticked = _rows.Where(r => r.Selected).ToList();
             foreach (var row in ticked)
             {
-                _files.RemoveAll(f => row.Files.Contains(f, LocalNames.PathComparer));
-                _folders.RemoveAll(f => row.Files.Contains(f, LocalNames.PathComparer));
+                _files.RemoveAll(f => row.Files.Contains(f, LocalNames.PathComparer) || row.Originals.Contains(f, LocalNames.PathComparer));
+                _folders.RemoveAll(f => row.Files.Contains(f, LocalNames.PathComparer) || row.Originals.Contains(f, LocalNames.PathComparer));
             }
             _rows.RemoveAll(r => r.Selected);
             _reloadNeeded = true;
@@ -2009,6 +2010,9 @@ internal sealed class Session : IUiSink, IDisposable
         var nspCopies = CopiesOf(set, files, keyset, held);
         lock (_gate)
             _heldCopies = held;
+        // Each game's files on the list, for a game then listed as its copy, which goes with them.
+        var originalsOf = set.Jobs.GroupBy(j => j.ApplicationId).ToDictionary(g => g.Key,
+            g => g.SelectMany(j => j.Update is { } update ? new[] { j.Main.Archive.FilePath, update.Archive.FilePath } : [j.Main.Archive.FilePath]).ToArray());
         if (nspCopies is { Count: > 0 } madeHere)
         {
             set.Dispose();
@@ -2083,6 +2087,7 @@ internal sealed class Session : IUiSink, IDisposable
                 int dlc = jobs.Count(j => !j.IsBaseGame);
                 string key = $"game|{game.Key:X16}";
                 var paths = jobs.SelectMany(j => j.Update is { } update ? new[] { j.Main.Archive.FilePath, update.Archive.FilePath } : [j.Main.Archive.FilePath]).ToArray();
+                string[] originals = paths.Any(p => !files.Contains(p, LocalNames.PathComparer)) && originalsOf.TryGetValue(game.Key, out var listedFiles) ? listedFiles : [];
                 // It's compressed as compressing would leave all of it as it is: a game whose mark says making it again gains nothing, or with
                 // nothing to compress, and its DLC in its file, or DLC without their game held in one file. A DLC with nothing to compress goes
                 // into its game's file as it is, so its headers don't say this tool made it. Beside this tool's copy of its game, one with no file
@@ -2130,12 +2135,13 @@ internal sealed class Session : IUiSink, IDisposable
                     // unless it was chosen on its own: then it's ticked, ready to send to the Switch.
                     Selected = (!compressed && !theirs) || picked,
                     ChosenByHand = (compressed || theirs) && picked,
+                    Originals = originals,
                 };
                 // With compression off, one in one piece has nothing for a repack to gain, which is known before it's analyzed.
                 if (!CompressingLocked() && NothingToGainRepacked(row) && !PickedOnItsOwnLocked(row))
                     row = row with { Selected = false, BelowMinimum = "nothing to gain: no update to make part of it" };
                 if (previous.TryGetValue(key, out var known))
-                    row = known with { Name = row.Name, Detail = row.Detail, ShortDetail = row.ShortDetail, InputBytes = row.InputBytes, PackedBytes = row.PackedBytes, Files = paths, Icon = row.Icon, Notes = rowNotes, AlreadyCompressed = compressed, DlcWithoutFile = withoutFile, DlcNotInFile = copy, Smaller = row.Smaller, ByMakers = byMakers };
+                    row = known with { Name = row.Name, Detail = row.Detail, ShortDetail = row.ShortDetail, InputBytes = row.InputBytes, PackedBytes = row.PackedBytes, Files = paths, Originals = originals, Icon = row.Icon, Notes = rowNotes, AlreadyCompressed = compressed, DlcWithoutFile = withoutFile, DlcNotInFile = copy, Smaller = row.Smaller, ByMakers = byMakers };
                 else
                     row = WithKeptTickLocked(row);
                 _rows.Add(row);
@@ -2165,7 +2171,7 @@ internal sealed class Session : IUiSink, IDisposable
             }
             var listed = _rows.Select(r => r.Key).ToHashSet();
             KeepTicksLocked(previous.Values.Where(r => !listed.Contains(r.Key)));
-            HandBackIfEmptyLocked(set.Problems.Any(p => p.NotFound), hiddenSmall);
+            HandBackIfEmptyLocked(hiddenSmall);
             if (_bestFirst)
                 _rows = BestFirst(_rows);
             _issues = Grouped(set.Problems.Concat(folderProblems));
