@@ -4767,9 +4767,9 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
              "The update is for a different copy of the game: use the original game."},
             {"This update can't be added to the game that's installed. The game's data there is whole, but this update was made for a different copy "
              "of the game. This one is the original", "The update is for a different copy of the game: get the update for this one."},
-            {"Program: the update needs a part of the original game that the cut-down game doesn't have", "This update needs the original game."},
-            {"Program: the update needs a part of the original game that the compressed game doesn't have", "This update needs the original game."},
-            {"Program: the update needs a part of the original game that the repacked game doesn't have", "This update needs the original game."},
+            {"Program: the update needs a part of the original game that the cut-down game doesn't have", "Needs the original game: put its file on the SD card."},
+            {"Program: the update needs a part of the original game that the compressed game doesn't have", "Needs the original game: put its file on the SD card."},
+            {"Program: the update needs a part of the original game that the repacked game doesn't have", "Needs the original game: put its file on the SD card."},
             // An update that can't be made part of an installed game (checkUpdateFits), as it says it now.
             {"This compressed game has update v65536 in it already, so it doesn't have all of the original game the new update needs, and the game "
              "won't start. Remove the new update, and put its file on Game files with update v65536's file or the original game",
@@ -4777,20 +4777,20 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             {"The installed repacked game has update v65536 in it already, so it doesn't have all of the original game this update needs. Put update "
              "v65536's file on Game files too, or the original game", "This update needs the earlier update, or the original game."},
             {"This update needs parts of the original game that the repacked game doesn't have, so the game won't start. Remove the update, and put its "
-             "file on Game files with the original game", "This update needs the original game."},
+             "file on Game files with the original game", "Needs the original game: put its file on the SD card."},
             {"This update needs parts of the original game that the compressed game doesn't have, so the game won't start. Remove the update, and put "
-             "its file on Game files with the original game", "This update needs the original game."},
+             "its file on Game files with the original game", "Needs the original game: put its file on the SD card."},
             {"The repacked game that's installed doesn't have all of the original game this update needs. Put the original game on Game files with it",
-             "This update needs the original game."},
+             "Needs the original game: put its file on the SD card."},
             {"This update can't be added to the game that's installed: the game is damaged, or the update is for a different copy of it",
              "The game is damaged, or this update is for a different copy."},
             // As errors saved by a version before still say them.
             {"This update can't be added to the game that's installed: the game is damaged, or the update is for another version of it",
              "The game is damaged, or this update is for a different copy."},
-            {"Program: the update needs a part of the original game that the compressed copy doesn't have", "This update needs the original game."},
+            {"Program: the update needs a part of the original game that the compressed copy doesn't have", "Needs the original game: put its file on the SD card."},
             {"This copy has update v65536 in it already, and the new update doesn't fit it by itself, so the game won't start. Remove the new update, "
              "and put its file on Game files with update v65536's file or the original game", "This update needs the earlier update, or the original game."},
-            {"This update doesn't fit the compressed copy that's installed. Put the original game on Game files with it", "This update needs the original game."},
+            {"This update doesn't fit the compressed copy that's installed. Put the original game on Game files with it", "Needs the original game: put its file on the SD card."},
             {"This update doesn't fit the game that's installed, so it can't be made part of it", "The game is damaged, or this update is for a different copy."},
             {"There isn't enough room on the SD card: this needs 1.20 GB more, and 300.00 MB is free", "There isn't enough free space."},
             {"There isn't enough room on the SD card: the new copy came to more than expected, and 64.00 MB has to stay free there. Nothing was changed",
@@ -8794,6 +8794,242 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         startOver(root);
     };
 
+    // A game made one with its update keeps only the parts of the original game that update reads, and a later update can read others, as
+    // Orange Season 1.0.5 did over its 1.0.4 copy (2026-12-01). The question before a job that makes a game one with its update says so once,
+    // however many such games it has, and never for a job with none. A row whose update can't go in says what to do.
+    auto originalNeeded = [&] {
+        const std::string said = "A later update may need the original game";
+        const std::string onInstalled = "A later update may need the original game, which this replaces. Keep its file if you have one.";
+        const std::string onFiles = "A later update may need the original game: keep its file.";
+        const std::string deleting = "A later update may need the original game, and its file is deleted once it's in. Copy it to a PC first, or change Once a "
+                                     "file is installed, in Settings.";
+        const std::string nextStep = "Needs the original game: put its file on the SD card.";
+        auto times = [](const std::string& text, const std::string& part) {
+            int count = 0;
+            for (size_t at = text.find(part); at != std::string::npos; at = text.find(part, at + 1))
+                count++;
+            return count;
+        };
+        auto asked = [](Person& person, App& app) {
+            person.press(ButtonX);
+            person.waitFor([&] { return !app.snapshot().dialog.empty(); }, 60);
+            return app.snapshot();
+        };
+
+        // Installed games at their most: 280 made up, 140 of them with their update, and some whose update couldn't go in, which say so.
+        {
+            _putenv_s("HBP_TEST_DEMO_MANY", "20");
+            std::string data = root + "/original_demo";
+            sys::removeTree(data);
+            sys::makeDirectories(data + "/data");
+            sys::makeDirectories(data + "/sd");
+            writeText(data + "/data/settings.txt", "welcomed=1\nproblemsasked=1\nmeasureall=0\ndeleteasked=1\nsort=1\n");
+            DemoConsole console;
+            auto& list = DemoConsole::games();
+            std::string answers;
+            int failing = 0;
+            for (size_t i = 0; i < list.size(); i++) {
+                // The longest name, which has its update, in two of every three of its copies.
+                bool fails = startsWith(list[i].name, "The Legend of the Hollow Crown") && i % 3 != 0;
+                if (fails) {
+                    failing++;
+                    answers += std::string(hbp::app::AnswerGeneration) +
+                               format("%016llx|%s|9|65536\tfailed This update needs parts of the original game that the compressed game doesn't have, so "
+                                      "the game won't start. Remove the update, and put its file on Game files with the original game\n",
+                                      (unsigned long long)DemoConsole::idOf(i), DemoConsole::fingerprintOf(console.describe(DemoConsole::idOf(i))).c_str());
+                } else {
+                    answers += DemoConsole::answerFor(console, i, list[i].ratio, false, hbp::app::AnswerGeneration, "9|65536", -1,
+                                                      startsWith(list[i].name, "Dark Chronicles") || startsWith(list[i].name, "Neon Drift"));
+                }
+            }
+            writeText(data + "/data/analysis.txt", answers);
+            HostPlatform platform(data, keys, &console);
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            person.waitUntilIdle();
+            person.settle();
+            int withUpdate = 0;
+            for (auto& row : app.snapshot().all)
+                withUpdate += row.tab == 0 && row.ticked && row.hasUpdate ? 1 : 0;
+            App::Snapshot s = asked(person, app);
+            report("compressing hundreds of installed games, many with their update, says once that a later update may need the original game",
+                   withUpdate > 100 && startsWith(s.dialog, "Compress") && times(s.dialogText, said) == 1 && s.dialogText.find(onInstalled) != std::string::npos,
+                   format("%d ticked with their update; ", withUpdate) + s.dialog + ": " + s.dialogText);
+            person.shot("original_note_installed");
+            person.press(ButtonB);
+            person.settle();
+            // To do, at the games whose update couldn't go in: each says what to do in a few words, the rest is in its details.
+            int first = -1, saying = 0;
+            App::Snapshot listed = app.snapshot();
+            for (int r = 0; r < (int)listed.rows.size(); r++) {
+                if (listed.rows[(size_t)r].second == nextStep) {
+                    first = first < 0 ? r : first;
+                    saying++;
+                }
+            }
+            report("each game whose update needs the original game says to put its file on the SD card", failing > 3 && saying == failing,
+                   format("%d of %d say it, %d games", saying, failing, (int)listed.rows.size()));
+            for (int i = 0; i < 400 && first >= 0 && app.snapshot().focus < first + 5; i++)
+                person.press(ButtonDown);
+            person.shot("original_list_many");
+            _putenv_s("HBP_TEST_DEMO_MANY", "");
+            sys::removeTree(data);
+        }
+
+        // Game files: two games each with its update file, and an extracted game with none, installed. A job with no game with its update says
+        // nothing about it; with "Once a file is installed: Delete it", what's said is that the original's file goes too.
+        auto onlyTicked = [&](Person& person, App& app, const std::vector<std::string>& parts) {
+            std::vector<App::FullRow> rows = app.snapshot().all;
+            for (auto& row : rows) {
+                if (row.tab != 1)
+                    continue;
+                bool wanted = std::any_of(parts.begin(), parts.end(), [&](const std::string& part) { return row.name.find(part) != std::string::npos; });
+                if (row.ticked != wanted && ticksOnGame(person, app, row.name))
+                    person.press(ButtonA);
+            }
+            std::string ticked;
+            for (auto& row : app.snapshot().all)
+                ticked += row.tab == 1 && row.ticked ? row.name + (row.hasUpdate ? " (with its update)" : "") + ", " : "";
+            return ticked;
+        };
+        std::string here = root + "/console_original";
+        for (bool deleteIt : {false, true}) {
+            ticksFresh();
+            linkOrCopy(nsps[2], ticksFolders + "/LZ Test.nsp");
+            linkOrCopy(nsps[3], ticksFolders + "/LZ Test update.nsp");
+            linkOrCopy(nsps[0], ticksFolders + "/ANIMAL WELL.nsp");
+            linkOrCopy(nsps[1], ticksFolders + "/ANIMAL WELL update.nsp");
+            std::string alone = ticksGame(ticksFolders, 1, 2 << 20, true);
+            ticksSettings(std::string("measureall=0\nhidesmall=0\ninstallgamefiles=1\n") + (deleteIt ? "deleteinstalled=1\n" : ""));
+            sys::removeTree(here);
+            SimConsole console(here, keyset);
+            HostPlatform platform(root, keys, &console);
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            goToTab(person, app, 1);
+            person.waitUntilIdle();
+            person.settle();
+            std::string which = onlyTicked(person, app, {alone});
+            App::Snapshot none = asked(person, app);
+            person.press(ButtonB);
+            person.settle();
+            which += "then " + onlyTicked(person, app, {alone, "LZ Test", "ANIMAL"});
+            App::Snapshot both = asked(person, app);
+            const std::string& words = deleteIt ? deleting : onFiles;
+            bool once = startsWith(both.dialog, "Install") && times(both.dialogText, said) == 1 && both.dialogText.find(words) != std::string::npos;
+            if (!deleteIt) {
+                report("a job with no game together with its update says nothing about the original game, and one with two such games says it once",
+                       startsWith(none.dialog, "Install") && times(none.dialogText, said) == 0 && once,
+                       which + "; " + none.dialog + ": " + none.dialogText + " / " + both.dialog + ": " + both.dialogText);
+                person.shot("original_note_files");
+            } else {
+                report("with Once a file is installed: Delete it, it says once that the original game's file is deleted too, and what to do", once,
+                       which + "; " + both.dialog + ": " + both.dialogText);
+                person.shot("original_note_files_delete");
+            }
+            person.press(ButtonB);
+            person.settle();
+            if (!deleteIt) {
+                chooseInMenu(person, app, "Updating a compressed game");
+                std::string help = app.snapshot().dialogText;
+                report("Help says a later update can need the original game, and to keep its file",
+                       app.snapshot().dialog == "Updating a compressed game" && help.find("a later update can need the original game, so keep its file") != std::string::npos &&
+                           help.find("The original game isn't needed") == std::string::npos,
+                       app.snapshot().dialog + ": " + help);
+                person.shot("original_help");
+                person.press(ButtonA);
+            }
+        }
+
+        // The game compressed with its update in it, as 1.0.4 was, and then a newer update that reads parts of the original the first one
+        // replaced, on Game files and then installed by the console itself.
+        const char* dlcInputs = getenv("HBP_TEST_DLC_INPUTS");
+        std::string inputs = dlcInputs ? dlcInputs : "";
+        if (inputs.empty() || !sys::exists(inputs + "/update_same_v2.nsp")) {
+            printf("  skipped: a newer update that needs the original game needs HBP_TEST_DLC_INPUTS, from make_patch_test.py's dlcs\n");
+        } else {
+            ticksFresh();
+            ticksSettings("measureall=0\nhidesmall=0\ninstallgamefiles=1\n");
+            sys::removeTree(here);
+            SimConsole console(here, keyset);
+            console.install({inputs + "/base.nsp", inputs + "/update.nsp"}, Storage::Sd);
+            appearance(console);
+            auto lzRow = [](App& app, int tab) {
+                for (auto& row : app.snapshot().all) {
+                    if (row.tab == tab && row.name.find("LZ Test") != std::string::npos)
+                        return row;
+                }
+                return App::FullRow();
+            };
+            {
+                HostPlatform platform(root, keys, &console);
+                App app(platform);
+                app.start();
+                Person person(app, shots);
+                person.waitUntilIdle();
+                person.settle();
+                if (!lzRow(app, 0).ticked && ticksOnGame(person, app, lzRow(app, 0).name))
+                    person.press(ButtonA);
+                asked(person, app);
+                person.press(ButtonA);
+                person.waitUntilIdle();
+                u32 version = 0;
+                bool updateLeft = false;
+                for (auto& meta : console.describe(console.listApplications().at(0)).metas) {
+                    version = meta.key.type == Cnmt::MetaApplication ? meta.key.version : version;
+                    updateLeft = updateLeft || meta.key.type == Cnmt::MetaPatch;
+                }
+                report("the game is compressed with its update in it", app.snapshot().resultsTitle == "Finished" && version > 0 && !updateLeft,
+                       app.snapshot().resultsTitle + ": " + app.snapshot().resultsDetail + format(", v%u", version));
+            }
+            linkOrCopy(inputs + "/update_same_v2.nsp", ticksFolders + "/LZ Test v131072.nsp");
+            {
+                HostPlatform platform(root, keys, &console);
+                App app(platform);
+                app.start();
+                Person person(app, shots);
+                goToTab(person, app, 1);
+                person.waitUntilIdle();
+                person.settle();
+                App::FullRow row = lzRow(app, 1);
+                report("on Game files, a newer update that needs the original game says to put its file on the SD card", row.overInstalled && row.second == nextStep,
+                       row.name + ": " + row.state + ", " + row.second);
+            }
+            sys::removeFile(ticksFolders + "/LZ Test v131072.nsp");
+            console.install({inputs + "/update_same_v2.nsp"}, Storage::Sd);
+            {
+                HostPlatform platform(root, keys, &console);
+                App app(platform);
+                app.start();
+                Person person(app, shots);
+                person.waitUntilIdle();
+                person.settle();
+                App::FullRow row = lzRow(app, 0);
+                report("installed by the console, the update that needs the original game says to put its file on the SD card", row.second == nextStep,
+                       row.name + ": " + row.state + ", " + row.second);
+                person.shot("original_list_installed");
+                bool opened = ticksOnGame(person, app, row.name) && chooseInMenu(person, app, "Details") && person.waitFor([&] { return app.snapshot().insideReady; }, 60);
+                std::string noted;
+                for (auto& note : app.snapshot().detailsNotes)
+                    noted += note + "; ";
+                report("and its details say why in full", opened && noted.find("doesn't have, so the game won't start") != std::string::npos, noted);
+                person.shot("original_details");
+                person.press(ButtonB);
+            }
+            sys::removeTree(here);
+        }
+        sys::removeTree(here);
+        ticksTidy();
+    };
+
+    if (getenv("HBP_TEST_ONLY_ORIGINAL")) {
+        originalNeeded();
+        printf("%d passed, %d failed\n", g_passes, g_failures);
+        return g_failures > 0 ? 1 : 0;
+    }
+
     if (getenv("HBP_TEST_ONLY_BACK")) {
         bringBackTest();
         printf("%d passed, %d failed\n", g_passes, g_failures);
@@ -9803,6 +10039,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
     sharedUpdateStays();
     ticksBlockedNoLook();
     ticksNoteMakers();
+    originalNeeded();
 
     // The rule, and ticking by hand.
     {

@@ -1601,6 +1601,10 @@ void App::askToCompress(bool toConsole) {
     // A solid NSZ with more to keep aside than there's memory for can take a temporary copy on the SD card, which is said now, as it wears the card.
     std::vector<std::string> copyNames;
     i64 mostCopy = 0;
+    // A game made one with its update keeps only the parts of the original game that update reads, and a later update can read others. Said
+    // once, however many such games the job has, and on Game files with what Delete it does to the original's file.
+    int merged = 0;
+    bool originalDeleted = false;
     {
         sys::Lock lock(_mutex);
         for (auto& key : plan.order) {
@@ -1610,6 +1614,11 @@ void App::askToCompress(bool toConsole) {
                 copyNames.push_back(row->name);
                 mostCopy = std::max(mostCopy, copy);
             }
+            if (!row || !row->hasUpdate)
+                continue;
+            merged++;
+            originalDeleted = originalDeleted || (_settings.deleteInstalled && goesOnConsole(*row) && !row->overInstalled && !row->mainFile.empty() &&
+                                                  !remote::isRemote(row->mainFile) && !isCardPath(row->mainFile));
         }
     }
     if (copyNames.size() == 1)
@@ -1624,6 +1633,11 @@ void App::askToCompress(bool toConsole) {
         say(developerName + format(": once it's %s here, its updates need the original game file.", again));
     else if (developer > 1)
         say(format("%d of them: once one is %s here, its updates need the original game file.", developer, again));
+    if (merged > 0)
+        say(replacing ? "A later update may need the original game, which this replaces. Keep its file if you have one."
+            : originalDeleted ? "A later update may need the original game, and its file is deleted once it's in. Copy it to a PC first, or change Once a file "
+                                "is installed, in Settings."
+                              : "A later update may need the original game: keep its file.");
     // Only what's ticked is done. Thorough, the games a first look can't vouch for that are still to be read in full may be ticked afterwards,
     // which is worth knowing before pressing it, unless their ticks are the person's. Not when what's ticked is to be installed as it is.
     int toMeasure = 0;
