@@ -8119,6 +8119,36 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             });
         }
 
+        // Another game's base installed by another tool cut down to need its update (the Compacted mark), at its update's version with no
+        // update installed, and a game installed from a file holding both games' updates: that base doesn't have its update, so the file stays.
+        prepare();
+        linkOrCopy(nsps[0], ticksFolders + "/game c.nsp");
+        pack(twoUpdates, {{nsps[3], 0}, {nsps[1], 0}});
+        {
+            SimConsole console(here, keyset);
+            std::string cutDown = made + "/cut down.nsp";
+            pack(cutDown, {{nsps[2], 65536}});
+            console.install({cutDown}, Storage::Sd);
+            appearance(console);
+            bool marked = false;
+            for (u64 application : console.listApplications()) {
+                for (auto& meta : console.describe(application).metas) {
+                    Bytes record = meta.key.type == Cnmt::MetaApplication && meta.key.version == 65536 ? console.getMeta(meta.storage, meta.key) : Bytes();
+                    if (record.size() >= 8) {
+                        record[6] |= Cnmt::AttributeCompacted;
+                        console.setMeta(meta.storage, meta.key, record);
+                        marked = true;
+                    }
+                }
+            }
+            marked = marked && !hasRecord(console, Cnmt::MetaPatch, Storage::Sd);
+            open(console, [&](Person& person, App& app) {
+                std::string said = installOnly(person, app, [](const App::RowView& row) { return row.name.find("ANIMAL") != std::string::npos; });
+                report("a base game cut down to need its update, at the update's version, doesn't have it: the file holding it and the installed game's stays",
+                       marked && sys::exists(twoUpdates), said + format("; marked %d", marked));
+            });
+        }
+
         // Another game on a game card at its update's version, and a game installed from a file holding both games' updates.
         prepare();
         linkOrCopy(nsps[2], ticksFolders + "/game a.nsp");

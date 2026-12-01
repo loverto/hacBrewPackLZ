@@ -1828,7 +1828,8 @@ std::map<u64, u32> App::updatesOnConsole(const std::vector<std::string>& install
     for (u64 game : games) {
         try {
             for (auto& meta : _console->describe(game).metas) {
-                bool gameOrUpdate = meta.key.type == Cnmt::MetaPatch || meta.key.type == Cnmt::MetaApplication;
+                // A base marked Compacted is cut down and won't start without its update, so it doesn't stand in for that update.
+                bool gameOrUpdate = meta.key.type == Cnmt::MetaPatch || (meta.key.type == Cnmt::MetaApplication && !(meta.attributes & Cnmt::AttributeCompacted));
                 if (gameOrUpdate && (meta.storage == Storage::Sd || meta.storage == Storage::Nand))
                     updates[game] = std::max(updates[game], meta.key.version);
             }
