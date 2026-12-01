@@ -1329,6 +1329,9 @@ void App::compress(const std::vector<std::string>& keys) {
             // Done now, it isn't remembered as damaged any more.
             if (state == RowState::Done && _cache.erase(cacheKey(*found) + OneFileFailure) + _cache.erase(dlcFailureKeyLocked(*found)) > 0)
                 saveCacheSoonLocked();
+            // Installed, before the list of installed games is read again.
+            if (state == RowState::Done && !leftOut && goesOnConsole(copy))
+                _installedHere[copy.application] = std::max(_installedHere[copy.application], copy.gameVersion);
             if (leftOut) {
                 judgeLocked(*found, convertOptions());
             } else if (state == RowState::Failed) {
@@ -1821,10 +1824,25 @@ std::set<std::string> App::installedFilesLocked(const std::vector<std::string>& 
         }
         return false;
     };
+    // An update is in once its own game is, at its version or newer: installed by this job, or on the console already.
+    auto updateIn = [&](const IndexedTitle& title) {
+        if (title.type != Cnmt::MetaPatch)
+            return false;
+        for (auto* row : done) {
+            if (row->application == title.linked && row->gameVersion >= title.version)
+                return true;
+        }
+        for (auto& row : _rows) {
+            if (row.tab == TabInstalled && row.ready && row.application == title.linked && row.gameVersion >= title.version)
+                return true;
+        }
+        auto here = _installedHere.find(title.linked);
+        return here != _installedHere.end() && here->second >= title.version;
+    };
     for (auto& path : candidates) {
         auto known = _fileIndex.find(path);
         bool allDone = known != _fileIndex.end() && std::all_of(known->second.titles.begin(), known->second.titles.end(), [&](const IndexedTitle& title) {
-            return std::any_of(done.begin(), done.end(), [&](const Row* row) { return covers(row, path, title); });
+            return updateIn(title) || std::any_of(done.begin(), done.end(), [&](const Row* row) { return covers(row, path, title); });
         });
         if (allDone)
             paths.insert(path);
@@ -1880,7 +1898,12 @@ void App::deleteInstalledFiles(const std::vector<std::string>& installed, std::s
             }
             return any;
         };
-        _rows.erase(std::remove_if(_rows.begin(), _rows.end(), allGone), _rows.end());
+        // So is a game this job installed whose own file is gone, or that was only an update, though a file of it stays for another game's sake.
+        auto installedHere = [&](const Row& row) {
+            return row.tab == TabFiles && row.extracted.empty() && std::find(installed.begin(), installed.end(), row.key) != installed.end() &&
+                   (row.mainFile.empty() || gone.count(row.mainFile) > 0);
+        };
+        _rows.erase(std::remove_if(_rows.begin(), _rows.end(), [&](const Row& row) { return allGone(row) || installedHere(row); }), _rows.end());
         for (auto& path : gone)
             _fileIndex.erase(path);
         _fileIndexChanged = _fileIndexChanged || !gone.empty();

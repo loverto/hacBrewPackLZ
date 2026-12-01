@@ -7752,6 +7752,108 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         ticksTidy();
     };
 
+    // A file holding the updates of two games goes, with "Once a file is installed: Delete it", once each update in it is on the console at its
+    // version or newer: its games installed in two jobs, the other game on the console already, or the other game installed with a newer update
+    // from another file. Each time, Game files is left empty and hands ticking back, so a game found next is ticked as on a fresh list.
+    auto sharedUpdateGone = [&] {
+        const char* dlcInputs = getenv("HBP_TEST_DLC_INPUTS");
+        std::string shared = ticksFolders + "/two updates.nsp", here = root + "/console_shared_gone";
+        auto prepare = [&] {
+            ticksFresh();
+            std::vector<std::pair<std::string, SourcePtr>> files;
+            for (auto& path : {nsps[3], nsps[1]}) {
+                auto archive = std::make_shared<FileArchive>(path);
+                for (auto& entry : archive->entries())
+                    files.emplace_back(entry.name, archive->open(entry));
+            }
+            SourcePtr both = buildPfs0(files);
+            sys::File out(shared, sys::File::Mode::Create);
+            Bytes chunk(4 << 20);
+            for (i64 at = 0; at < both->length(); at += (i64)chunk.size()) {
+                size_t count = (size_t)std::min<i64>((i64)chunk.size(), both->length() - at);
+                both->read(at, chunk.data(), count);
+                out.write(at, chunk.data(), count);
+            }
+            ticksSettings("measureall=0\nhidesmall=0\ninstallgamefiles=1\ndeleteinstalled=1\n");
+            sys::removeTree(here);
+        };
+        // In one session, each job installs the games named, ticked by hand, with the rest unticked. Then the list is looked through again, and a
+        // game found next shows whether ticking was handed back.
+        auto run = [&](const std::string& what, const std::function<void(SimConsole&)>& setup, const std::vector<std::vector<std::string>>& jobs, int next) {
+            SimConsole console(here, keyset);
+            setup(console);
+            HostPlatform platform(root, keys, &console);
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            goToTab(person, app, 1);
+            person.waitUntilIdle();
+            person.settle();
+            std::string said;
+            for (auto& which : jobs) {
+                std::vector<std::string> names;
+                for (auto& row : app.snapshot().all) {
+                    if (row.tab == 1 && row.visible)
+                        names.push_back(row.name);
+                }
+                for (auto& name : names) {
+                    bool wanted = std::any_of(which.begin(), which.end(), [&](const std::string& part) { return name.find(part) != std::string::npos; });
+                    if (!ticksOnGame(person, app, name))
+                        continue;
+                    bool ticked = fullRow(app, 1, name).ticked;
+                    if (wanted && ticked)
+                        person.press(ButtonA);
+                    if (wanted || ticked)
+                        person.press(ButtonA);
+                }
+                person.press(ButtonX);
+                said += ticksResults(person, app) + format("; the file %s; ", sys::exists(shared) ? "kept" : "deleted");
+            }
+            bool gone = !sys::exists(shared);
+            chooseInMenu(person, app, "Refresh the list");
+            person.waitUntilIdle();
+            person.settle();
+            int left = 0;
+            for (auto& row : app.snapshot().all)
+                left += row.tab == 1 && row.visible ? 1 : 0;
+            std::string found = ticksGame(ticksFolders, next, 2u << 20, true);
+            chooseInMenu(person, app, "Refresh the list");
+            person.waitFor([&] { return fullRow(app, 1, found).hasEstimate; }, 60);
+            person.waitUntilIdle();
+            person.settle();
+            App::FullRow fresh = fullRow(app, 1, found);
+            std::string hint = app.snapshot().tickHint;
+            report(what, gone && left == 0 && fresh.hasEstimate && fresh.ticked && !fresh.yours && hint != "Worth it only",
+                   said + format("%d left; ", left) + fresh.name + format(": ticked %d, yours %d; Y says ", fresh.ticked, fresh.yours) + hint);
+        };
+        auto none = [](SimConsole&) {};
+        prepare();
+        linkOrCopy(nsps[2], ticksFolders + "/game a.nsp");
+        linkOrCopy(nsps[0], ticksFolders + "/game c.nsp");
+        run("installed one job at a time, the file holding both games' updates goes with the second, and the emptied list hands ticking back", none,
+            {{"LZ Test"}, {"ANIMAL"}}, 101);
+        prepare();
+        linkOrCopy(nsps[2], ticksFolders + "/game a.nsp");
+        run("with the other game on the console already at its update's version, installing one game deletes the file, and the list hands ticking back",
+            [&](SimConsole& console) {
+                console.install({nsps[0], nsps[1]}, Storage::Sd);
+                appearance(console);
+            },
+            {{"LZ Test"}}, 102);
+        if (dlcInputs && *dlcInputs && sys::exists(std::string(dlcInputs) + "/update_v2.nsp")) {
+            prepare();
+            linkOrCopy(nsps[2], ticksFolders + "/game a.nsp");
+            linkOrCopy(nsps[0], ticksFolders + "/game c.nsp");
+            linkOrCopy(std::string(dlcInputs) + "/update_v2.nsp", ticksFolders + "/game a v2.nsp");
+            run("with one game's newer update in another file, installing both deletes the file holding the older one, and the list hands ticking back", none,
+                {{"LZ Test", "ANIMAL"}}, 103);
+        } else {
+            printf("  skipped: a newer update from another file needs HBP_TEST_DLC_INPUTS, from make_patch_test.py's dlcs\n");
+        }
+        sys::removeTree(here);
+        ticksTidy();
+    };
+
     // An update and DLC installed without their game can't be done, so they're unticked, and they wait for a first look until their game is
     // installed. Another game ticked by hand makes the list yours, so once their game is installed and their first look comes, they stay
     // unticked: a tick that came by itself on a list that's yours would be one nobody saw.
@@ -8466,6 +8568,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         ticksDriveGone();
         ticksInstalledDeleted();
         sharedUpdateKept();
+        sharedUpdateGone();
         ticksBlockedNoLook();
         ticksNoteMakers();
         printf("%d passed, %d failed\n", g_passes, g_failures);
@@ -9381,6 +9484,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
     ticksDriveGone();
     ticksInstalledDeleted();
     sharedUpdateKept();
+    sharedUpdateGone();
     ticksBlockedNoLook();
     ticksNoteMakers();
 

@@ -1733,6 +1733,8 @@ private:
         bool lostTick = false;
     };
     std::map<std::string, HeldTick> _heldTicks;
+    /// What this app has installed since it opened, by game, with the version, for a file holding several games' updates.
+    std::map<u64, u32> _installedHere;
     double _focusShown = 0;
     double _scrollShown = 0;
     double _tabShown = 0;
