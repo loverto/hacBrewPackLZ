@@ -64,7 +64,7 @@ python tests\matrix.py batch analyze selection titles formats zstd engine diff o
 | `edges` | Empty RomFS, tiny files, all zeros, raw runs over the 64 MiB cap, Unicode names, 6000 files |
 | `matrix` | Every level and block size, read back through LibHac and compared with the uncompressed hacBrewPack RomFS |
 | `l2` | A 5.9 GB sparse file at 4K blocks, which is what it takes to need the second level of the BKTR tree |
-| `copies` | A compressed copy given with a newer update is made one title with it when the update fits, and otherwise listed by itself, with the update saying why: when it reads parts of the original game the copy doesn't have, to add the original game's file. A job that makes a game one with its update says first, once, that a later update may need the original game, and a game compressed alone says nothing about it. The Switch engine makes the same files from each |
+| `copies` | A compressed copy given with a newer update is made one title with it when the update fits, and otherwise listed by itself, with the update saying why. One that reads parts of the original game the copy doesn't have says to add the original game's file. A job that makes a game one with its update says first, once, that a later update may need the original game, and a game compressed alone says nothing about it. The Switch engine makes the same files from each |
 
 Every compressed build is checked twice, by `hacbrewpacklz verify` and by LibHac.
 
