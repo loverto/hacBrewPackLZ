@@ -1338,13 +1338,14 @@ void App::compress(const std::vector<std::string>& keys) {
                 found->message = result.message;
                 // A game that can't be done at all loses its tick. Anything else, such as a full or busy card, may go another way, so it stays
                 // ticked for X to try again. A damaged DLC that stops its game's file can be left out by turning Game and DLC in one file off,
-                // so what the game had on the list, rather than for doing just this game, is kept for that.
+                // so what the game had on the list, rather than for doing just this game, is kept for that. A failure that may pass leaves an
+                // earlier mark as it is.
                 bool cant = cantBeUsed(result.message);
                 auto lent = _savedTicks.find(found->key);
-                found->lostTick = cant && result.message.rfind("Its DLC", 0) == 0 &&
-                                  ((lent != _savedTicks.end() ? lent->second.first : found->ticked) || found->lostTick);
-                if (cant)
+                if (cant) {
+                    found->lostTick = result.message.rfind("Its DLC", 0) == 0 && ((lent != _savedTicks.end() ? lent->second.first : found->ticked) || found->lostTick);
                     found->ticked = false;
+                }
                 // A game still waiting for its first look when the list became the person's, which the job took, keeps the tick it failed
                 // with as theirs, as any game whose job failed on a list that's theirs does, whether or not that look came first.
                 if (found->yoursAfterLook) {

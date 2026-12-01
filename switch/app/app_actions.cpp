@@ -2542,9 +2542,12 @@ void App::buildOptions() {
                     if (row.stoppedByItsDlc()) {
                         row.state = RowState::Ready;
                         row.message.clear();
-                        row.ticked = row.ticked || row.lostTick;
-                        row.lostTick = false;
                     }
+                    // With the setting off, no damaged DLC stops a game's file, so every mark goes and gives its tick back, even after a retry
+                    // that was stopped or failed for a reason that passes. A game that can't be used for another reason stays unticked.
+                    bool usable = (row.blocked.empty() || passingBlock(row.blocked)) && !(row.state == RowState::Failed && cantBeUsed(row.message));
+                    row.ticked = row.ticked || (row.lostTick && usable);
+                    row.lostTick = false;
                 }
                 for (auto& held : _heldTicks) {
                     held.second.ticked = held.second.ticked || held.second.lostTick;

@@ -3054,6 +3054,72 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
                        recalled.said + "turned off " + off.said);
         }
 
+        // The same retried from its Details, and stopped part way or failing for a reason that may pass, such as the card turning down reads of the
+        // DLC's file. The setting turned off straight away, with nothing looked through in between, gives the tick back.
+        for (bool cardBusy : {false, true}) {
+            sys::removeTree(saved);
+            settingsWith("installgamefiles=0\n");
+            SimConsole console(consoleHere, keyset);
+            HostPlatform platform(root, keys, &console);
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            person.waitUntilIdle();
+            goToTab(person, app, 1);
+            person.waitUntilIdle();
+            person.settle();
+            if (gameIn(app.snapshot()).ticked)
+                person.press(ButtonA);
+            person.press(ButtonA);
+            person.press(ButtonX);
+            person.waitFor([&] { return !app.snapshot().dialog.empty(); }, 60);
+            person.press(ButtonA);
+            person.waitUntilIdle();
+            if (app.snapshot().screen == "Results")
+                person.press(ButtonA);
+            person.settle();
+            Listed failed = gameIn(app.snapshot());
+            bool opened = goToMenuRow(person, app, "Details");
+            if (opened) {
+                person.press(ButtonA);
+                person.waitFor([&] { return app.snapshot().insideReady; }, 60);
+                if (cardBusy)
+                    _putenv_s("HBP_TEST_REFUSE_READS", "dlc.nsp|0");
+                person.press(ButtonX);
+                person.waitFor([&] { return !app.snapshot().dialog.empty(); }, 30);
+                person.press(ButtonA);
+            }
+            bool ran = person.waitFor([&] { return app.snapshot().screen == "Job" || app.snapshot().screen == "Results"; }, 30);
+            if (!cardBusy) {
+                person.press(ButtonB);
+                person.waitFor([&] { return app.snapshot().dialog == "Stop?"; }, 10);
+                for (int i = 0; i < 3; i++)
+                    person.press(ButtonRight);
+                person.press(ButtonA);
+            }
+            person.waitFor([&] { return app.snapshot().screen == "Results"; }, 120);
+            _putenv_s("HBP_TEST_REFUSE_READS", "");
+            std::string outcome = app.snapshot().resultsTitle;
+            for (auto& line : app.snapshot().results)
+                outcome += " | " + line;
+            for (int i = 0; i < 4 && app.snapshot().screen != "Main"; i++) {
+                person.press(ButtonB);
+                person.settle();
+            }
+            Listed retried = gameIn(app.snapshot());
+            goToOption(person, app, "Game and DLC in one file");
+            person.press(ButtonA);
+            person.waitUntilIdle();
+            person.settle();
+            Listed off = gameIn(app.snapshot());
+            report(cardBusy ? "tried again from its Details and failing as the card turned down reads of its DLC, turned off straight away it's ticked"
+                            : "tried again from its Details and stopped, turned off straight away it's ticked",
+                   // The busy card's failure still shows, as it's what last happened, and it's ticked to try again.
+                   failed.state == "Failed" && opened && ran && off.one && off.ticked &&
+                       (cardBusy ? off.said.find("busy") != std::string::npos : off.state != "Failed"),
+                   outcome + "; after the retry " + retried.said + "turned off " + off.said);
+        }
+
         // The same for DLC without their game, which go into one file: the damaged one is the first in it, so it's just damaged.
         fresh();
         copyTo(from + "/dlc_small.nsp", games + "/dlc_small.nsp");
