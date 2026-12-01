@@ -2011,8 +2011,7 @@ internal sealed class Session : IUiSink, IDisposable
         lock (_gate)
             _heldCopies = held;
         // Each game's files on the list, for a game then listed as its copy, which goes with them.
-        var originalsOf = set.Jobs.GroupBy(j => j.ApplicationId).ToDictionary(g => g.Key,
-            g => g.SelectMany(j => j.Update is { } update ? new[] { j.Main.Archive.FilePath, update.Archive.FilePath } : [j.Main.Archive.FilePath]).ToArray());
+        var originalsOf = set.FilesOf();
         if (nspCopies is { Count: > 0 } madeHere)
         {
             set.Dispose();
@@ -2087,7 +2086,9 @@ internal sealed class Session : IUiSink, IDisposable
                 int dlc = jobs.Count(j => !j.IsBaseGame);
                 string key = $"game|{game.Key:X16}";
                 var paths = jobs.SelectMany(j => j.Update is { } update ? new[] { j.Main.Archive.FilePath, update.Archive.FilePath } : [j.Main.Archive.FilePath]).ToArray();
-                string[] originals = paths.Any(p => !files.Contains(p, LocalNames.PathComparer)) && originalsOf.TryGetValue(game.Key, out var listedFiles) ? listedFiles : [];
+                // A game listed as its copy, whether found in the NSP folder or beside its original on the list, goes with every listed file of that game.
+                string[] originals = paths.Any(p => !files.Contains(p, LocalNames.PathComparer)) || main.IsOwnOutput
+                    ? originalsOf[game.Key].Distinct(LocalNames.PathComparer).ToArray() : [];
                 // It's compressed as compressing would leave all of it as it is: a game whose mark says making it again gains nothing, or with
                 // nothing to compress, and its DLC in its file, or DLC without their game held in one file. A DLC with nothing to compress goes
                 // into its game's file as it is, so its headers don't say this tool made it. Beside this tool's copy of its game, one with no file

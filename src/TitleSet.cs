@@ -231,6 +231,10 @@ internal sealed class TitleSet : IDisposable
     private readonly List<TitleItem> _items = [];
 
     public List<TitleJob> Jobs { get; } = [];
+
+    /// <summary>Each game's files that were read, whichever copy its jobs use.</summary>
+    public ILookup<ulong, string> FilesOf() =>
+        _items.ToLookup(i => i.Meta.Type == Cnmt.MetaApplication ? i.Meta.TitleId : i.Meta.LinkedId, i => i.Archive.FilePath);
     public List<InputIssue> Problems { get; } = [];
     public List<string> Notes { get; } = [];
 

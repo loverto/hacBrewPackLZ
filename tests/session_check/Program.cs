@@ -1843,6 +1843,50 @@ internal static class Program
                 $"yours at first {removingYours}, {removed} removals, {removingLeft.EverythingCount} left, yours {removingLeft.TicksYours}");
             Close(removing);
 
+            // With NSPs saved beside the files they're made from, a folder holding a game and its copy lists both files, and the game is listed
+            // as its copy. Removed once, it's off the list, original and all, and removing the rest leaves it empty, handing ticking back. The same
+            // with Remove ticked.
+            foreach (bool byTick in new[] { false, true })
+            {
+                string beside = Path.Combine(folder, byTick ? "beside, by tick" : "beside");
+                Directory.CreateDirectory(beside);
+                File.Copy(sharedBase, Path.Combine(beside, Path.GetFileName(sharedBase)), true);
+                File.Copy(repeatsBase, Path.Combine(beside, Path.GetFileName(repeatsBase)), true);
+                Ui.Sink = new QuietSink();
+                using (var set = TitleSet.Load([Path.Combine(beside, Path.GetFileName(sharedBase))], s_keyset!))
+                    new TitleConverter(Options.Parse(["--nspdir", beside]), s_keyset!).Run(set.Jobs[0], set);
+                var besideList = Open([beside], "--minsaving=Off", "--measure=0", "--nspdir=");
+                var copyListed = Everything(besideList).FirstOrDefault(r => r.Files.Any(f => Path.GetFileName(f) != Path.GetFileName(sharedBase)
+                    && f.StartsWith(beside, StringComparison.OrdinalIgnoreCase)) && r.Name.Contains("Shared Pieces"));
+                var other = Everything(besideList).FirstOrDefault(r => r.Key != copyListed?.Key);
+                // Ticked by hand: only the game listed as its copy for Remove ticked, and the other game either way, to make the ticks yours.
+                if (copyListed is not null && byTick)
+                {
+                    if (copyListed.Selected)
+                        besideList.Toggle(copyListed);
+                    besideList.Toggle(Everything(besideList).First(r => r.Key == copyListed.Key));
+                }
+                if (other is not null && (other.Selected || !byTick))
+                    besideList.Toggle(Everything(besideList).First(r => r.Key == other.Key));
+                bool besideYours = besideList.Snapshot().TicksYours;
+                if (byTick)
+                    besideList.RemoveTicked();
+                else if (copyListed is not null)
+                    besideList.Remove(copyListed);
+                WaitUntilIdle(besideList);
+                bool besideGone = copyListed is not null && Everything(besideList).All(r => r.Key != copyListed.Key);
+                for (int i = 0; i < 6 && Everything(besideList) is [var row, ..]; i++)
+                {
+                    besideList.Remove(row);
+                    WaitUntilIdle(besideList);
+                }
+                var besideLeft = besideList.Snapshot();
+                Report($"ticks stay yours: a game listed as its copy beside its original, removed {(byTick ? "with Remove ticked" : "once")}, is off the list, and the emptied list hands ticking back",
+                    copyListed is not null && besideYours && besideGone && besideLeft is { EverythingCount: 0, TicksYours: false },
+                    $"listed as its copy {copyListed is not null}, yours {besideYours}, gone after one removal {besideGone}; {besideLeft.EverythingCount} left, yours {besideLeft.TicksYours}");
+                Close(besideList);
+            }
+
             // A game whose ticket is missing can't be done, so it loses its tick. Once the keys are read again and can open it, here as its ticket
             // is back, it's to do again with the tick it had, which here was the person's.
             string? patchBase = s_inputs.FirstOrDefault(p => Path.GetFileName(p) == "base.nsp");
