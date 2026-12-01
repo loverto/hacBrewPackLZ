@@ -492,7 +492,8 @@ internal sealed partial class Tui
         if (tick.Length > 0)
             line.Add(tick, Sgr.Accent);
         line.To(Columns.Name);
-        int end = c.NameEnd;
+        // A row with no sizes, a file that can't be used, has their room as well.
+        int end = cells.Now.Length + cells.After.Length + cells.Share.Length == 0 && cells.Fraction is null ? width - Margin : c.NameEnd;
         line.Add(Terminal.Fit(cells.Name, end - line.Used), cells.NameStyle);
         foreach (var (text, style) in new[] { (cells.Said, cells.SaidStyle), (cells.Faint, Sgr.Faint) })
         {
