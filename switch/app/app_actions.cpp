@@ -310,6 +310,9 @@ void App::restoreTickLocked(Row& row, std::pair<bool, bool> saved) {
     row.byHand = saved.second;
     bool usable = (row.blocked.empty() || passingBlock(row.blocked)) && !(row.state == RowState::Failed && cantBeUsed(row.message));
     row.ticked = usable && saved.first;
+    // A tick a damaged DLC takes is kept for turning Game and DLC in one file off.
+    if (saved.first && !usable && row.stoppedByItsDlc())
+        row.lostTick = true;
 }
 
 std::vector<std::string> App::tickedGames() {
@@ -964,6 +967,8 @@ void App::analyzeAgain() {
             if (row->state == RowState::Failed)
                 row->state = RowState::Ready;
             row->message.clear();
+            // Its failure is gone, and with it what a damaged DLC took.
+            row->lostTick = false;
             // Ticks that are the person's stay as they left them, whoever's list it is.
             if (!anyTicked && !row->chosen())
                 row->ticked = row->state != RowState::Done;
@@ -2534,7 +2539,7 @@ void App::buildOptions() {
             // again then, which would only write the game for nothing.
             if (!_settings.dlcInGameFile) {
                 for (auto& row : _rows) {
-                    if (row.state == RowState::Failed && row.message.rfind("Its DLC", 0) == 0) {
+                    if (row.stoppedByItsDlc()) {
                         row.state = RowState::Ready;
                         row.message.clear();
                         row.ticked = row.ticked || row.lostTick;

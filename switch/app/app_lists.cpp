@@ -237,9 +237,12 @@ void App::bringIn(Row row, std::map<std::string, Row>* previous) {
     if (recalled)
         _sortedByGain[row.tab] = true;
     else if ((!row.blocked.empty() && !(row.chosen() && passingBlock(row.blocked))) || (row.state == RowState::Failed && (!row.chosen() || cantBeUsed(row.message)))) {
-        // A damaged DLC remembered to stop its game's file takes the tick again, which turning Game and DLC in one file off gives back.
-        if (row.state == RowState::Failed && row.message.rfind("Its DLC", 0) == 0)
-            row.lostTick = row.lostTick || row.ticked;
+        // A damaged DLC remembered to stop its game's file takes the tick again, which turning Game and DLC in one file off gives back. While
+        // the ticks are lent for doing just one game, it's the tick the game had on the list.
+        if (row.stoppedByItsDlc()) {
+            auto lent = _savedTicks.find(row.key);
+            row.lostTick = row.lostTick || (lent != _savedTicks.end() ? lent->second.first : row.ticked);
+        }
         row.ticked = false;
     }
     _listChanged = _listChanged || row.tab == TabInstalled;
@@ -261,8 +264,9 @@ std::string App::gameOf(const Row& row) {
 }
 
 void App::keepTickLocked(const Row& row) {
+    // The tick a damaged DLC took goes with it only while that failure stands.
     if (row.chosen() || row.yoursAfterLook)
-        _heldTicks[gameOf(row)] = HeldTick{row.ticked, row.byHand, row.yours, row.yoursAfterLook, row.heldToDo, row.lostTick};
+        _heldTicks[gameOf(row)] = HeldTick{row.ticked, row.byHand, row.yours, row.yoursAfterLook, row.heldToDo, row.lostTick && row.stoppedByItsDlc()};
 }
 
 // -------------------------------------------------------------------------------------------------------------------

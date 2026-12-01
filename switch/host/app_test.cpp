@@ -2869,6 +2869,129 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
                    failed.said + (gone ? gone.message() + "; " : "") + (back ? back.message() + "; " : "") + format("away %d; then ", away) + returned.said);
         }
 
+        // Analyzed again after its DLC stopped it, the game shows no failure, so nothing is given back for that failure any more: off the list
+        // for now when the setting is turned off, it comes back as it was, unticked.
+        sys::removeTree(saved);
+        settingsWith("installgamefiles=0\n");
+        {
+            SimConsole console(consoleHere, keyset);
+            HostPlatform platform(root, keys, &console);
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            person.waitUntilIdle();
+            goToTab(person, app, 1);
+            person.waitUntilIdle();
+            person.settle();
+            if (gameIn(app.snapshot()).ticked)
+                person.press(ButtonA);
+            person.press(ButtonA);
+            person.press(ButtonX);
+            person.waitFor([&] { return !app.snapshot().dialog.empty(); }, 60);
+            person.press(ButtonA);
+            person.waitUntilIdle();
+            if (app.snapshot().screen == "Results")
+                person.press(ButtonA);
+            person.settle();
+            Listed failed = gameIn(app.snapshot());
+            chooseInMenu(person, app, "Analyze this game again");
+            person.waitUntilIdle();
+            person.settle();
+            Listed analyzed = gameIn(app.snapshot());
+            std::string aside = games + " aside";
+            std::error_code gone, back;
+            std::filesystem::rename(std::filesystem::u8path(games), std::filesystem::u8path(aside), gone);
+            chooseInMenu(person, app, "Refresh the list");
+            person.waitUntilIdle();
+            person.settle();
+            bool away = !gameIn(app.snapshot()).one;
+            goToOption(person, app, "Game and DLC in one file");
+            person.press(ButtonA);
+            person.waitUntilIdle();
+            person.press(ButtonB);
+            person.settle();
+            std::filesystem::rename(std::filesystem::u8path(aside), std::filesystem::u8path(games), back);
+            chooseInMenu(person, app, "Refresh the list");
+            person.waitFor([&] { return gameIn(app.snapshot()).one; }, 60);
+            person.waitUntilIdle();
+            person.settle();
+            Listed returned = gameIn(app.snapshot());
+            report("analyzed again after its DLC stopped it, and off the list for now when the setting is turned off, it comes back unticked",
+                   failed.state == "Failed" && analyzed.state != "Failed" && !analyzed.ticked && away && !gone && !back && returned.one && !returned.ticked,
+                   failed.said + "analyzed again: " + analyzed.said + (gone ? gone.message() + "; " : "") + (back ? back.message() + "; " : "") +
+                       format("away %d; then ", away) + returned.said);
+        }
+
+        // Ticked by hand again after its DLC stopped it, the game keeps what turning the setting off gives back through a "this game" action on
+        // another game, which lends the ticks for a moment: turned off then, it's to do, ticked.
+        sys::removeTree(saved);
+        copyTo(nsps[0], games + "/another game.nsp");
+        settingsWith("installgamefiles=0\n");
+        {
+            SimConsole console(consoleHere, keyset);
+            HostPlatform platform(root, keys, &console);
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            person.waitUntilIdle();
+            goToTab(person, app, 1);
+            person.waitUntilIdle();
+            person.settle();
+            auto rowNamed = [&](const std::string& part) {
+                for (auto& row : app.snapshot().all) {
+                    if (row.tab == 1 && row.name.find(part) != std::string::npos)
+                        return row;
+                }
+                return App::FullRow();
+            };
+            auto pointAt = [&](const std::string& part) {
+                for (int i = 0; i < 100; i++) {
+                    App::Snapshot s = app.snapshot();
+                    int at = -1;
+                    for (int r = 0; r < (int)s.rows.size(); r++)
+                        at = s.rows[(size_t)r].name.find(part) != std::string::npos ? r : at;
+                    if (at < 0 || s.focus == at)
+                        return at >= 0;
+                    person.press(s.focus < at ? ButtonDown : ButtonUp);
+                }
+                return false;
+            };
+            const std::string theGame = "LZ Test";
+            bool found = pointAt("ANIMAL") && pointAt(theGame);
+            if (pointAt("ANIMAL") && rowNamed("ANIMAL").ticked)
+                person.press(ButtonA);
+            pointAt(theGame);
+            if (rowNamed(theGame).ticked)
+                person.press(ButtonA);
+            person.press(ButtonA);
+            person.press(ButtonX);
+            person.waitFor([&] { return !app.snapshot().dialog.empty(); }, 60);
+            person.press(ButtonA);
+            person.waitUntilIdle();
+            if (app.snapshot().screen == "Results")
+                person.press(ButtonA);
+            person.settle();
+            App::FullRow failed = rowNamed(theGame);
+            pointAt(theGame);
+            person.press(ButtonA);
+            bool ticked = rowNamed(theGame).ticked;
+            pointAt("ANIMAL");
+            chooseInMenu(person, app, "Analyze this game again");
+            person.waitUntilIdle();
+            person.settle();
+            App::FullRow lent = rowNamed(theGame);
+            goToOption(person, app, "Game and DLC in one file");
+            person.press(ButtonA);
+            person.waitUntilIdle();
+            person.settle();
+            App::FullRow off = rowNamed(theGame);
+            auto said = [](const App::FullRow& row) { return row.name + format(": %s, ticked %d; ", row.state.c_str(), row.ticked); };
+            report("ticked by hand again after its DLC stopped it, through a \"this game\" action on another game, turned off it's to do, ticked",
+                   found && failed.state == "Failed" && ticked && lent.state == "Failed" && off.state != "Failed" && off.ticked,
+                   format("found %d; ", found) + said(failed) + format("ticked again %d; after the other game's action ", ticked) + said(lent) + "turned off " + said(off));
+        }
+        sys::removeFile(games + "/another game.nsp");
+
         // The same for DLC without their game, which go into one file: the damaged one is the first in it, so it's just damaged.
         fresh();
         copyTo(from + "/dlc_small.nsp", games + "/dlc_small.nsp");

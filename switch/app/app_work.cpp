@@ -1318,6 +1318,9 @@ void App::compress(const std::vector<std::string>& keys) {
         bool partly = nowBytes >= 0 && nowBytes != copy.now;
         if (found) {
             found->state = stopped || leftOut ? RowState::Ready : state;
+            // Done, stopped or left out, a damaged DLC no longer stops it, so nothing it took is given back.
+            if (found->state != RowState::Failed)
+                found->lostTick = false;
             if (partly) {
                 found->now = nowBytes;
                 _listChanged = true;
