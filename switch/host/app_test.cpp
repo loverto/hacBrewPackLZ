@@ -7393,6 +7393,60 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         ticksTidy();
     };
 
+    // Installing with "Once a file is installed: Delete it" deletes the files the person chose, so a Game files list it empties is emptied by
+    // them, as deleting the games one at a time does: ticking is handed back, and a game found next is ticked as on a fresh list.
+    auto ticksInstalledDeleted = [&] {
+        ticksFresh();
+        std::string file = ticksFolders + "/a game.nsp", here = root + "/console_ticks_install";
+        linkOrCopy(nsps[2], file);
+        ticksSettings("measureall=0\nhidesmall=0\ninstallgamefiles=1\ndeleteinstalled=1\n");
+        sys::removeTree(here);
+        {
+            SimConsole console(here, keyset);
+            HostPlatform platform(root, keys, &console);
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            goToTab(person, app, 1);
+            person.waitUntilIdle();
+            person.settle();
+            auto only = [&] {
+                App::FullRow found;
+                for (auto& row : app.snapshot().all) {
+                    if (row.tab == 1)
+                        found = row;
+                }
+                return found;
+            };
+            if (only().ticked)
+                person.press(ButtonA);
+            person.press(ButtonA);
+            App::FullRow chosen = only();
+            person.press(ButtonX);
+            std::string results = ticksResults(person, app);
+            bool deleted = !sys::exists(file);
+            chooseInMenu(person, app, "Refresh the list");
+            person.waitUntilIdle();
+            person.settle();
+            int left = 0;
+            for (auto& row : app.snapshot().all)
+                left += row.tab == 1 && row.visible ? 1 : 0;
+            std::string next = ticksGame(ticksFolders, 97, 2u << 20, true);
+            chooseInMenu(person, app, "Refresh the list");
+            person.waitFor([&] { return fullRow(app, 1, next).hasEstimate; }, 60);
+            person.waitUntilIdle();
+            person.settle();
+            App::FullRow fresh = fullRow(app, 1, next);
+            std::string hint = app.snapshot().tickHint;
+            report("ticks: Game files emptied by installing with Delete it hand ticking back, so a game found next is ticked as on a fresh list",
+                   chosen.ticked && chosen.yours && deleted && left == 0 && fresh.hasEstimate && fresh.ticked && !fresh.yours && hint != "Worth it only",
+                   chosen.name + format(": ticked %d, yours %d; ", chosen.ticked, chosen.yours) + results + format("; deleted %d, %d left; ", deleted, left) +
+                       fresh.name + format(": looked at %d, ticked %d, yours %d; Y says ", fresh.hasEstimate, fresh.ticked, fresh.yours) + hint);
+        }
+        sys::removeTree(here);
+        ticksTidy();
+    };
+
     // An update and DLC installed without their game can't be done, so they're unticked, and they wait for a first look until their game is
     // installed. Another game ticked by hand makes the list yours, so once their game is installed and their first look comes, they stay
     // unticked: a tick that came by itself on a list that's yours would be one nobody saw.
@@ -8105,6 +8159,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         ticksOnFiles();
         ticksEmptied();
         ticksDriveGone();
+        ticksInstalledDeleted();
         ticksBlockedNoLook();
         ticksNoteMakers();
         printf("%d passed, %d failed\n", g_passes, g_failures);
@@ -9018,6 +9073,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
     ticksOnFiles();
     ticksEmptied();
     ticksDriveGone();
+    ticksInstalledDeleted();
     ticksBlockedNoLook();
     ticksNoteMakers();
 

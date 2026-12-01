@@ -1843,6 +1843,7 @@ void App::deleteInstalledFiles(const std::vector<std::string>& installed, std::s
     forgetFileScan();
 
     int deleted = 0;
+    std::set<std::string> gone;
     for (auto& path : paths) {
         if (sys::removeFile(path)) {
             deleted++;
