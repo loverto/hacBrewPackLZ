@@ -21,7 +21,7 @@ An update has to be made part of a compressed or repacked game, which hacBrewPac
 - **On a PC or phone:** add the compressed or repacked game and the new update together, and press **Compress**. Then install the new compressed game.
 - **On the Switch:** install the update the usual way. The game is then on **Installed games**, to do, and X makes the update part of it. Or put the update's file on the SD card, or share it from a PC: it's on **Game files** as an update for the installed game, and X makes it part of it, in place of what's installed.
 
-The original game isn't needed, with two exceptions, and hacBrewPackLZ says when it is:
+A game compressed alone takes any later update. One compressed with its update in it usually does too, but a later update can need the original game, so keep its file. Two more kinds of game can need it, and hacBrewPackLZ says when one does:
 
 - **A game an older version of this app compressed with an update in it:** give the update that's in it as well, or the original game. Some games still need the original.
 - **A game its developer compressed**, such as many newer ones: give the original game. These are about as small as they get already.
