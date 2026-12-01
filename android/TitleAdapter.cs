@@ -6,7 +6,8 @@ using Android.Widget;
 
 namespace HacBrewPackLz;
 
-/// <summary>The rows of the list: titles, then what couldn't be added, then notes, as in the Windows GUI.</summary>
+/// <summary>The rows of the list: titles, then what couldn't be added, then notes, as in the Windows GUI. A job's note that a later update
+/// may need the original game comes first.</summary>
 internal sealed class TitleAdapter(MainActivity screen) : BaseAdapter
 {
     public abstract record Item
@@ -34,10 +35,14 @@ internal sealed class TitleAdapter(MainActivity screen) : BaseAdapter
     {
         _state = state;
         var items = new List<Item>();
+        var notes = state.Job is { } job ? job.Said : state.Notes;
+        // That a later update may need the original game goes above a job's games from its start, where a job of more games than fit on the
+        // screen can't push it out of sight.
+        items.AddRange(notes.Where(n => n == TitleJob.LaterUpdateMayNeedOriginal).Select(n => new Item.Note(n)));
         items.AddRange(state.Rows.Select(r => new Item.Title(r)));
         items.AddRange(state.Issues.Select(i => new Item.Issue(i)));
-        // Below a job's games, what it says from its start, and once it's over, what to know about what it made.
-        items.AddRange((state.Job is { } job ? job.Said : state.Notes).Select(n => new Item.Note(n)));
+        // Below a job's games, once it's over, what to know about what it made.
+        items.AddRange(notes.Where(n => n != TitleJob.LaterUpdateMayNeedOriginal).Select(n => new Item.Note(n)));
         Items = items;
 
         foreach (string key in _pictures.Keys.Where(k => !state.Rows.Any(r => r.Key == k)).ToList())
@@ -263,7 +268,7 @@ internal sealed class TitleAdapter(MainActivity screen) : BaseAdapter
 
     private static View IssueView(InputIssue issue, TextView view)
     {
-        view.Text = "⚠  " + issue.Message;
+        view.Text = "⚠  " + Help.IssueLine(issue);
         return view;
     }
 
