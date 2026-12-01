@@ -1651,6 +1651,98 @@ internal static class Program
                 + $"{(copyBack is null ? "not back" : $"{(copyBack.Selected ? "ticked" : "unticked")}, by hand {copyBack.ChosenByHand}")}, was {(copyRow?.Selected == true ? "ticked" : "unticked")}; yours {copied.Snapshot().TicksYours}");
             Close(copied);
 
+            // A missing file keeps the list yours only while a game is off it for now with its tick held. Emptied after a damaged file on it was
+            // deleted, it hands ticking back.
+            string withGone = Path.Combine(folder, "with a deleted file");
+            Directory.CreateDirectory(withGone);
+            File.Copy(sharedBase, Path.Combine(withGone, Path.GetFileName(sharedBase)), true);
+            string goneFile = Path.Combine(withGone, "Not A Game Either [0100ABCD00000000][v0].nsp");
+            File.WriteAllBytes(goneFile, new byte[64 << 10]);
+            var deleting = Open([withGone], "--minsaving=Off", "--measure=0");
+            if (Everything(deleting).FirstOrDefault() is { } deletingFirst)
+                deleting.Toggle(deletingFirst);
+            bool deletingYours = deleting.Snapshot().TicksYours;
+            File.Delete(goneFile);
+            for (int i = 0; i < 10 && Everything(deleting) is [var row, ..]; i++)
+            {
+                deleting.Remove(row);
+                WaitUntilIdle(deleting);
+            }
+            var deletingLeft = deleting.Snapshot();
+            Report("ticks stay yours: and so does one emptied after a damaged file on it was deleted",
+                deletingYours && deletingLeft is { EverythingCount: 0, TicksYours: false },
+                $"yours at first {deletingYours}, {deletingLeft.EverythingCount} left, {deletingLeft.Issues.Length} issues, yours {deletingLeft.TicksYours}");
+            Close(deleting);
+
+            // And so does one whose only game was removed while its update's drive was out.
+            string baseHere = Path.Combine(folder, "base here"), updateThere = Path.Combine(folder, "update there"), updateAside = Path.Combine(folder, "update aside");
+            foreach (string each in new[] { baseHere, updateThere, updateAside })
+                Directory.CreateDirectory(each);
+            string repeatsUpdate = s_inputs.FirstOrDefault(p => Path.GetFileName(p).StartsWith("Repeats Test") && p.Contains("[UPD]")) ?? s_inputs[1];
+            File.Copy(repeatsBase, Path.Combine(baseHere, Path.GetFileName(repeatsBase)), true);
+            string updateFile = Path.Combine(updateThere, Path.GetFileName(repeatsUpdate));
+            File.Copy(repeatsUpdate, updateFile, true);
+            var split = Open([baseHere, updateThere], "--minsaving=Off", "--measure=0", $"--nspdir={Path.Combine(folder, "split out")}");
+            if (Everything(split).FirstOrDefault() is { } splitFirst)
+                split.Toggle(splitFirst);
+            bool splitYours = split.Snapshot().TicksYours;
+            File.Move(updateFile, Path.Combine(updateAside, Path.GetFileName(updateFile)), true);
+            split.ReloadKeys();
+            WaitUntilIdle(split);
+            int splitRows = Everything(split).Length;
+            for (int i = 0; i < 10 && Everything(split) is [var row, ..]; i++)
+            {
+                split.Remove(row);
+                WaitUntilIdle(split);
+            }
+            var splitLeft = split.Snapshot();
+            Report("ticks stay yours: and so does one whose only game was removed while its update's drive was out",
+                splitYours && splitRows == 1 && splitLeft is { EverythingCount: 0, TicksYours: false },
+                $"yours at first {splitYours}, {splitRows} listed with the update out, {splitLeft.EverythingCount} left, yours {splitLeft.TicksYours}");
+            Close(split);
+
+            // A game off the list for now whose "not found" line the person took off is off it for good. Once the rest are removed, the list
+            // hands ticking back without keeping that game's tick, though a damaged file is still on it, so added again it comes as on a fresh
+            // list, not as unticked by hand.
+            string onE = Path.Combine(folder, "on E"), onEAside = Path.Combine(folder, "on E aside"), onD = Path.Combine(folder, "on D");
+            foreach (string each in new[] { onE, onEAside, onD })
+                Directory.CreateDirectory(each);
+            string aFile = Path.Combine(onE, Path.GetFileName(sharedBase));
+            File.Copy(sharedBase, aFile, true);
+            File.Copy(repeatsBase, Path.Combine(onD, Path.GetFileName(repeatsBase)), true);
+            File.WriteAllBytes(Path.Combine(onD, "Bad [0100ABCD00000000][v0].nsp"), new byte[64 << 10]);
+            var leftover = Open([onE, onD], "--minsaving=Off", "--measure=0", $"--nspdir={Path.Combine(folder, "leftover out")}");
+            var aRow = Everything(leftover).FirstOrDefault(r => r.Files.Any(f => f.StartsWith(onE, StringComparison.OrdinalIgnoreCase)));
+            if (aRow is { Selected: false })
+                leftover.Toggle(aRow);
+            if (aRow is not null)
+                leftover.Toggle(Everything(leftover).First(r => r.Key == aRow.Key));
+            var aMine = Everything(leftover).FirstOrDefault(r => r.Key == aRow?.Key);
+            File.Move(aFile, Path.Combine(onEAside, Path.GetFileName(aFile)), true);
+            leftover.ReloadKeys();
+            WaitUntilIdle(leftover);
+            var aIssue = leftover.Snapshot().Issues.FirstOrDefault(i => i.Paths.Any(p => string.Equals(p, aFile, StringComparison.OrdinalIgnoreCase)));
+            if (aIssue is not null)
+            {
+                leftover.Remove(aIssue);
+                WaitUntilIdle(leftover);
+            }
+            for (int i = 0; i < 10 && Everything(leftover) is [var row, ..]; i++)
+            {
+                leftover.Remove(row);
+                WaitUntilIdle(leftover);
+            }
+            var leftoverLeft = leftover.Snapshot();
+            File.Move(Path.Combine(onEAside, Path.GetFileName(aFile)), aFile, true);
+            leftover.AddInputs([aFile]);
+            WaitUntilIdle(leftover);
+            var aBack = Everything(leftover).FirstOrDefault(r => r.Key == aRow?.Key);
+            Report("ticks stay yours: and a game whose missing file was taken off comes back as on a fresh list once the list has handed ticking back",
+                aMine is { Selected: false, ChosenByHand: true } && aIssue is not null && leftoverLeft is { EverythingCount: 0, TicksYours: false } && aBack is { ChosenByHand: false },
+                $"unticked by hand {aMine is { Selected: false, ChosenByHand: true }}, its line found {aIssue is not null}, {leftoverLeft.EverythingCount} left, yours {leftoverLeft.TicksYours}; "
+                + $"{(aBack is null ? "not back" : $"back {(aBack.Selected ? "ticked" : "unticked")}, by hand {aBack.ChosenByHand}")}");
+            Close(leftover);
+
             // A game whose ticket is missing can't be done, so it loses its tick. Once the keys are read again and can open it, here as its ticket
             // is back, it's to do again with the tick it had, which here was the person's.
             string? patchBase = s_inputs.FirstOrDefault(p => Path.GetFileName(p) == "base.nsp");
