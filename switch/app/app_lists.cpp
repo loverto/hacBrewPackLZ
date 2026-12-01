@@ -1698,9 +1698,6 @@ void App::judgeFilesOfLocked(u64 application) {
 /// until the list was looked for again.
 void App::installedGoneLocked(const std::set<u64>& applications) {
     ConvertOptions options = convertOptions();
-    // Uninstalled, a game this app installed no longer counts as having its updates, so a file holding them stays.
-    for (u64 application : applications)
-        _installedHere.erase(application);
     for (auto& row : _rows) {
         if (row.tab != TabFiles || !applications.count(row.application))
             continue;

@@ -388,8 +388,6 @@ private:
         bool chosen() const { return byHand || yours; }
         /// A damaged DLC stopped its game's file, which turning Game and DLC in one file off leaves out.
         bool stoppedByItsDlc() const { return state == RowState::Failed && message.rfind("Its DLC", 0) == 0; }
-        /// A row of DLC alone, without its game.
-        bool dlcAlone() const { return extracted.empty() && titleId != application; }
         bool hasEstimate = false;
         SizeEstimate estimate;
         /// This tool's copy, made by an older version or at other settings, which its analysis says could be made again: its row says what that
@@ -981,7 +979,8 @@ private:
     std::vector<std::string> measureKeysLocked(int tab);
     void explainMeasuring(int tab);
     void offerToDeleteInstalled();
-    std::set<std::string> installedFilesLocked(const std::vector<std::string>& installed, bool say);
+    std::map<u64, u32> updatesOnConsole(const std::vector<std::string>& installed);
+    std::set<std::string> installedFilesLocked(const std::vector<std::string>& installed, bool say, const std::map<u64, u32>& updates);
     void workPlannedFor(const Row& row, JobKind kind, i64 (&planned)[2]) const;
     void prepareJob(const std::vector<std::string>& keys, JobKind kind);
     std::shared_ptr<Image> iconForJob(const Row& row);
@@ -1735,8 +1734,6 @@ private:
         bool lostTick = false;
     };
     std::map<std::string, HeldTick> _heldTicks;
-    /// What this app has installed since it opened, by game, with the version, for a file holding several games' updates.
-    std::map<u64, u32> _installedHere;
     double _focusShown = 0;
     double _scrollShown = 0;
     double _tabShown = 0;

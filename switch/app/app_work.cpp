@@ -1329,9 +1329,6 @@ void App::compress(const std::vector<std::string>& keys) {
             // Done now, it isn't remembered as damaged any more.
             if (state == RowState::Done && _cache.erase(cacheKey(*found) + OneFileFailure) + _cache.erase(dlcFailureKeyLocked(*found)) > 0)
                 saveCacheSoonLocked();
-            // Installed, before the list of installed games is read again.
-            if (state == RowState::Done && !leftOut && goesOnConsole(copy) && !copy.dlcAlone())
-                _installedHere[copy.application] = std::max(_installedHere[copy.application], copy.gameVersion);
             if (leftOut) {
                 judgeLocked(*found, convertOptions());
             } else if (state == RowState::Failed) {
@@ -1800,8 +1797,50 @@ void App::saveNsps(const std::vector<const TitleJob*>& jobs, const TitleSet& set
     }
 }
 
+/// For the games with an update in the files a job installed, the newest version the console has installed, on the SD card or in its own
+/// storage, read as the files are decided on. That's the update's, or the game's own where this app made one copy of the game with its
+/// update. A game gone since, one played from its game card, or one with only its DLC installed has none there, and a part the console
+/// won't answer about isn't counted, so the file stays.
+std::map<u64, u32> App::updatesOnConsole(const std::vector<std::string>& installed) {
+    if (!_console)
+        return {};
+    std::set<u64> games;
+    {
+        sys::Lock lock(_mutex);
+        for (auto& row : _rows) {
+            if (std::find(installed.begin(), installed.end(), row.key) == installed.end())
+                continue;
+            std::vector<std::string> files{row.mainFile, row.updateFile};
+            files.insert(files.end(), row.dlcFiles.begin(), row.dlcFiles.end());
+            for (auto& path : files) {
+                auto known = _fileIndex.find(path);
+                if (known == _fileIndex.end())
+                    continue;
+                for (auto& title : known->second.titles) {
+                    if (title.type == Cnmt::MetaPatch)
+                        games.insert(title.linked);
+                }
+            }
+        }
+    }
+    // Read outside the lock, as the console can take its time.
+    std::map<u64, u32> updates;
+    for (u64 game : games) {
+        try {
+            for (auto& meta : _console->describe(game).metas) {
+                bool gameOrUpdate = meta.key.type == Cnmt::MetaPatch || meta.key.type == Cnmt::MetaApplication;
+                if (gameOrUpdate && (meta.storage == Storage::Sd || meta.storage == Storage::Nand))
+                    updates[game] = std::max(updates[game], meta.key.version);
+            }
+        } catch (const ToolError& e) {
+            logLine(format("Files holding updates for %016llx stay, as the console didn't say what's installed: %s", (unsigned long long)game, e.what()));
+        }
+    }
+    return updates;
+}
+
 /// The files a job installed everything in, which can go: one with anything in it not installed yet stays.
-std::set<std::string> App::installedFilesLocked(const std::vector<std::string>& installed, bool say) {
+std::set<std::string> App::installedFilesLocked(const std::vector<std::string>& installed, bool say, const std::map<u64, u32>& updates) {
     std::set<std::string> paths;
     std::vector<const Row*> done;
     std::set<std::string> candidates;
@@ -1816,8 +1855,7 @@ std::set<std::string> App::installedFilesLocked(const std::vector<std::string>& 
     }
     // A file can hold the updates of several games, and each is only installed with its own game.
     auto covers = [](const Row* row, const std::string& path, const IndexedTitle& title) {
-        if ((row->mainFile == path && row->titleId == title.id) ||
-            (row->updateFile == path && title.type == Cnmt::MetaPatch && title.linked == row->application))
+        if (row->mainFile == path && row->titleId == title.id)
             return true;
         for (size_t i = 0; i < row->dlcFiles.size(); i++) {
             if (row->dlcFiles[i] == path && row->dlcIds[i] == title.id)
@@ -1825,26 +1863,15 @@ std::set<std::string> App::installedFilesLocked(const std::vector<std::string>& 
         }
         return false;
     };
-    // An update is in once its own game is, at its version or newer: installed by this job, or on the console already.
+    // An update is in once the console has its game's update at its version or newer, whoever installed it.
     auto updateIn = [&](const IndexedTitle& title) {
-        if (title.type != Cnmt::MetaPatch)
-            return false;
-        for (auto* row : done) {
-            if (!row->dlcAlone() && row->application == title.linked && row->gameVersion >= title.version)
-                return true;
-        }
-        // A game played from its game card isn't installed, so it doesn't count.
-        for (auto& row : _rows) {
-            if (row.tab == TabInstalled && row.ready && row.storage != Storage::GameCard && row.application == title.linked && row.gameVersion >= title.version)
-                return true;
-        }
-        auto here = _installedHere.find(title.linked);
-        return here != _installedHere.end() && here->second >= title.version;
+        auto on = updates.find(title.linked);
+        return on != updates.end() && on->second >= title.version;
     };
     for (auto& path : candidates) {
         auto known = _fileIndex.find(path);
         bool allDone = known != _fileIndex.end() && std::all_of(known->second.titles.begin(), known->second.titles.end(), [&](const IndexedTitle& title) {
-            return updateIn(title) || std::any_of(done.begin(), done.end(), [&](const Row* row) { return covers(row, path, title); });
+            return title.type == Cnmt::MetaPatch ? updateIn(title) : std::any_of(done.begin(), done.end(), [&](const Row* row) { return covers(row, path, title); });
         });
         if (allDone)
             paths.insert(path);
@@ -1859,10 +1886,11 @@ void App::deleteInstalledFiles(const std::vector<std::string>& installed, std::s
     // A file that's still open can't be deleted.
     closeOpenJob();
 
+    std::map<u64, u32> updates = updatesOnConsole(installed);
     std::set<std::string> paths;
     {
         sys::Lock lock(_mutex);
-        paths = installedFilesLocked(installed, true);
+        paths = installedFilesLocked(installed, true, updates);
         for (auto& row : _rows) {
             if (row.tab == TabFiles && row.extracted.empty())
                 row.ready = false;
@@ -1926,7 +1954,11 @@ void App::offerToDeleteInstalled() {
         installed.swap(_installedKept);
         if (installed.empty() || _settings.deleteInstalled || _settings.deleteAsked)
             return;
-        for (auto& path : installedFilesLocked(installed, false)) {
+    }
+    std::map<u64, u32> updates = updatesOnConsole(installed);
+    {
+        sys::Lock lock(_mutex);
+        for (auto& path : installedFilesLocked(installed, false, updates)) {
             if (!remote::isRemote(path))
                 paths.insert(path);
         }

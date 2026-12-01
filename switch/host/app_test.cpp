@@ -8048,6 +8048,26 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             });
         }
 
+        // A game installed, then gone from the console without the app knowing, with no Refresh, and another game installed from a file
+        // holding both games' updates.
+        prepare();
+        linkOrCopy(nsps[2], ticksFolders + "/game a.nsp");
+        linkOrCopy(nsps[0], ticksFolders + "/game c.nsp");
+        pack(twoUpdates, {{nsps[3], 0}, {nsps[1], 0}});
+        {
+            SimConsole console(here, keyset);
+            appearance(console);
+            open(console, [&](Person& person, App& app) {
+                std::string first = installOnly(person, app, [](const App::RowView& row) { return row.name.find("LZ Test") != std::string::npos; });
+                std::vector<u64> gone = console.listApplications();
+                for (u64 application : gone)
+                    console.setRecords(application, {});
+                std::string second = installOnly(person, app, [](const App::RowView& row) { return row.name.find("ANIMAL") != std::string::npos; });
+                report("a game gone from the console without the app knowing doesn't count as installed: the file holding its update and another game's stays",
+                       gone.size() == 1 && sys::exists(twoUpdates), first + format("; %d gone; ", (int)gone.size()) + second);
+            });
+        }
+
         // Another game on a game card at its update's version, and a game installed from a file holding both games' updates.
         prepare();
         linkOrCopy(nsps[2], ticksFolders + "/game a.nsp");
