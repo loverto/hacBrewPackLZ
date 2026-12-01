@@ -1330,7 +1330,7 @@ void App::compress(const std::vector<std::string>& keys) {
             if (state == RowState::Done && _cache.erase(cacheKey(*found) + OneFileFailure) + _cache.erase(dlcFailureKeyLocked(*found)) > 0)
                 saveCacheSoonLocked();
             // Installed, before the list of installed games is read again.
-            if (state == RowState::Done && !leftOut && goesOnConsole(copy))
+            if (state == RowState::Done && !leftOut && goesOnConsole(copy) && !copy.dlcAlone())
                 _installedHere[copy.application] = std::max(_installedHere[copy.application], copy.gameVersion);
             if (leftOut) {
                 judgeLocked(*found, convertOptions());
@@ -1829,11 +1829,12 @@ std::set<std::string> App::installedFilesLocked(const std::vector<std::string>& 
         if (title.type != Cnmt::MetaPatch)
             return false;
         for (auto* row : done) {
-            if (row->application == title.linked && row->gameVersion >= title.version)
+            if (!row->dlcAlone() && row->application == title.linked && row->gameVersion >= title.version)
                 return true;
         }
+        // A game played from its game card isn't installed, so it doesn't count.
         for (auto& row : _rows) {
-            if (row.tab == TabInstalled && row.ready && row.application == title.linked && row.gameVersion >= title.version)
+            if (row.tab == TabInstalled && row.ready && row.storage != Storage::GameCard && row.application == title.linked && row.gameVersion >= title.version)
                 return true;
         }
         auto here = _installedHere.find(title.linked);

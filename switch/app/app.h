@@ -388,6 +388,8 @@ private:
         bool chosen() const { return byHand || yours; }
         /// A damaged DLC stopped its game's file, which turning Game and DLC in one file off leaves out.
         bool stoppedByItsDlc() const { return state == RowState::Failed && message.rfind("Its DLC", 0) == 0; }
+        /// A row of DLC alone, without its game.
+        bool dlcAlone() const { return extracted.empty() && titleId != application; }
         bool hasEstimate = false;
         SizeEstimate estimate;
         /// This tool's copy, made by an older version or at other settings, which its analysis says could be made again: its row says what that

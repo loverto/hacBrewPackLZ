@@ -7854,6 +7854,153 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         ticksTidy();
     };
 
+    // A file holding an update stays, with "Once a file is installed: Delete it", while that update isn't on the console's own storage: when only
+    // the game's DLC is installed, at the update's version, now or in an earlier job; when the game was installed and then uninstalled; and when
+    // the game is only on a game card.
+    auto sharedUpdateStays = [&] {
+        std::string here = root + "/console_shared_stays", made = root + "/shared stays made";
+        // One NSP holding the files given as they are, except a title given a version, which is rebuilt at that version first.
+        auto pack = [&](const std::string& to, const std::vector<std::pair<std::string, u32>>& from) {
+            std::vector<std::pair<std::string, SourcePtr>> files;
+            int rebuilt = 0;
+            for (auto& [path, version] : from) {
+                std::string source = path;
+                if (version) {
+                    sys::makeDirectories(made);
+                    source = made + format("/rebuilt %d.nsp", rebuilt++);
+                    TitleSet set(keyset);
+                    set.add(std::make_shared<FileArchive>(path));
+                    set.group();
+                    TitleJob& job = set.jobs.at(0);
+                    job.main->meta.version = version;
+                    ConvertOptions options;
+                    options.compress = false;
+                    NspOutput nsp(source, (int)job.contents.size(), 0, true);
+                    TitleConverter(options, keyset).run(job, nsp);
+                }
+                auto archive = std::make_shared<FileArchive>(source);
+                for (auto& entry : archive->entries())
+                    files.emplace_back(entry.name, archive->open(entry));
+            }
+            SourcePtr all = buildPfs0(files);
+            sys::File out(to, sys::File::Mode::Create);
+            Bytes chunk(4 << 20);
+            for (i64 at = 0; at < all->length(); at += (i64)chunk.size()) {
+                size_t count = (size_t)std::min<i64>((i64)chunk.size(), all->length() - at);
+                all->read(at, chunk.data(), count);
+                out.write(at, chunk.data(), count);
+            }
+        };
+        auto prepare = [&] {
+            ticksFresh();
+            sys::removeTree(made);
+            sys::removeTree(here);
+            ticksSettings("measureall=0\nhidesmall=0\ninstallgamefiles=1\ndeleteinstalled=1\n");
+        };
+        // Ticks by hand only the rows on Game files that `wanted` picks, unticking the rest, and installs them: what came of it.
+        auto installOnly = [&](Person& person, App& app, const std::function<bool(const App::RowView&)>& wanted) {
+            int count = (int)app.snapshot().rows.size();
+            for (int i = 0; i < count; i++) {
+                while (app.snapshot().focus != i)
+                    person.press(app.snapshot().focus < i ? ButtonDown : ButtonUp);
+                App::RowView row = app.snapshot().rows[(size_t)i];
+                bool want = wanted(row);
+                if (want && row.ticked)
+                    person.press(ButtonA);
+                if (want || row.ticked)
+                    person.press(ButtonA);
+            }
+            person.press(ButtonX);
+            return ticksResults(person, app);
+        };
+        auto open = [&](SimConsole& console, const std::function<void(Person&, App&)>& then) {
+            HostPlatform platform(root, keys, &console);
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            goToTab(person, app, 1);
+            person.waitUntilIdle();
+            person.settle();
+            then(person, app);
+        };
+
+        // The game installed at v0, its update and its DLC, both v65536, in one file, and only the DLC installed. Then another game is
+        // installed from a file holding its update and the first game's.
+        prepare();
+        std::string withDlc = ticksFolders + "/update and dlc.nsp", twoUpdates = ticksFolders + "/two updates.nsp";
+        pack(withDlc, {{nsps[3], 0}, {nsps[4], 65536}});
+        {
+            SimConsole console(here, keyset);
+            console.install({nsps[2]}, Storage::Sd);
+            appearance(console);
+            open(console, [&](Person& person, App& app) {
+                std::string first = installOnly(person, app, [](const App::RowView& row) { return row.detail.find("installed game") == std::string::npos; });
+                bool kept = sys::exists(withDlc);
+                report("installing only a game's DLC, the file holding the DLC and the game's update stays", kept, first);
+                linkOrCopy(nsps[0], ticksFolders + "/game c.nsp");
+                pack(twoUpdates, {{nsps[3], 0}, {nsps[1], 0}});
+                chooseInMenu(person, app, "Refresh the list");
+                person.waitUntilIdle();
+                person.settle();
+                std::string second = installOnly(person, app, [](const App::RowView& row) { return row.name.find("ANIMAL") != std::string::npos; });
+                report("and installing another game next, a file holding its update and the first game's stays too", sys::exists(twoUpdates), second);
+            });
+        }
+
+        // A game installed, then uninstalled, and then another game installed from a file holding both games' updates.
+        prepare();
+        linkOrCopy(nsps[2], ticksFolders + "/game a.nsp");
+        linkOrCopy(nsps[0], ticksFolders + "/game c.nsp");
+        pack(twoUpdates, {{nsps[3], 0}, {nsps[1], 0}});
+        {
+            SimConsole console(here, keyset);
+            appearance(console);
+            open(console, [&](Person& person, App& app) {
+                std::string first = installOnly(person, app, [](const App::RowView& row) { return row.name.find("LZ Test") != std::string::npos; });
+                goToTab(person, app, 0);
+                person.waitUntilIdle();
+                chooseInMenu(person, app, "Refresh the list");
+                bool listed = person.waitFor([&] { return !fullRow(app, 0, "LZ Test").name.empty(); }, 60);
+                person.waitUntilIdle();
+                person.settle();
+                bool uninstalled = false;
+                if (listed && ticksOnGame(person, app, "LZ Test")) {
+                    chooseInMenu(person, app, "Uninstall this game");
+                    person.press(ButtonRight);
+                    person.press(ButtonA);
+                    person.waitUntilIdle();
+                    person.press(ButtonA);
+                    person.waitUntilIdle();
+                    uninstalled = fullRow(app, 0, "LZ Test").name.empty();
+                }
+                goToTab(person, app, 1);
+                person.waitUntilIdle();
+                person.settle();
+                std::string second = installOnly(person, app, [](const App::RowView& row) { return row.name.find("ANIMAL") != std::string::npos; });
+                report("a game installed and then uninstalled doesn't count as installed: the file holding its update and another game's stays",
+                       uninstalled && sys::exists(twoUpdates), first + format("; listed %d, uninstalled %d; ", listed, uninstalled) + second);
+            });
+        }
+
+        // Another game on a game card at its update's version, and a game installed from a file holding both games' updates.
+        prepare();
+        linkOrCopy(nsps[2], ticksFolders + "/game a.nsp");
+        pack(twoUpdates, {{nsps[3], 0}, {nsps[1], 0}});
+        {
+            SimConsole console(here, keyset);
+            console.install({nsps[0], nsps[1]}, Storage::GameCard);
+            appearance(console);
+            open(console, [&](Person& person, App& app) {
+                std::string said = installOnly(person, app, [](const App::RowView& row) { return row.name.find("LZ Test") != std::string::npos; });
+                report("a game only on a game card doesn't count as installed: the file holding its update and the installed game's stays", sys::exists(twoUpdates),
+                       said);
+            });
+        }
+        sys::removeTree(made);
+        sys::removeTree(here);
+        ticksTidy();
+    };
+
     // An update and DLC installed without their game can't be done, so they're unticked, and they wait for a first look until their game is
     // installed. Another game ticked by hand makes the list yours, so once their game is installed and their first look comes, they stay
     // unticked: a tick that came by itself on a list that's yours would be one nobody saw.
@@ -8569,6 +8716,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
         ticksInstalledDeleted();
         sharedUpdateKept();
         sharedUpdateGone();
+        sharedUpdateStays();
         ticksBlockedNoLook();
         ticksNoteMakers();
         printf("%d passed, %d failed\n", g_passes, g_failures);
@@ -9485,6 +9633,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
     ticksInstalledDeleted();
     sharedUpdateKept();
     sharedUpdateGone();
+    sharedUpdateStays();
     ticksBlockedNoLook();
     ticksNoteMakers();
 
