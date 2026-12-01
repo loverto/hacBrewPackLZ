@@ -8068,6 +8068,57 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             });
         }
 
+        // Whether the console lists any game with a record of that kind on that storage.
+        auto hasRecord = [](SimConsole& console, u8 type, Storage storage) {
+            for (u64 application : console.listApplications()) {
+                for (auto& record : console.records(application)) {
+                    if (record.first.type == type && record.second == storage)
+                        return true;
+                }
+            }
+            return false;
+        };
+
+        // Another game played from its game card, with its update downloaded to the SD card, and a game installed from a file holding both
+        // games' updates: both updates are on the console now, so the file goes.
+        prepare();
+        linkOrCopy(nsps[2], ticksFolders + "/game a.nsp");
+        pack(twoUpdates, {{nsps[3], 0}, {nsps[1], 0}});
+        {
+            SimConsole console(here, keyset);
+            console.install({nsps[0]}, Storage::GameCard);
+            console.install({nsps[1]}, Storage::Sd);
+            appearance(console);
+            bool split = hasRecord(console, Cnmt::MetaApplication, Storage::GameCard) && hasRecord(console, Cnmt::MetaPatch, Storage::Sd);
+            open(console, [&](Person& person, App& app) {
+                std::string said = installOnly(person, app, [](const App::RowView& row) { return row.name.find("LZ Test") != std::string::npos; });
+                report("a game on its game card with its update downloaded to the SD card has that update: the file holding it and the installed game's goes",
+                       split && !sys::exists(twoUpdates), said + format("; game on its card and update on the SD card %d", split));
+            });
+        }
+
+        // Another game archived, its records left with nothing installed behind them, and a game installed from a file holding both games'
+        // updates: the archived game's update isn't on the console, so the file stays.
+        prepare();
+        linkOrCopy(nsps[2], ticksFolders + "/game a.nsp");
+        pack(twoUpdates, {{nsps[3], 0}, {nsps[1], 0}});
+        {
+            SimConsole console(here, keyset);
+            console.install({nsps[0], nsps[1]}, Storage::Sd);
+            appearance(console);
+            bool archived = false;
+            for (u64 application : console.listApplications()) {
+                console.archive(application);
+                auto left = console.describe(application);
+                archived = left.metas.empty() && left.emptyRecords.size() == 2;
+            }
+            open(console, [&](Person& person, App& app) {
+                std::string said = installOnly(person, app, [](const App::RowView& row) { return row.name.find("LZ Test") != std::string::npos; });
+                report("an archived game, its records left with nothing behind them, doesn't have its update: the file holding it and the installed game's stays",
+                       archived && sys::exists(twoUpdates), said + format("; archived %d", archived));
+            });
+        }
+
         // Another game on a game card at its update's version, and a game installed from a file holding both games' updates.
         prepare();
         linkOrCopy(nsps[2], ticksFolders + "/game a.nsp");
