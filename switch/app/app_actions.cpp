@@ -1602,9 +1602,10 @@ void App::askToCompress(bool toConsole) {
     std::vector<std::string> copyNames;
     i64 mostCopy = 0;
     // A game made one with its update keeps only the parts of the original game that update reads, and a later update can read others. Said
-    // once, however many such games the job has, and on Game files with what Delete it does to the original's file.
+    // once, however many such games the job has. An update file on Game files by itself, installed over its game, replaces the installed
+    // original as Installed games does, and that's said first. Otherwise, on Game files, what Delete it does to the original's file.
     int merged = 0;
-    bool originalDeleted = false;
+    bool overInstalled = false, originalDeleted = false;
     {
         sys::Lock lock(_mutex);
         for (auto& key : plan.order) {
@@ -1617,6 +1618,7 @@ void App::askToCompress(bool toConsole) {
             if (!row || !row->hasUpdate)
                 continue;
             merged++;
+            overInstalled = overInstalled || (row->overInstalled && goesOnConsole(*row));
             originalDeleted = originalDeleted || (_settings.deleteInstalled && goesOnConsole(*row) && !row->overInstalled && !row->mainFile.empty() &&
                                                   !remote::isRemote(row->mainFile) && !isCardPath(row->mainFile));
         }
@@ -1634,7 +1636,7 @@ void App::askToCompress(bool toConsole) {
     else if (developer > 1)
         say(format("%d of them: once one is %s here, its updates need the original game file.", developer, again));
     if (merged > 0)
-        say(replacing ? "A later update may need the original game, which this replaces. Keep its file if you have one."
+        say(replacing || overInstalled ? "A later update may need the original game, which this replaces. Keep its file if you have one."
             : originalDeleted ? "A later update may need the original game, and its file is deleted once it's in. Copy it to a PC first, or change Once a file "
                                 "is installed, in Settings."
                               : "A later update may need the original game: keep its file.");

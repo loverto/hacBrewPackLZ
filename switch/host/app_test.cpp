@@ -8943,6 +8943,100 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
             }
         }
 
+        // LZ Test's update file on Game files, over the installed game. Its row comes once the installed game has had its first look, which
+        // can come after the files are listed, so then the list is read again.
+        auto overShown = [&](Person& person, App& app) {
+            auto shown = [&] {
+                for (auto& row : app.snapshot().all) {
+                    if (row.tab == 1 && row.overInstalled && row.hasUpdate && row.name.find("LZ Test") != std::string::npos)
+                        return true;
+                }
+                return false;
+            };
+            if (!shown()) {
+                printf("  LZ Test's update over the installed game isn't on Game files yet, so the list is read again\n");
+                chooseInMenu(person, app, "Refresh the list");
+                person.waitUntilIdle();
+                person.settle();
+            }
+            return shown();
+        };
+
+        // Game files with only LZ Test's update file, over the installed game: the job makes the game one with it in place of the installed
+        // original, so the question says the job replaces it. It says the same, once, with ANIMAL WELL and its update file in the job too,
+        // and with Delete it on.
+        for (bool deleteIt : {false, true}) {
+            ticksFresh();
+            linkOrCopy(nsps[3], ticksFolders + "/LZ Test update.nsp");
+            linkOrCopy(nsps[0], ticksFolders + "/ANIMAL WELL.nsp");
+            linkOrCopy(nsps[1], ticksFolders + "/ANIMAL WELL update.nsp");
+            ticksSettings(std::string("measureall=0\nhidesmall=0\ninstallgamefiles=1\n") + (deleteIt ? "deleteinstalled=1\n" : ""));
+            sys::removeTree(here);
+            SimConsole console(here, keyset);
+            console.install({nsps[2]}, Storage::Sd);
+            appearance(console);
+            HostPlatform platform(root, keys, &console);
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            goToTab(person, app, 1);
+            person.waitUntilIdle();
+            person.settle();
+            bool over = overShown(person, app);
+            std::string which = onlyTicked(person, app, {"LZ Test"});
+            App::Snapshot alone = asked(person, app);
+            person.press(ButtonB);
+            person.settle();
+            which += "then " + onlyTicked(person, app, {"LZ Test", "ANIMAL"});
+            App::Snapshot both = asked(person, app);
+            auto replaces = [&](const App::Snapshot& s) {
+                return startsWith(s.dialog, "Install") && times(s.dialogText, said) == 1 && s.dialogText.find(onInstalled) != std::string::npos;
+            };
+            report(deleteIt ? "with Delete it on as well, a job with that update says once that it replaces the original game"
+                            : "on Game files, an update over the installed game says once that the job replaces the original game, with another game and its update too",
+                   over && replaces(alone) && replaces(both),
+                   which + format("; over the installed game %d; ", over) + alone.dialog + ": " + alone.dialogText + " / " + both.dialog + ": " + both.dialogText);
+            if (!deleteIt)
+                person.shot("original_note_files_over");
+            person.press(ButtonB);
+            person.settle();
+        }
+
+        // The offer, after the first Game files install, to delete the files it kept: with the file of a game just made one with its update
+        // among them, it says to keep that file. With only a game that had no update file, it doesn't.
+        for (bool withUpdate : {false, true}) {
+            ticksFresh();
+            linkOrCopy(nsps[2], ticksFolders + "/LZ Test.nsp");
+            if (withUpdate)
+                linkOrCopy(nsps[3], ticksFolders + "/LZ Test update.nsp");
+            ticksSettings("measureall=0\nhidesmall=0\ninstallgamefiles=1\ndeleteasked=0\n");
+            sys::removeTree(here);
+            SimConsole console(here, keyset);
+            HostPlatform platform(root, keys, &console);
+            App app(platform);
+            app.start();
+            Person person(app, shots);
+            goToTab(person, app, 1);
+            person.waitUntilIdle();
+            person.settle();
+            std::string which = onlyTicked(person, app, {"LZ Test"});
+            App::Snapshot question = asked(person, app);
+            if (startsWith(question.dialog, "Install"))
+                person.press(ButtonA);
+            bool offered = person.waitFor([&] { return startsWith(app.snapshot().dialog, "Delete the"); }, 300);
+            App::Snapshot s = app.snapshot();
+            report(withUpdate ? "the offer to delete the installed files says to keep the original game's file of a game made one with its update"
+                              : "and says nothing about it when no game in the job had its update",
+                   offered && times(s.dialogText, said) == (withUpdate ? 1 : 0) && (s.dialogText.find(onFiles) != std::string::npos) == withUpdate,
+                   which + "; " + question.dialog + ", then " + s.dialog + ": " + s.dialogText);
+            if (withUpdate)
+                person.shot("original_offer_delete");
+            // B keeps them.
+            if (offered)
+                person.press(ButtonB);
+            person.settle();
+        }
+
         // The game compressed with its update in it, as 1.0.4 was, and then a newer update that reads parts of the original the first one
         // replaced, on Game files and then installed by the console itself.
         const char* dlcInputs = getenv("HBP_TEST_DLC_INPUTS");
@@ -8993,6 +9087,7 @@ int runReal(const std::string& keys, const std::string& folder, const std::strin
                 goToTab(person, app, 1);
                 person.waitUntilIdle();
                 person.settle();
+                overShown(person, app);
                 App::FullRow row = lzRow(app, 1);
                 report("on Game files, a newer update that needs the original game says to put its file on the SD card", row.overInstalled && row.second == nextStep,
                        row.name + ": " + row.state + ", " + row.second);

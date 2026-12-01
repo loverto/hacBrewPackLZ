@@ -1957,12 +1957,17 @@ void App::offerToDeleteInstalled() {
             return;
     }
     std::map<u64, u32> updates = updatesOnConsole(installed);
+    // The original game's file of a game just made one with its update, which a later update may need, as the question before the job said.
+    bool original = false;
     {
         sys::Lock lock(_mutex);
         for (auto& path : installedFilesLocked(installed, false, updates)) {
             if (!remote::isRemote(path))
                 paths.insert(path);
         }
+        for (auto& row : _rows)
+            original = original || (row.hasUpdate && !row.overInstalled && !row.mainFile.empty() && paths.count(row.mainFile) > 0 &&
+                                    std::find(installed.begin(), installed.end(), row.key) != installed.end());
     }
     _settings.deleteAsked = true;
     saveSettings();
@@ -1976,6 +1981,8 @@ void App::offerToDeleteInstalled() {
     dialog->title = one ? "Delete the installed file?" : format("Delete the %d installed files?", (int)paths.size());
     dialog->paragraphs.push_back(format("%s %s, and %s installed now, so deleting %s frees that room.", one ? "It takes" : "They take", formatSize(bytes).c_str(),
                                         one ? "its game is" : "their games are", one ? "it" : "them"));
+    if (original)
+        dialog->paragraphs.push_back("A later update may need the original game: keep its file.");
     dialog->paragraphs.push_back("Once a file is installed, in Settings, can do this by itself.");
     auto remove = [this, installed](bool always) {
         if (always) {
