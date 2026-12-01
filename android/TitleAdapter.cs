@@ -36,7 +36,7 @@ internal sealed class TitleAdapter(MainActivity screen) : BaseAdapter
         var items = new List<Item>();
         items.AddRange(state.Rows.Select(r => new Item.Title(r)));
         items.AddRange(state.Issues.Select(i => new Item.Issue(i)));
-        // Below a job's games, once it's over, what to know about what it made.
+        // Below a job's games, what it says from its start, and once it's over, what to know about what it made.
         items.AddRange((state.Job is { } job ? job.Said : state.Notes).Select(n => new Item.Note(n)));
         Items = items;
 
