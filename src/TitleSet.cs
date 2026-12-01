@@ -152,6 +152,9 @@ internal sealed class TitleJob
 /// <summary>Opens the input files and works out which titles they hold and which update goes with which base game.</summary>
 internal sealed class TitleSet : IDisposable
 {
+    /// <summary>How an update that needs parts of the original game a compressed copy doesn't have ends what it says (FitUpdate).</summary>
+    public const string GiveOriginal = "Give the original game along with it, and they're compressed together";
+
     /// <summary>Whether this tool made each title, worked out once from its headers.</summary>
     private readonly Dictionary<TitleItem, bool> _madeHere = [];
 
@@ -721,7 +724,7 @@ internal sealed class TitleSet : IDisposable
             // map of what that update kept, its file says; with one, only the original game can make up for it.
             string give = main.Meta.Version > 0 && !mapped
                 ? $"It has update v{main.Meta.Version} in it already. Give that update's file along with them, or the original game"
-                : "Give the original game along with it, and they're compressed together";
+                : GiveOriginal;
             why = $"'{updateName}' (v{update.Meta.Version}) needs parts of the original game that the compressed game in '{copyName}' doesn't have. {give}";
         }
         catch (Exception e) when (e is ToolException or IOException or UnauthorizedAccessException or CryptographicException)

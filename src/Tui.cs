@@ -1064,7 +1064,7 @@ internal sealed partial class Tui
 
     /// <summary>A file that can't be used, which can be read below the list and in full with I, and taken off the list.</summary>
     private static Cells IssueCells(InputIssue issue, bool chosen) =>
-        new(chosen ? Terminal.Pointer.ToString() : "!", chosen ? Sgr.Accent : Sgr.Warn, issue.Message, chosen ? Sgr.Strong : Sgr.Warn, "", "", "", "", "", "", "", "", null, "");
+        new(chosen ? Terminal.Pointer.ToString() : "!", chosen ? Sgr.Accent : Sgr.Warn, Help.IssueLine(issue), chosen ? Sgr.Strong : Sgr.Warn, "", "", "", "", "", "", "", "", null, "");
 
     private static string Percent(long before, long after)
     {

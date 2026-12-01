@@ -2350,6 +2350,20 @@ internal static class Program
                 && !running.Said.Concat(over.Said).Any(s => s.Contains("original game", StringComparison.Ordinal)), $"{Said(running)}; {Said(over)}");
             Close(session);
 
+            // The game first, and its update added to the list after: the game's row has its update, and the job says so as it starts.
+            session = Listed([alone], "out later");
+            session.AddInputs([Path.Combine(inputs, "update.nsp")]);
+            WaitUntilIdle(session);
+            var listed = Everything(session);
+            var later = listed.FirstOrDefault();
+            started = later is not null && session.Compress(later.Key);
+            running = session.Snapshot().Job;
+            WaitUntilIdle(session);
+            Report("a game given first, with its update added to the list after, says as the job starts that a later update may need the original game",
+                started && listed.Length == 1 && later is { HasUpdate: true } && running is { Running: true } && Times(running.Said) == 1,
+                $"{listed.Length} rows, with its update: {later?.HasUpdate}; {Said(running)}");
+            Close(session);
+
             // A copy with its update in it, as Orange Season 1.0.4's was, and a newer update that reads parts of the original the first one replaced.
             string copyFolder = Path.Combine(folder, "copy");
             Ui.Sink = new QuietSink();
@@ -2359,7 +2373,10 @@ internal static class Program
             session = Listed([copy, Path.Combine(inputs, "update_same_v2.nsp")], "out copy");
             var snapshot = session.Snapshot();
             var issue = snapshot.Issues.FirstOrDefault(i => Path.GetFileName(i.Path) == "update_same_v2.nsp");
-            Report("a newer update that needs the original game says, on the list, to give the original game along with it",
+            string line = issue is null ? "not on the list" : Help.IssueLine(issue);
+            Report("a newer update that needs the original game says on the list, in a few words, to add the original game's file",
+                line == "'update_same_v2.nsp' needs the original game: add its file.", line);
+            Report("and in full, behind it, to give the original game along with it",
                 issue is not null && issue.Message.EndsWith("doesn't have. Give the original game along with it, and they're compressed together", StringComparison.Ordinal)
                 && issue.Message.Contains("needs parts of the original game that the compressed game", StringComparison.Ordinal),
                 string.Join(" / ", snapshot.Issues.Select(i => i.Message)));

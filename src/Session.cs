@@ -2145,7 +2145,7 @@ internal sealed class Session : IUiSink, IDisposable
                 if (!CompressingLocked() && NothingToGainRepacked(row) && !PickedOnItsOwnLocked(row))
                     row = row with { Selected = false, BelowMinimum = "nothing to gain: no update to make part of it" };
                 if (previous.TryGetValue(key, out var known))
-                    row = known with { Name = row.Name, Detail = row.Detail, ShortDetail = row.ShortDetail, InputBytes = row.InputBytes, PackedBytes = row.PackedBytes, Files = paths, Originals = originals, Icon = row.Icon, Notes = rowNotes, AlreadyCompressed = compressed, DlcWithoutFile = withoutFile, DlcNotInFile = copy, Smaller = row.Smaller, ByMakers = byMakers };
+                    row = known with { Name = row.Name, Detail = row.Detail, ShortDetail = row.ShortDetail, InputBytes = row.InputBytes, PackedBytes = row.PackedBytes, HasUpdate = row.HasUpdate, Files = paths, Originals = originals, Icon = row.Icon, Notes = rowNotes, AlreadyCompressed = compressed, DlcWithoutFile = withoutFile, DlcNotInFile = copy, Smaller = row.Smaller, ByMakers = byMakers };
                 else
                     row = WithKeptTickLocked(row);
                 _rows.Add(row);

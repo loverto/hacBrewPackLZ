@@ -100,6 +100,17 @@ internal static class Help
             : whereItSays is null ? "Something went wrong." : $"Something went wrong. {whereItSays}";
     }
 
+    /// <summary>What a file that can't be used says on the list. An update that needs parts of the original game a compressed copy doesn't
+    /// have says so in a few words, with what to do: its full reason stays on the command line, in a report and in the line's details. Anything
+    /// else is said as it is.</summary>
+    public static string IssueLine(InputIssue issue)
+    {
+        string said = issue.Message;
+        int needs = said.IndexOf(") needs parts of the original game that the compressed game in '", StringComparison.Ordinal);
+        int name = needs < 0 ? -1 : said.LastIndexOf("' (v", needs, StringComparison.Ordinal);
+        return name > 0 && said.EndsWith(TitleSet.GiveOriginal, StringComparison.Ordinal) ? $"{said[..(name + 1)]} needs the original game: add its file." : said;
+    }
+
     /// <summary>The game itself can't be done as it is: it's damaged, an update isn't for it, or the keys or its ticket can't open it, so it loses
     /// its tick, whoever gave it. Trouble with the disk, the room or memory may go another way next time. As cantBeUsed on the Switch.</summary>
     public static bool CantBeUsed(string failure)
