@@ -2,6 +2,13 @@
 
 Newest first. Each release's page on [GitLab](https://gitlab.com/ismaellozanoperezserrano/hacbrewpacklz/-/releases) has its downloads.
 
+## 1.5.7, 2026-12-02
+
+- **Ticks stay yours:** once you tick or untick a game yourself, the app stops ticking games on that list by itself, and games that turn up later come in unticked. **Worth it only** hands ticking back to the app: Y on the Switch, as before, and now the arrow beside the tick box at the top of the list in the Windows app, T on the home screen and the tick button on Android.
+- When a job compresses a game together with its update, the app says first that a later update may need the original game, so keep its file. If a later update can't go in, its row now also says what to do.
+- Switch fixes: with Game and DLC in one file off, a damaged DLC is remembered too, so its file isn't written and deleted again after each launch; saving only a DLC's file beside a game's copy counts only the DLC's room; with **Once a file is installed** set to Delete it, a file holding several games' updates is deleted only once everything in it is installed.
+- Windows app, home screen and Android fixes: Remove takes off a game listed as its compressed copy, which used to come back; a game Check finds damaged still says so back on the list.
+
 ## 1.5.6, 2026-11-28
 
 - Switch: when the system stops letting the app reach the SD card partway through (2001-0123), the app opens the card again and carries on, where before nothing more could be saved until it was opened again. If that doesn't work either, the message about what couldn't be saved says the SD card stopped answering, and Report a problem still sends what the app did up to then.
