@@ -13,7 +13,9 @@ void randomBytes(void* out, size_t size);
 class File {
 public:
     /// Sized is Create for a file that's most likely not there yet and whose size is known, given as the hint, which takes the card a good deal less work.
-    enum class Mode { Read, Create, Sized, Update };
+    /// Exclusive creates a new file or throws Exists on a name collision, without truncating the old one.
+    enum class Mode { Read, Create, Sized, Update, Exclusive };
+    struct Exists : ToolError { using ToolError::ToolError; };
 
     File() = default;
     File(const std::string& path, Mode mode, i64 sizeHint = 0);

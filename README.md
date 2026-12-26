@@ -1,5 +1,11 @@
 # hacBrewPackLZ
 
+> **Unofficial Switch service preview · 1.5.7 r4.** This fork adds an optional
+> [local install service](store-service/README.md), twelve Switch interface
+> languages and a [package handoff](switch/UPDATE_HANDOFF.md). See the service
+> guide for compatibility, offline builds and tests. The badges, downloads and
+> automatic updates below refer to [upstream hacBrewPackLZ](https://gitlab.com/ismaellozanoperezserrano/hacbrewpacklz).
+
 [![Newest release](https://gitlab.com/ismaellozanoperezserrano/hacbrewpacklz/-/badges/release.svg)](https://gitlab.com/ismaellozanoperezserrano/hacbrewpacklz/-/releases) [![Build](https://gitlab.com/ismaellozanoperezserrano/hacbrewpacklz/badges/main/pipeline.svg)](https://gitlab.com/ismaellozanoperezserrano/hacbrewpacklz/-/pipelines)
 
 Makes Switch games smaller. It rebuilds NSP, NSZ, XCI and XCZ files as NSPs whose game data is **LZ4 compressed**, using the compression the console's firmware reads by itself, so games play as normal with nothing to unpack. It can also merge a game with its update, extract games to folders, and tell you how much each one would save before you start.

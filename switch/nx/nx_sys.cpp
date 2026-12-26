@@ -321,8 +321,11 @@ File::File(const std::string& path, Mode mode, i64 sizeHint) {
         impl->path = path;
         impl->usb = true;
         mutexInit(&impl->position);
-        int flags = mode == Mode::Read ? O_RDONLY : mode == Mode::Create || mode == Mode::Sized ? O_RDWR | O_CREAT | O_TRUNC : O_RDWR;
+        int flags = mode == Mode::Exclusive ? O_RDWR | O_CREAT | O_EXCL :
+                    mode == Mode::Read ? O_RDONLY : mode == Mode::Create || mode == Mode::Sized ? O_RDWR | O_CREAT | O_TRUNC : O_RDWR;
         impl->descriptor = open(path.c_str(), flags, 0666);
+        if (impl->descriptor < 0 && mode == Mode::Exclusive && errno == EEXIST)
+            throw Exists(format("File already exists: %s", path.c_str()));
         if (impl->descriptor < 0)
             throw ToolError(format("Couldn't open '%s' (%s)", path.c_str(), strerror(errno)));
         _impl = impl.release();
@@ -331,9 +334,12 @@ File::File(const std::string& path, Mode mode, i64 sizeHint) {
 
     // The card for each request, as it can be on a new link by the next one (askCard).
     Result rc;
-    if (mode == Mode::Create) {
-        askCard(path, "delete file", [&] { return fsFsDeleteFile(sdCard(), inner(path)); });
+    if (mode == Mode::Create || mode == Mode::Exclusive) {
+        if (mode == Mode::Create)
+            askCard(path, "delete file", [&] { return fsFsDeleteFile(sdCard(), inner(path)); });
         rc = askCard(path, "create file", [&] { return fsFsCreateFile(sdCard(), inner(path), 0, sizeHint >= LargestPlainFile ? FsCreateOption_BigFile : 0); });
+        if (mode == Mode::Exclusive && rc == 0x402) // FS PathAlreadyExists (2002-0002)
+            throw Exists(format("File already exists: %s", path.c_str()));
         if (R_FAILED(rc))
             fail(rc, format("Couldn't create '%s' (%s)", path.c_str(), codeOf(rc).c_str()));
     } else if (mode == Mode::Sized) {

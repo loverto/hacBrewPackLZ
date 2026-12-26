@@ -1,8 +1,10 @@
+#include "ui_i18n.h"
 // The two lists: the games installed on the console, and the games in files and folders wherever they're looked for. How each comes up,
 // what goes on it, what's done and what's hidden, and the order it's in.
 #include "app_internal.h"
 
 #include "../core/remote.h"
+#include "../core/crypto.h"
 
 namespace hbp {
 
@@ -92,25 +94,27 @@ ArchivePtr App::archiveFor(const std::string& path) {
     if (!isCardPath(path))
         return std::make_shared<FileArchive>(path);
     if (!_console)
-        throw ToolError("There's no console to read the game card through");
+        throw ToolError(uiText(TextId::m_there_s_no_console_to_read_the_game_card_through));
     InstalledGame game = cardGame(strtoull(path.c_str() + strlen("gamecard:"), nullptr, 16));
     bool readable = std::any_of(game.metas.begin(), game.metas.end(), [](const InstalledMeta& meta) { return !meta.contents.empty(); });
     if (!readable)
-        throw ToolError("The game card couldn't be read. Is it still in?");
+        throw ToolError(uiText(TextId::m_the_game_card_couldn_t_be_read_is_it_still_in));
     return std::make_shared<CardArchive>(*_console, game, path);
 }
 
 /// Where a game file is, to say so on the list when it looks in more than one place.
-std::string App::whereIs(const std::string& path) {
+std::string App::whereIs(const std::string& path, bool inSentence) {
     if (isCardPath(path))
-        return "On the game card";
+        return uiText(inSentence ? TextId::m_list_loc_card : TextId::m_the_game_card);
     if (remote::isRemote(path)) {
         std::string id = path.substr(3, path.find('/') == std::string::npos ? std::string::npos : path.find('/') - 3);
-        return id == "USB" ? "On the PC on the cable" : "On " + id;
+        return id == "USB" ? uiText(inSentence ? TextId::m_on_the_pc_on_the_cable : TextId::m_detail_loc_usb_pc)
+                           : inSentence ? uiFormat(TextId::m_list_loc_named, {{"location", uiArg(id)}}) : id;
     }
     for (auto& drive : _drives) {
         if (startsWithNoCase(path, drive.root))
-            return drive.isUsb ? "On " + drive.name : "On the SD card";
+            return drive.isUsb ? (inSentence ? uiFormat(TextId::m_list_loc_named, {{"location", uiArg(drive.name)}}) : drive.name)
+                               : uiText(inSentence ? TextId::m_list_loc_sd : TextId::m_sd_card);
     }
     return "";
 }
@@ -300,6 +304,17 @@ App::Row App::rowFor(const InstalledGame& game) {
     return row;
 }
 
+// Render after language selection; the installed-list cache stores only the underlying game fields.
+std::string App::installedRowDetail(const Row& row) {
+    std::string version = row.version.empty()
+        ? (row.hasUpdate ? uiText(TextId::m_with_its_update) : "")
+        : uiFormat(row.hasUpdate ? TextId::m_list_version_with_update : TextId::m_list_version, {{"version", uiArg(row.version)}});
+    const char* location = row.storage == Storage::Nand ? uiText(TextId::m_list_loc_console)
+                           : row.storage == Storage::Sd ? uiText(TextId::m_list_loc_sd) : "";
+    std::string dlc = row.installedDlcCount > 0 ? uiFormat(TextId::m_list_dlc_count, {{"count", uiArg(row.installedDlcCount)}}) : "";
+    return joined({version, dlc, location}, Dot);
+}
+
 /// Everything about a row that comes from what's installed, rather than from what the game calls itself.
 void App::applyContents(Row& row, const InstalledGame& game) {
     row.now = game.totalBytes();
@@ -329,15 +344,13 @@ void App::applyContents(Row& row, const InstalledGame& game) {
     row.hasUpdate = hasUpdate;
     row.hasDlc = dlc > 0;
 
-    std::string version = row.version.empty() ? "" : "Version " + row.version;
-    if (hasUpdate)
-        version += version.empty() ? "With its update" : " with its update";
-    row.detail = joined({version, dlc == 0 ? "" : format("%d DLC", dlc), row.storage == Storage::Nand ? "On the console" : row.storage == Storage::Sd ? "On the SD card" : ""}, Dot);
+    row.installedDlcCount = dlc;
+    row.detail = installedRowDetail(row);
 
     if (row.blocked.empty() && !hasBase)
-        row.blocked = "Its base game isn't installed, so it can't be rebuilt";
+        row.blocked = uiText(TextId::m_its_base_game_isn_t_installed_so_it_can_t_be_rebuilt);
     if (row.blocked.empty() && row.storage == Storage::GameCard)
-        row.blocked = "It's on the game card: install it from Game files";
+        row.blocked = uiText(TextId::m_it_s_on_the_game_card_install_it_from_game_files);
 }
 
 /// Why a game asks for an update before it starts is something the console keeps to itself, so the log says, once each time the app opens:
@@ -592,7 +605,7 @@ App::FoundGames App::lookForGames(const std::vector<std::string>& roots) {
     int left = 0;
     std::vector<std::string> level;
     for (auto& root : roots) {
-        if (sys::isDirectory(root) && std::find(level.begin(), level.end(), root) == level.end())
+        if (!isWithinAny(root, {handoff::Inbox}) && sys::isDirectory(root) && std::find(level.begin(), level.end(), root) == level.end())
             level.push_back(root);
         else if (sys::folderPresence(root) == sys::Presence::CantTell)
             found.turnedDown = true;
@@ -745,6 +758,332 @@ App::IndexedFile App::readIndexEntry(const std::string& path, i64 size, bool ext
     if (!entry.problem.empty())
         logLine(path + ": " + entry.problem);
     return entry;
+}
+
+// The handoff folder is not part of ordinary game discovery. A package enters the regular update path only after review.
+void App::verifyHandoffPayload(const std::string& path, const handoff::Request& request) {
+    sys::File file(path, sys::File::Mode::Read);
+    if (file.size() != request.size)
+        throw ToolError(uiText(TextId::m_handoff_size));
+    Sha256 hash;
+    Bytes buffer(256 * 1024);
+    for (i64 at = 0; at < request.size;) {
+        checkStop();
+        size_t n = static_cast<size_t>(std::min<i64>(static_cast<i64>(buffer.size()), request.size - at));
+        file.read(at, buffer.data(), n);
+        hash.update(buffer.data(), n);
+        at += n;
+    }
+    std::array<u8, 32> actual{};
+    hash.finish(actual.data());
+    if (file.size() != request.size || actual != request.sha256)
+        throw ToolError(uiText(TextId::m_handoff_checksum));
+}
+
+Storage App::handoffStorage(const handoff::Request& request) {
+    if (!_console || !_settings.compress || !_platform.firmwareReadsCompression())
+        throw ToolError(uiText(TextId::m_handoff_compression));
+    InstalledGame game = _console->describe(request.application);
+    if (!game.blocked.empty())
+        throw ToolError(game.blocked);
+    Storage base = Storage::None;
+    u32 newest = 0;
+    for (const auto& meta : game.metas) {
+        if (meta.contents.empty())
+            continue;
+        if (meta.key.type == Cnmt::MetaApplication) {
+            if (meta.key.id != request.application || (meta.storage != Storage::Sd && meta.storage != Storage::Nand) || base != Storage::None)
+                throw ToolError(uiText(TextId::m_handoff_ambiguous));
+            base = meta.storage;
+        }
+        if (meta.key.type == Cnmt::MetaApplication || meta.key.type == Cnmt::MetaPatch)
+            newest = std::max(newest, meta.key.version);
+    }
+    if (base == Storage::None)
+        throw ToolError(uiText(TextId::m_handoff_missing));
+    if (request.version <= newest)
+        throw ToolError(uiText(TextId::m_handoff_older));
+    return base;
+}
+
+void App::checkHandoffJob(const Row& row) {
+    const auto& request = *row.handoffRequest;
+    if (handoffStorage(request) != row.storage)
+        throw ToolError(uiText(TextId::m_handoff_moved));
+    // Don't reuse an archive cached by the list or a previous review.
+    closeOpenJob();
+    OpenedJob opened = openJobOverInstalled(row);
+    if (!opened.job->update || opened.job->main->meta.titleId != request.application ||
+        opened.job->update->meta.type != Cnmt::MetaPatch ||
+        !request.samePatch(opened.job->update->meta.linkedId(), opened.job->update->meta.version))
+        throw ToolError(uiText(TextId::m_handoff_changed));
+    checkUpdateFits(*opened.job, false);
+}
+
+App::Row App::readUpdateHandoff(std::string token) {
+    if (token.empty()) {
+        bool refused = false;
+        auto entries = sys::list(handoff::Inbox, false, &refused);
+        if (refused)
+            throw ToolError(uiText(TextId::m_handoff_inbox));
+        for (const auto& entry : entries) {
+            if (!entry.isDirectory || !handoff::validToken(entry.name))
+                continue;
+            const std::string folder = std::string(handoff::Inbox) + "/" + entry.name;
+            if (sys::presence(folder + "/request.done.txt") == sys::Presence::There || sys::fileSize(folder + "/request.txt") <= 0)
+                continue;
+            if (!token.empty())
+                throw ToolError(uiText(TextId::m_handoff_multiple));
+            token = entry.name;
+        }
+        if (token.empty())
+            throw ToolError(uiText(TextId::m_handoff_none));
+    }
+    if (!handoff::validToken(token))
+        throw ToolError(uiText(TextId::m_handoff_invalid));
+    std::string folder = std::string(handoff::Inbox) + "/" + token;
+    if (sys::presence(folder + "/request.done.txt") != sys::Presence::Missing)
+        throw ToolError(uiText(TextId::m_handoff_done));
+    sys::File manifest(folder + "/request.txt", sys::File::Mode::Read);
+    const i64 size = manifest.size();
+    if (size <= 0 || size > (i64)hbp_bundle::maxBytes)
+        throw ToolError(uiText(TextId::m_handoff_invalid));
+    std::string fields((size_t)size, '\0');
+    manifest.read(0, fields.data(), fields.size());
+    manifest.close();
+    if (auto bundle = hbp_bundle::parse(fields))
+        return readBundleHandoff(folder,std::move(*bundle));
+    auto request = handoff::parse(fields);
+    if (!request)
+        throw ToolError(uiText(TextId::m_handoff_invalid));
+    Storage storage = handoffStorage(*request);
+    std::string path = folder + "/" + std::string(request->basename);
+    verifyHandoffPayload(path, *request);
+    IndexedFile file = readIndexEntry(path, request->size, false);
+    if (!file.problem.empty())
+        throw ToolError(file.problem);
+    if (file.titles.size() != 1 || file.titles.front().type != Cnmt::MetaPatch ||
+        !request->samePatch(file.titles.front().linked, file.titles.front().version))
+        throw ToolError(uiText(TextId::m_handoff_only));
+    Row row;
+    {
+        sys::Lock lock(_mutex);
+        auto installed = std::find_if(_rows.begin(), _rows.end(), [&](const Row& candidate) {
+            return candidate.tab == TabInstalled && candidate.ready && candidate.application == request->application;
+        });
+        if (installed == _rows.end() || !installed->blocked.empty() || installed->gameVersion >= request->version)
+            throw ToolError(uiText(TextId::m_handoff_refresh));
+        row = rowForUpdate(IndexedCopy{&path, &file, &file.titles.front()}, *installed);
+    }
+    row.handoffRequest = *request;
+    row.storage = storage;
+    row.ready = true;
+    row.ticked = false;  // Scope the later confirmation to this row only.
+    checkHandoffJob(row);
+    closeOpenJob();
+    return row;
+}
+
+void App::finishHandoff(const Row& row) {
+    const auto& request = *row.handoffRequest;
+    // A receipt means the replacement registered the new version in the base itself, not just a loose patch.
+    InstalledGame game = _console->describe(request.application);
+    bool merged = std::any_of(game.metas.begin(), game.metas.end(), [&](const InstalledMeta& meta) {
+        return meta.key.type == Cnmt::MetaApplication && request.samePatch(meta.key.id, meta.key.version) && meta.storage == row.storage && !meta.contents.empty();
+    });
+    if (!merged)
+        throw ToolError(uiText(TextId::m_handoff_verify));
+    const std::string folder = row.updateFile.substr(0, row.updateFile.find_last_of('/'));
+    const std::string receipt = folder + "/request.done.txt";
+    if (sys::presence(receipt) != sys::Presence::Missing)
+        throw ToolError(uiText(TextId::m_handoff_receipt));
+    sys::renameFile(folder + "/request.txt", receipt);
+    sys::commit(receipt);
+}
+
+static handoff::Request bundleDigest(const hbp_bundle::Entry& entry) {
+    handoff::Request digest;
+    digest.size=entry.size;
+    for(size_t i=0;i<digest.sha256.size();++i) {
+        unsigned int byte=0;
+        auto p=entry.sha.data()+i*2;
+        std::from_chars(p,p+2,byte,16);
+        digest.sha256[i]=static_cast<u8>(byte);
+    }
+    return digest;
+}
+
+Storage App::bundleStorage(u64 app, u32& version) {
+    if (!_console || !_settings.compress || !_platform.firmwareReadsCompression())
+        throw ToolError(uiText(TextId::m_handoff_compression));
+    auto game=_console->describe(app);
+    if (!game.blocked.empty()) throw ToolError(game.blocked);
+    Storage storage=Storage::None;
+    version=0;
+    for (auto& meta:game.metas) {
+        if(meta.contents.empty()) continue;
+        if(meta.key.type==Cnmt::MetaApplication) {
+            if(meta.key.id!=app || storage!=Storage::None ||
+               (meta.storage!=Storage::Nand && meta.storage!=Storage::Sd))
+                throw ToolError(uiText(TextId::m_handoff_ambiguous));
+            storage=meta.storage;
+        }
+        if(meta.key.type==Cnmt::MetaApplication || meta.key.type==Cnmt::MetaPatch)
+            version=std::max(version,meta.key.version);
+    }
+    return storage;
+}
+
+App::Row App::readBundleHandoff(const std::string& folder,hbp_bundle::Request request) {
+    u32 current=0;
+    Storage storage=bundleStorage(request.app,current);
+    std::vector<std::string> paths;
+    std::vector<IndexedFile> files;
+    for (const auto& entry:request.entries) {
+        paths.push_back(folder+"/"+entry.basename);
+        verifyHandoffPayload(paths.back(),bundleDigest(entry));
+        files.push_back(readIndexEntry(paths.back(),entry.size,false));
+        if (!files.back().problem.empty()) throw ToolError(files.back().problem);
+        if (files.back().titles.empty()) throw ToolError(uiText(TextId::m_handoff_invalid));
+    }
+    IndexedCopy base, update;
+    std::vector<IndexedCopy> patches;
+    std::map<u64,IndexedCopy> dlc;
+    for(size_t i=0;i<files.size();++i) {
+        for(const auto& title:files[i].titles) {
+            IndexedCopy copy{&paths[i],&files[i],&title};
+            if(title.type==Cnmt::MetaApplication && title.id==request.app) {
+                if(base.title) throw ToolError(uiText(TextId::m_handoff_ambiguous));
+                base=copy;
+            } else if(title.type==Cnmt::MetaPatch && title.linked==request.app && title.id==request.app+0x800) {
+                if(std::any_of(patches.begin(),patches.end(),[&](const auto& patch){return patch.title->version==title.version;}))
+                    throw ToolError(uiText(TextId::m_handoff_ambiguous));
+                patches.push_back(copy);
+                if(!update.title || update.title->version<title.version) update=copy;
+            } else if(title.type==Cnmt::MetaAddOnContent && title.linked==request.app) {
+                auto& pick=dlc[title.id];
+                if(pick.title && pick.title->version==title.version)
+                    throw ToolError(uiText(TextId::m_handoff_ambiguous));
+                if(!pick.title || pick.title->version<title.version) pick=copy;
+            } else {
+                throw ToolError(uiText(TextId::m_handoff_changed));
+            }
+        }
+    }
+    if(!base.title && storage==Storage::None) throw ToolError(uiText(TextId::m_handoff_missing));
+    if(base.title && update.title && update.title->version<base.title->version)
+        throw ToolError(uiText(TextId::m_handoff_older));
+    std::vector<IndexedCopy> addons;
+    for(const auto& pair:dlc) addons.push_back(pair.second);
+    Row row;
+    if(base.title) {
+        row=rowForGame(base,update.title?&update:nullptr,addons,{},false,0);
+    } else if(update.title && update.title->version>current) {
+        sys::Lock lock(_mutex);
+        auto installed=std::find_if(_rows.begin(),_rows.end(),[&](const Row& x) {
+            return x.tab==TabInstalled && x.ready && x.application==request.app;
+        });
+        if(installed==_rows.end() || !installed->blocked.empty())
+            throw ToolError(uiText(TextId::m_handoff_refresh));
+        row=rowForUpdate(update,*installed);
+        for(const auto& addon:addons) {
+            row.dlcFiles.push_back(*addon.path);
+            row.dlcIds.push_back(addon.title->id);
+            row.now+=addon.title->bytes;
+            row.solidBytes=std::max(row.solidBytes,addon.title->solidBytes);
+        }
+    } else {
+        if(update.title && update.title->version<current) throw ToolError(uiText(TextId::m_handoff_older));
+        if(addons.empty()) throw ToolError(uiText(TextId::m_handoff_older));
+        row=rowForGame(addons.front(),nullptr,{addons.begin()+1,addons.end()},{},false,0);
+        row.gameVersion=current;
+    }
+    if(!row.blocked.empty()) throw ToolError(row.blocked);
+    if(base.title || row.overInstalled) {
+        for(const auto& patch:patches) {
+            if(*patch.path!=row.updateFile &&
+               std::find(row.otherUpdates.begin(),row.otherUpdates.end(),*patch.path)==row.otherUpdates.end())
+                row.otherUpdates.push_back(*patch.path);
+        }
+    }
+    for(const auto& addon:addons) row.handoffDlc.emplace_back(addon.title->id,addon.title->version);
+    row.handoffBase=base.title || row.overInstalled;
+    row.handoffBundle=std::move(request);
+    row.handoffFolder=folder;
+    row.storage=storage==Storage::None ? installTarget() : storage;
+    row.ready=true;
+    row.ticked=false;
+    row.key=folder+"/request.txt";
+    checkBundleHandoff(row,false);
+    closeOpenJob();
+    return row;
+}
+
+void App::checkBundleHandoff(const Row& row,bool rehash) {
+    const auto& request=*row.handoffBundle;
+    if(rehash) {
+        for(const auto& entry:request.entries)
+            verifyHandoffPayload(row.handoffFolder+"/"+entry.basename,bundleDigest(entry));
+    }
+    u32 current=0;
+    Storage storage=bundleStorage(request.app,current);
+    if (storage==Storage::None && !row.handoffBase)
+        throw ToolError(uiText(TextId::m_handoff_missing));
+    if (storage!=Storage::None && storage!=row.storage)
+        throw ToolError(uiText(TextId::m_handoff_moved));
+    if (row.handoffBase && (current>row.gameVersion || (row.overInstalled && current>=row.gameVersion)))
+        throw ToolError(uiText(TextId::m_handoff_older));
+    closeOpenJob();
+    auto opened=openJobs(row);
+    if (opened.jobs.size()!=row.handoffDlc.size()+(row.handoffBase?1u:0u))
+        throw ToolError(uiText(TextId::m_handoff_changed));
+    const u32 targetVersion=row.handoffBase?row.gameVersion:current;
+    // Check every selected DLC before starting any replacement, not part way through the batch.
+    const auto installed = _console->describe(request.app);
+    for(const auto& addon:row.handoffDlc) {
+        for(const auto& meta:installed.metas) {
+            if(meta.key.type==Cnmt::MetaAddOnContent && meta.key.id==addon.first && meta.key.version>addon.second)
+                throw ToolError(uiText(TextId::m_handoff_older));
+        }
+    }
+
+    for(const auto* job:opened.jobs) {
+        const auto& meta=job->main->meta;
+        if(job->isBaseGame()) {
+            const u32 version=job->update?std::max(meta.version,job->update->meta.version):meta.version;
+            if(!row.handoffBase || meta.titleId!=request.app || version!=row.gameVersion ||
+               (!row.updateFile.empty() && (!job->update || job->update->archive->path()!=row.updateFile)))
+                throw ToolError(uiText(TextId::m_handoff_changed));
+            checkUpdateFits(*job,false);
+        } else {
+            if(meta.type!=Cnmt::MetaAddOnContent || meta.linkedId()!=request.app ||
+               std::find(row.handoffDlc.begin(),row.handoffDlc.end(),std::make_pair(meta.titleId,meta.version))==row.handoffDlc.end())
+                throw ToolError(uiText(TextId::m_handoff_changed));
+            // AddOnContent extended header: u64 application ID, then u32 required application version.
+            if(meta.extendedHeaderSize>=12 && meta.raw.size()>=0x2c && rd32(&meta.raw[0x28])>targetVersion)
+                throw ToolError(uiText(TextId::m_handoff_dlc_dependency));
+        }
+    }
+}
+
+void App::finishBundleHandoff(const Row& row) {
+    auto game=_console->describe(row.application);
+    auto exists=[&](u8 type,u64 id,u32 version){
+        return std::any_of(game.metas.begin(),game.metas.end(),[&](const auto& meta){
+            return meta.key.type==type && meta.key.id==id && meta.key.version==version &&
+                meta.storage==row.storage && !meta.contents.empty();
+        });
+    };
+    if(row.handoffBase && !exists(Cnmt::MetaApplication,row.application,row.gameVersion))
+        throw ToolError(uiText(TextId::m_handoff_verify));
+    for(const auto& addon:row.handoffDlc)
+        if(!exists(Cnmt::MetaAddOnContent,addon.first,addon.second))
+            throw ToolError(uiText(TextId::m_handoff_verify));
+    auto receipt=row.handoffFolder+"/request.done.txt";
+    if(sys::presence(receipt)!=sys::Presence::Missing)
+        throw ToolError(uiText(TextId::m_handoff_receipt));
+    sys::renameFile(row.handoffFolder+"/request.txt",receipt);
+    sys::commit(receipt);
 }
 
 static std::vector<std::string> splitOn(const std::string& text, char separator) {
@@ -1003,8 +1342,8 @@ void App::logWhatsDoneLocked() {
         for (auto& installed : _rows) {
             if (installed.tab == TabInstalled && installed.application == row.application) {
                 logLine(format("%s: the file is v%u (%s), the installed game v%u (%s), %s%s, so the file %s", row.name.c_str(), row.gameVersion, row.version.c_str(), installed.gameVersion, installed.version.c_str(),
-                               isCompressed(installed) ? "compressed" : installed.hasEstimate ? "not compressed" : "not analyzed yet", installed.ready ? "" : ", not looked at yet",
-                               isDoneLocked(row) ? "is done" : "is still to do"));
+                               isCompressed(installed) ? "compressed" : installed.hasEstimate ? uiText(TextId::m_not_compressed) : uiText(TextId::m_not_analyzed_yet_88fa31c), installed.ready ? "" : uiText(TextId::m_not_looked_at_yet),
+                               isDoneLocked(row) ? uiText(TextId::m_is_done) : uiText(TextId::m_is_still_to_do)));
                 break;
             }
         }
@@ -1098,7 +1437,7 @@ std::vector<App::Row> App::rowsFromIndexLocked(const std::vector<std::string>& p
         for (auto& title : file.titles) {
             if (inFolders.count(title.id) || inFolders.count(title.linked)) {
                 if (!madeFromFolders.count(title.id))
-                    alsoAsFiles[title.type == Cnmt::MetaApplication ? title.id : title.linked].push_back("It's also in '" + fileNameOf(path) + "'");
+                    alsoAsFiles[title.type == Cnmt::MetaApplication ? title.id : title.linked].push_back(uiText(TextId::m_it_s_also_in) + fileNameOf(path) + "'");
                 continue;
             }
             IndexedCopy copy{&path, &file, &title};
@@ -1183,7 +1522,7 @@ std::vector<App::Row> App::rowsFromIndexLocked(const std::vector<std::string>& p
                 if (candidate.title->linked == application)
                     updatesFor.push_back(candidate);
             }
-            compressed = chooseCopy(basesOf[application], updatesFor, "base game", notes, main, update, holdsAll, !withoutFile.empty());
+            compressed = chooseCopy(basesOf[application], updatesFor, uiText(TextId::m_base_game), notes, main, update, holdsAll, !withoutFile.empty());
         }
         std::vector<IndexedCopy> chosenDlcs;
         for (auto& dlc : dlcsHere) {
@@ -1288,7 +1627,7 @@ App::Row App::rowForUpdate(const IndexedCopy& update, const Row& installed) {
     row.solidBytes = title.solidBytes;
     row.fingerprint = format("%lld+%s", (long long)title.bytes, installed.fingerprint.c_str());
     row.name = !title.name.empty() ? title.name : installed.name;
-    row.detail = joined({format("Update v%u for the installed game", title.version), whereIs(*update.path), fileNameOf(*update.path)}, Dot);
+    row.detail = joined({uiFormat(TextId::m_update_v_u_for_the_installed_game, {{"arg1", uiArg(title.version)}}), whereIs(*update.path), fileNameOf(*update.path)}, Dot);
     row.tile = tileColor(row.name);
     // What the game would take up with the update installed beside it, as it normally would be.
     row.now = installed.now + title.bytes;
@@ -1297,7 +1636,7 @@ App::Row App::rowForUpdate(const IndexedCopy& update, const Row& installed) {
     row.gameVersion = title.version;
     row.version = !title.displayVersion.empty() ? title.displayVersion : installed.version;
     row.icon = title.icon ? title.icon : installed.icon;
-    row.notes.push_back("This is an update for the game that's installed. Installing it makes it part of the game, compressed, in place of what's there now, without the original game's file.");
+    row.notes.push_back(uiText(TextId::m_this_is_an_update_for_the_game_that_s_installed_installing_it));
     return row;
 }
 
@@ -1330,8 +1669,8 @@ App::IndexedCopy App::newestCopy(std::vector<IndexedCopy> copies, const char* ki
     });
     for (size_t i = 1; i < copies.size(); i++) {
         std::string where = fileNameOf(*copies[i].path);
-        notes.push_back(copies[i].title->version == copies[0].title->version ? format("Another copy of this %s is in '%s'", kind, where.c_str())
-                                                                             : format("An older %s, v%u, is in '%s'", kind, copies[i].title->version, where.c_str()));
+        notes.push_back(copies[i].title->version == copies[0].title->version ? uiFormat(TextId::m_another_copy_of_this_s_is_in_s, {{"arg1", uiArg(kind)} , {"arg2", uiArg(where.c_str())}})
+                                                                             : uiFormat(TextId::m_an_older_s_v_u_is_in_s, {{"arg1", uiArg(kind)} , {"arg2", uiArg(copies[i].title->version)} , {"arg3", uiArg(where.c_str())}}));
     }
     return copies[0];
 }
@@ -1370,7 +1709,7 @@ bool App::chooseCopy(const std::vector<IndexedCopy>& all, const std::vector<Inde
             if (goesWith)
                 update = candidate;
             else
-                notes.push_back(format("Its update v%u in '%s' was left aside, as the base game is already v%u", candidate.title->version, fileNameOf(*candidate.path).c_str(), main.title->version));
+                notes.push_back(uiFormat(TextId::m_its_update_v_u_in_s_was_left_aside_as_the_base_game_is_already, {{"arg1", uiArg(candidate.title->version)} , {"arg2", uiArg(fileNameOf(*candidate.path).c_str())} , {"arg3", uiArg(main.title->version)}}));
         }
         madeFrom = std::max(main.title->version, update.title ? update.title->version : 0u);
     }
@@ -1392,10 +1731,10 @@ bool App::chooseCopy(const std::vector<IndexedCopy>& all, const std::vector<Inde
     bool givesWay = holdsAll && dlcWithoutFile && !compressed.empty() && compressed[0].title->type == Cnmt::MetaApplication && !holds(compressed[0]);
     if (!compressed.empty() && (originals.empty() || compressed[0].title->version > madeFrom || (compressed[0].title->version == madeFrom && !givesWay))) {
         for (size_t i = 1; i < compressed.size(); i++)
-            notes.push_back(format("Another compressed copy, v%u, is in '%s'", compressed[i].title->version, fileNameOf(*compressed[i].path).c_str()));
+            notes.push_back(uiFormat(TextId::m_another_compressed_copy_v_u_is_in_s, {{"arg1", uiArg(compressed[i].title->version)} , {"arg2", uiArg(fileNameOf(*compressed[i].path).c_str())}}));
         if (!originals.empty()) {
             std::string from = "'" + fileNameOf(*main.path) + "'" + (update.title ? " and '" + fileNameOf(*update.path) + "'" : std::string());
-            notes.insert(notes.begin(), "Compressed from " + from + (update.title ? ", which are here too" : ", which is here too"));
+            notes.insert(notes.begin(), "Compressed from " + from + (update.title ? uiText(TextId::m_which_are_here_too) : uiText(TextId::m_which_is_here_too)));
         }
         main = compressed[0];
         update = IndexedCopy();
@@ -1403,8 +1742,8 @@ bool App::chooseCopy(const std::vector<IndexedCopy>& all, const std::vector<Inde
     }
     for (auto& older : compressed) {
         notes.push_back(older.title->version < madeFrom
-                            ? format("An older compressed copy, v%u, is in '%s'. Compressing again makes one of v%u", older.title->version, fileNameOf(*older.path).c_str(), madeFrom)
-                            : format("A compressed copy without all its DLC is in '%s'. Compressing again makes one that holds them", fileNameOf(*older.path).c_str()));
+                            ? uiFormat(TextId::m_an_older_compressed_copy_v_u_is_in_s_compressing_again_makes_o, {{"arg1", uiArg(older.title->version)} , {"arg2", uiArg(fileNameOf(*older.path).c_str())} , {"arg3", uiArg(madeFrom)}})
+                            : uiFormat(TextId::m_a_compressed_copy_without_all_its_dlc_is_in_s_compressing_agai, {{"arg1", uiArg(fileNameOf(*older.path).c_str())}}));
     }
     return false;
 }
@@ -1460,15 +1799,15 @@ App::Row App::rowForGame(const IndexedCopy& main, const IndexedCopy* update, con
         dlcName.pop_back();
     dlcName += " (DLC)";
     row.name = update && !update->title->name.empty() ? update->title->name : !title.name.empty() ? title.name : isBase ? fileName : dlcName;
-    std::string what = !isBase ? format("DLC v%u", title.version)
-                     : compressed || title.madeHere ? format("compressed, v%u", title.version)
-                     : update ? format("base v%u + update v%u", title.version, update->title->version)
-                              : format("base v%u", title.version);
+    std::string what = !isBase ? uiFormat(TextId::m_files_dlc_version, {{"version", uiArg(title.version)}})
+                     : compressed || title.madeHere ? uiFormat(TextId::m_compressed_v_u, {{"arg1", uiArg(title.version)}})
+                     : update ? uiFormat(TextId::m_base_v_u_update_v_u, {{"arg1", uiArg(title.version)} , {"arg2", uiArg(update->title->version)}})
+                              : uiFormat(TextId::m_files_base_version, {{"version", uiArg(title.version)}});
     // A row of DLC alone already says it's DLC.
     int dlcCount = (int)dlcs.size() + (isBase ? 0 : 1);
     bool sayDlc = isBase ? dlcCount > 0 : dlcCount > 1;
-    std::string dlcSaid = !sayDlc ? std::string() : apart == 0 ? format("%d DLC", dlcCount) : apart == dlcCount ? format("%d DLC not in its file", dlcCount)
-                                                                                   : format("%d DLC, %d not in its file", dlcCount, apart);
+    std::string dlcSaid = !sayDlc ? std::string() : apart == 0 ? uiFormat(TextId::m_list_dlc_count, {{"count", uiArg(dlcCount)}}) : apart == dlcCount ? uiFormat(TextId::m_d_dlc_not_in_its_file, {{"arg1", uiArg(dlcCount)}})
+                                                                                   : uiFormat(TextId::m_d_dlc_d_not_in_its_file, {{"arg1", uiArg(dlcCount)} , {"arg2", uiArg(apart)}});
     row.detail = joined({what, dlcSaid, whereIs(*main.path), isCardPath(*main.path) ? std::string() : fileNameOf(*main.path)}, Dot);
     row.tile = tileColor(row.name);
     row.now = bytes;
@@ -1479,7 +1818,7 @@ App::Row App::rowForGame(const IndexedCopy& main, const IndexedCopy* update, con
     row.version = update && !update->title->displayVersion.empty() ? update->title->displayVersion : title.displayVersion;
     row.icon = update && update->title->icon ? update->title->icon : title.icon;
     if (title.holdsOnlyPart && !update)
-        row.blocked = "This only holds part of the game, and the rest of it is in its update";
+        row.blocked = uiText(TextId::m_this_only_holds_part_of_the_game_and_the_rest_of_it_is_in_its);
     // What this tool made, as new as what it was made from, and left as it is, is compressed, which its headers and its mark said when it was
     // first come across. All that's left is installing it, if game files get installed. A copy made since 1.5 says what the game came to
     // before, so what's smaller about it. With compression off, it's analyzed like anything else, to say how big it gets.
@@ -1505,6 +1844,7 @@ App::OpenedJob App::openJob(const Row& row) {
     if (row.overInstalled)
         return openJobOverInstalled(row);
     std::string files = row.mainFile + "|" + row.updateFile;
+    for(auto& path:row.otherUpdates) files+="|"+path;
     for (auto& dlc : row.dlcFiles)
         files += "|" + dlc;
     if (!_openSet || _openSetFiles != files) {
@@ -1519,6 +1859,8 @@ App::OpenedJob App::openJob(const Row& row) {
             if (added.insert(dlc).second)
                 set->add(archiveFor(dlc));
         }
+        for(auto& path:row.otherUpdates)
+            if(added.insert(path).second) set->add(archiveFor(path));
         set->group(true);
         _openSet = set;
         _openSetFiles = files;
@@ -1527,7 +1869,7 @@ App::OpenedJob App::openJob(const Row& row) {
         if (job.main->meta.titleId == row.titleId && job.main->archive->path() == row.mainFile)
             return OpenedJob{_openSet, &job};
     }
-    std::string why = !_openSet->problems.empty() ? _openSet->problems[0].message : std::string("This file isn't what it was when it was last looked at. Refresh the list to see what's in it now");
+    std::string why = !_openSet->problems.empty() ? _openSet->problems[0].message : std::string(uiText(TextId::m_this_file_isn_t_what_it_was_when_it_was_last_looked_at_refresh));
     closeOpenJob();
     throw ToolError(why);
 }
@@ -1538,10 +1880,11 @@ App::OpenedJob App::openJobOverInstalled(const Row& row) {
     std::string files = format("installed:%016llx|", (unsigned long long)row.application) + row.updateFile;
     for (auto& other : row.otherUpdates)
         files += "|" + other;
+    for (auto& path : row.dlcFiles) files += "|" + path;
     if (!_openSet || _openSetFiles != files) {
         _openSet.reset();
         if (!_console)
-            throw ToolError("There's no console to read the installed game from");
+            throw ToolError(uiText(TextId::m_there_s_no_console_to_read_the_installed_game_from));
         InstalledGame game = _console->describe(row.application);
         // An update installed over it already is what this file's update takes over from, as from any older update.
         judgeUpdateOver(game);
@@ -1551,8 +1894,11 @@ App::OpenedJob App::openJobOverInstalled(const Row& row) {
         _console->addTitleKeys(set->tickets(), _keyset);
         set->add(std::make_shared<InstalledArchive>(*_console, game));
         set->add(std::make_shared<FileArchive>(row.updateFile));
+        std::set<std::string> added{row.updateFile};
         for (auto& other : row.otherUpdates)
-            set->add(std::make_shared<FileArchive>(other));
+            if(added.insert(other).second) set->add(std::make_shared<FileArchive>(other));
+        for(auto& path:row.dlcFiles)
+            if(added.insert(path).second) set->add(std::make_shared<FileArchive>(path));
         set->group(true);
         _openSet = set;
         _openSetFiles = files;
@@ -1561,7 +1907,7 @@ App::OpenedJob App::openJobOverInstalled(const Row& row) {
         if (job.main->meta.titleId == row.titleId && job.update && job.update->archive->path() == row.updateFile)
             return OpenedJob{_openSet, &job};
     }
-    std::string why = !_openSet->problems.empty() ? _openSet->problems[0].message : std::string("The update doesn't go with the installed game");
+    std::string why = !_openSet->problems.empty() ? _openSet->problems[0].message : std::string(uiText(TextId::m_the_update_doesn_t_go_with_the_installed_game));
     closeOpenJob();
     throw ToolError(why);
 }
@@ -1576,7 +1922,7 @@ App::OpenedJobs App::openJobs(const Row& row) {
                 found = &job;
         }
         if (!found)
-            throw ToolError("'" + fileNameOf(row.dlcFiles[i]) + "' isn't what it was when it was last looked at. Refresh the list to see what's in it now");
+            throw ToolError("'" + fileNameOf(row.dlcFiles[i]) + uiText(TextId::m_isn_t_what_it_was_when_it_was_last_looked_at_refresh_the_list));
         opened.jobs.push_back(found);
     }
     return opened;
@@ -1626,9 +1972,9 @@ void App::judgeLocked(Row& row, const ConvertOptions& options) {
         } else if (row.estimate.alreadyCompressed) {
             // Made again only to put its DLC in its file, it saves nothing, and is judged as any game that saves nothing.
             if (row.dlcNotInFile)
-                row.belowMinimum = "Nothing to gain: it's already as small as it gets";
+                row.belowMinimum = uiText(TextId::m_nothing_to_gain_it_s_already_as_small_as_it_gets);
             else if (!compressedToInstallLocked(row))
-                row.belowMinimum = "Already compressed";
+                row.belowMinimum = uiText(TextId::m_already_compressed);
         } else if (SavingRule::notSure(row.estimate, options)) {
             // A first look can say a game is worth compressing, but not that it isn't. Measure reads it to know, and until then it isn't ticked.
             row.notSure = true;
@@ -1636,7 +1982,7 @@ void App::judgeLocked(Row& row, const ConvertOptions& options) {
             // Only growing that's a fact gets here (sureToGrow): over its size on a first look alone, a game is not sure, above.
             row.belowMinimum = format("Nothing to gain: it would grow by %.0f%%", -row.estimate.savedFraction() * 100);
         } else if (row.estimate.sureSavedBytes() <= 0) {
-            row.belowMinimum = "Nothing to gain: it's already as small as it gets";
+            row.belowMinimum = uiText(TextId::m_nothing_to_gain_it_s_already_as_small_as_it_gets);
         } else if (!SavingRule::worthCompressing(row.estimate, options)) {
             // What the rule says goes without "it" on a PC, where nothing comes before it.
             row.belowMinimum = std::string(row.estimate.atLeast() && !row.estimate.measured ? "Not worth it: it's " : "Not worth it: it ") + SavingRule::reason(row.estimate, options);
@@ -1646,14 +1992,14 @@ void App::judgeLocked(Row& row, const ConvertOptions& options) {
         if (row.tab == TabFiles && installsGameFiles()) {
             // Installing passes what's compressed through as it is, so nothing grows: what counts is whether it's installed already.
             if (installedAsNewLocked(row))
-                row.belowMinimum = "Already installed";
+                row.belowMinimum = uiText(TextId::m_already_installed);
         } else if (row.hasEstimate && row.estimate.savedFraction() < -NothingToGain) {
             // Repacked with compression off, a compressed game comes out uncompressed.
             row.belowMinimum = format("Nothing to gain: it would grow by %.0f%%, as compression is off", -row.estimate.savedFraction() * 100);
         } else if (!row.hasEstimate && row.compressedFile) {
-            row.belowMinimum = "Nothing to gain: it's compressed, and would grow with compression off";
+            row.belowMinimum = uiText(TextId::m_nothing_to_gain_it_s_compressed_and_would_grow_with_compressio);
         } else if (repackGainsNothingLocked(row)) {
-            row.belowMinimum = "Nothing to gain: no update to make part of it";
+            row.belowMinimum = uiText(TextId::m_nothing_to_gain_no_update_to_make_part_of_it);
         }
     }
     // A tick that's the person's stays as they left it.

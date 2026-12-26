@@ -1,3 +1,4 @@
+#include "ui_i18n.h"
 // Starting up and closing down, the log, the threads the work runs on, and updating the app itself.
 #include "app_internal.h"
 
@@ -361,7 +362,7 @@ void App::loadKeys() {
             _keyset.load(path);
             _keyset.headerKey();
             if (!_keyset.keyAreaKey(0, 0))
-                throw ToolError("key_area_key_application_00 isn't in it");
+                throw ToolError(uiText(TextId::m_key_area_key_application_00_isn_t_in_it));
             _keysPath = path;
             logLine("Keys from " + path);
             return;
@@ -526,11 +527,11 @@ void App::runInBackground(JobKind kind, std::function<void()> work) {
             } catch (const Cancelled&) {
                 logLine("Stopped");
                 sys::Lock lock(_mutex);
-                _unexpected = "It was stopped before it could say how it went";
+                _unexpected = uiText(TextId::m_it_was_stopped_before_it_could_say_how_it_went);
             } catch (const std::exception& e) {
                 noteUnexpected(e.what());
             } catch (...) {
-                noteUnexpected("Something other than a usual error");
+                noteUnexpected(uiText(TextId::m_something_other_than_a_usual_error));
             }
             _scanningTab = -1;
             keepingTheLeast = false;
@@ -643,8 +644,10 @@ void App::startWhatsDue() {
             startAnalyzing();
         return;
     }
+    if (advanceUpdateHandoff())
+        return;
     // The list on the screen first, and then any other that didn't get to finish. The overview counts what's on both.
-    int toScan = !_scanned[_tab] ? _tab : -1;
+    int toScan = _handoffToken && !_scanned[TabInstalled] ? TabInstalled : !_scanned[_tab] ? _tab : -1;
     for (int other = 0; other < TabCount && toScan < 0; other++) {
         if ((_scanWanted[other] || _overview) && !_scanned[other])
             toScan = other;
@@ -706,7 +709,8 @@ void App::startUpdateCheck(bool byHand) {
     _updateThread.join();
     {
         sys::Lock lock(_mutex);
-        _updateState = "Looking";
+        _downloadingUpdate = false;
+        _updateState = uiText(TextId::m_update_checking);
         _dirty = true;
     }
     _updateThread.start(
@@ -716,18 +720,22 @@ void App::startUpdateCheck(bool byHand) {
             } catch (const ToolError& e) {
                 logLine(std::string("Updating: ") + e.what());
                 sys::Lock lock(_mutex);
-                _updateState = "Couldn't be done";
+                _updateState = uiText(TextId::m_couldn_t_be_done);
                 if (byHand) {
-                    _updateNoticeTitle = "That didn't work";
+                    _updateNoticeTitle = uiText(TextId::m_that_didn_t_work);
                     _updateNoticeText = e.what();
                 }
             } catch (const std::exception& e) {
                 logLine(std::string("Updating: ") + e.what());
                 sys::Lock lock(_mutex);
-                _updateState = "Couldn't be done";
+                _updateState = uiText(TextId::m_couldn_t_be_done);
             }
-            _updating = false;
-            _dirty = true;
+            {
+                sys::Lock lock(_mutex);
+                _downloadingUpdate = false;
+                _updating = false;
+                _dirty = true;
+            }
         },
         -1, 1 << 20);
 }
@@ -739,13 +747,13 @@ void App::checkForUpdate(bool byHand) {
     auto keepGoing = [this] { return !_updateStop.load(); };
     std::string path = _platform.programPath();
     if (path.empty())
-        throw ToolError("This copy can't tell where it's stored, so it can't update itself");
+        throw ToolError(uiText(TextId::m_this_copy_can_t_tell_where_it_s_stored_so_it_can_t_update_itse));
     if (!_platform.isOnline()) {
         sys::Lock lock(_mutex);
-        _updateState = "Not online";
+        _updateState = uiText(TextId::m_not_online);
         if (byHand) {
-            _updateNoticeTitle = "Not connected";
-            _updateNoticeText = "This console isn't connected to the internet.";
+            _updateNoticeTitle = uiText(TextId::m_not_connected);
+            _updateNoticeText = uiText(TextId::m_this_console_isn_t_connected_to_the_internet);
         }
         return;
     }
@@ -769,19 +777,20 @@ void App::checkForUpdate(bool byHand) {
         at = end;
     }
     if (tag.empty())
-        throw ToolError("The list of releases wasn't what was expected");
+        throw ToolError(uiText(TextId::m_update_the_list_of_releases_wasn_t_what_was_expected));
     const char* downloads = DownloadsUrl;
     std::string version = versionOf(tag);
     if (!isNewerVersion(version, AppVersion)) {
         logLine(format("Version %s is the latest there is, and this is %s", version.c_str(), AppVersion));
         sys::Lock lock(_mutex);
-        _updateState = "This is the latest";
+        _updateState = uiText(TextId::m_update_this_is_the_latest);
         return;
     }
     logLine("Version " + version + " is out");
     {
         sys::Lock lock(_mutex);
-        _updateState = "Getting version " + version;
+        _downloadingUpdate = true;
+        _updateState = uiFormat(TextId::m_update_getting_version, {{"version", uiArg(version)}});
         _dirty = true;
     }
 
@@ -789,7 +798,7 @@ void App::checkForUpdate(bool byHand) {
     Bytes manifest = _platform.download(base + UpdateManifestName, 1 << 16, keepGoing);
     Bytes signature = _platform.download(base + UpdateSignatureName, 1 << 12, keepGoing);
     if (signature.size() != 0x100 || !verifyUpdateSignature(manifest.data(), manifest.size(), signature.data()))
-        throw ToolError("The signature on that release doesn't check out, so it wasn't installed");
+        throw ToolError(uiText(TextId::m_update_the_signature_on_that_release_doesn_t_check_out_so_it_wa));
 
     std::string name = _platform.releaseFileName();
     std::string expected, signedVersion;
@@ -800,15 +809,15 @@ void App::checkForUpdate(bool byHand) {
             expected = line.substr(0, 64);
     });
     if (signedVersion != version)
-        throw ToolError("That release says it's a different version from what it was listed as, so it wasn't installed");
+        throw ToolError(uiText(TextId::m_update_that_release_says_it_s_a_different_version_from_what_it_));
     if (expected.empty())
-        throw ToolError("That release has nothing for this version of the program");
+        throw ToolError(uiText(TextId::m_update_that_release_has_nothing_for_this_version_of_the_program));
 
     Bytes program = _platform.download(base + name, LargestProgram, keepGoing);
     u8 hash[32];
     sha256(program.data(), program.size(), hash);
     if (toHex(hash, 32) != expected)
-        throw ToolError("What was downloaded isn't what the release says it should be, so it wasn't installed");
+        throw ToolError(uiText(TextId::m_update_what_was_downloaded_isn_t_what_the_release_says_it_shoul));
 
     std::string fresh = path + ".new", old = path + ".old";
     {
@@ -820,7 +829,7 @@ void App::checkForUpdate(bool byHand) {
     Bytes back = readBytesFile(fresh);
     if (back != program) {
         sys::removeFile(fresh);
-        throw ToolError("The new version doesn't read back the same, so it wasn't installed. The card may be failing");
+        throw ToolError(uiText(TextId::m_update_the_new_version_doesn_t_read_back_the_same_so_it_wasn_t_));
     }
     // A request the card turns down goes through a moment later, so each rename is asked again a few times before it's given up: turned down
     // twice in a row, the program was left only as .old and .new, which the homebrew menu doesn't start.
@@ -847,9 +856,7 @@ void App::checkForUpdate(bool byHand) {
         try {
             renameAgain(old, path);
         } catch (const ToolError& e) {
-            throw ToolError("The new version couldn't be put in place, and the card turned putting this one back down too (" + std::string(e.what()) +
-                            "). Update again in a moment, before closing the app: until then the homebrew menu won't find it. On a PC, '" + fileNameOf(old) +
-                            "' can be renamed back to '" + fileNameOf(path) + "'");
+            throw ToolError(uiFormat(TextId::m_update_restore_failed, {{"error", uiArg(e.what())}, {"backup", uiArg(fileNameOf(old))}, {"program", uiArg(fileNameOf(path))}}));
         }
         throw;
     }
@@ -858,9 +865,10 @@ void App::checkForUpdate(bool byHand) {
     logLine("Updated to version " + version);
 
     sys::Lock lock(_mutex);
-    _updateState = "Updated to " + version;
-    _updateNoticeTitle = "Updated to version " + version;
-    _updateNoticeText = "It'll be what opens from now on.";
+    _downloadingUpdate = false;
+    _updateState = uiFormat(TextId::m_update_updated_to, {{"version", uiArg(version)}});
+    _updateNoticeTitle = uiFormat(TextId::m_update_updated_to_version, {{"version", uiArg(version)}});
+    _updateNoticeText = uiText(TextId::m_update_it_ll_be_what_opens_from_now_on);
     _updatedProgram = path;
 }
 

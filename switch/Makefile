@@ -22,7 +22,7 @@ DATA		:=
 INCLUDES	:=	third_party/libusbhsfs/include third_party/qrcodegen
 APP_TITLE	:=	hacBrewPackLZ
 APP_AUTHOR	:=	MaellyPooh
-APP_VERSION	:=	1.5.7
+APP_VERSION	:=	1.5.7.1
 ICON		:=	icon.jpg
 
 #---------------------------------------------------------------------------------
@@ -33,7 +33,7 @@ ARCH	:=	-march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE
 CFLAGS	:=	-g -Wall -O2 -ffunction-sections \
 			$(ARCH) $(DEFINES)
 
-CFLAGS	+=	$(INCLUDE) -D__SWITCH__
+CFLAGS	+=	$(INCLUDE) -D__SWITCH__ $(if $(HBP_FORCE_ZH),-DHBP_FORCE_ZH)
 
 # Unlike the template this comes from, the engine uses exceptions and asks what kind of NCA stream it has been given.
 CXXFLAGS	:= $(CFLAGS) -std=gnu++17

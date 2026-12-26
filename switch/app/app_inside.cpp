@@ -1,3 +1,4 @@
+#include "ui_i18n.h"
 // A game's details, and what it's made of, as + -> This game shows them: the game opened on a thread of its own, its parts as folders, and the
 // file under the pointer shown the way its kind is shown: text, a picture, what a folder is made of, or the bytes as they are. Saving any of it
 // to the SD card, and finding a file by name.
@@ -56,18 +57,18 @@ std::string kindByName(const std::string& name) {
         {"resource", "Archive"}, {"pak", "Archive"}, {"7z", "Archive"}, {"gz", "Archive"}, {"lz4", "Archive"}, {"bea", "Archive"},
         {"ttf", "Font"}, {"otf", "Font"}, {"bfttf", "Font"}, {"bfotf", "Font"}, {"bffnt", "Font"}, {"fnt", "Font"},
         {"bfres", "Model"}, {"fbx", "Model"}, {"obj", "Model"}, {"gltf", "Model"}, {"glb", "Model"},
-        {"nso", "Program"}, {"nro", "Program"}, {"nrr", "Program"}, {"npdm", "Program"}, {"so", "Program"}, {"dll", "Program"},
+        {"nso", uiText(TextId::m_program)}, {"nro", uiText(TextId::m_program)}, {"nrr", uiText(TextId::m_program)}, {"npdm", uiText(TextId::m_program)}, {"so", uiText(TextId::m_program)}, {"dll", uiText(TextId::m_program)},
     };
     auto found = Kinds.find(extensionOf(name));
     if (found != Kinds.end())
         return found->second;
     // The program's own files have no extension: main, rtld, sdk and subsdk0 to 9.
     if (name == "main" || name == "rtld" || name == "sdk" || startsWith(name, "subsdk"))
-        return "Program";
+        return uiText(TextId::m_program);
     // A game's icons are JPEGs, named for the language they're for.
     if (startsWith(name, "icon_") && extensionOf(name) == "dat")
         return "Picture";
-    return "Data";
+    return uiText(TextId::m_data);
 }
 
 /// What its first bytes say it is, which goes before its name: a file named as a picture that isn't one is data, whatever its name says.
@@ -82,7 +83,7 @@ std::string kindByBytes(const u8* data, size_t size, const std::string& byName, 
         return "Picture";
     // TGA pictures don't start with anything that says so.
     if (byName == "Picture" && extensionOf(name) != "tga")
-        return "Data";
+        return uiText(TextId::m_data);
     return byName;
 }
 
@@ -188,8 +189,7 @@ std::vector<std::string> linesOf(const u8* data, size_t size, int& total) {
 
 /// Why, in a few plain words where there are some, or as it was said: the details are where the rest is read.
 std::string whyItFailed(const std::string& failure) {
-    std::string plain = plainReason(failure);
-    return plain.rfind("Something went wrong", 0) == 0 ? failure : plain;
+    return plainReasonOrRaw(failure);
 }
 
 /// The game's parts, named for what they're for.
@@ -221,15 +221,20 @@ std::string partName(const ContentPair& content, int section, const NcaFsSection
 }
 
 /// The languages a game has its name in, in the NACP's own order.
-const char* const LanguageNames[] = {"English", "English (UK)", "Japanese", "French", "German", "Spanish (Latin America)", "Spanish", "Italian",
-                                     "Dutch", "French (Canada)", "Portuguese", "Russian", "Korean", "Chinese (Traditional)", "Chinese (Simplified)",
-                                     "Portuguese (Brazil)"};
+constexpr TextId LanguageNames[] = {
+    TextId::m_game_lang_english, TextId::m_game_lang_english_uk, TextId::m_game_lang_japanese,
+    TextId::m_game_lang_french, TextId::m_game_lang_german, TextId::m_game_lang_spanish_latin_america,
+    TextId::m_game_lang_spanish, TextId::m_game_lang_italian, TextId::m_game_lang_dutch,
+    TextId::m_game_lang_french_canada, TextId::m_game_lang_portuguese, TextId::m_game_lang_russian,
+    TextId::m_game_lang_korean, TextId::m_game_lang_chinese_traditional, TextId::m_game_lang_chinese_simplified,
+    TextId::m_game_lang_portuguese_brazil
+};
 
 /// The first system version each key generation came with, which the keys it takes are dumped from.
 std::string firstSystemWith(int generation) {
     static const char* const First[] = {"1.0.0", "3.0.0", "3.0.1", "4.0.0", "5.0.0", "6.0.0", "6.2.0", "7.0.0", "8.1.0", "9.0.0", "9.1.0",
                                         "12.1.0", "13.0.0", "14.0.0", "15.0.0", "16.0.0", "17.0.0", "18.0.0", "19.0.0", "20.0.0", "21.0.0"};
-    return generation >= 0 && generation < (int)(sizeof(First) / sizeof(First[0])) ? First[generation] : std::string("a recent one");
+    return generation >= 0 && generation < (int)(sizeof(First) / sizeof(First[0])) ? First[generation] : std::string(uiText(TextId::m_a_recent_one));
 }
 
 /// How big a picture is, from its header, before it's decoded: false when there's no telling.
@@ -323,11 +328,11 @@ void App::openInside(bool details) {
     // What About this game said: what stops it, or what went wrong with it, first.
     inside->notes = row.notes;
     if (!row.blocked.empty())
-        inside->notes.insert(inside->notes.begin(), row.blocked);
+        inside->notes.insert(inside->notes.begin(), row.blocked == UpdateNoNewer ? uiText(TextId::m_list_update_no_newer) : row.blocked);
     else if (row.state == RowState::Failed && !row.message.empty())
         inside->notes.insert(inside->notes.begin(), row.message);
     else if (row.updateOverCopy && row.state != RowState::Done)
-        inside->notes.insert(inside->notes.begin(), UpdateToMakePartAbout);
+        inside->notes.insert(inside->notes.begin(), uiText(TextId::m_detail_update_must_merge));
     {
         sys::Lock lock(_mutex);
         _inside = std::move(inside);
@@ -378,11 +383,11 @@ void App::insideReaderFor(const Row& row) {
     } catch (const Cancelled&) {
         if (_insideStop)
             return;
-        read.problem = "Opening it was stopped";
+        read.problem = uiText(TextId::m_opening_it_was_stopped);
     } catch (const ToolError& e) {
         read.problem = e.what();
     } catch (const std::bad_alloc&) {
-        read.problem = "There isn't enough memory to open it";
+        read.problem = uiText(TextId::m_there_isn_t_enough_memory_to_open_it);
     }
     // The details say what they can even when it couldn't be opened, from what the list knows.
     try {
@@ -477,10 +482,10 @@ void App::insideReaderFor(const Row& row) {
             if (_insideStop)
                 return;
             if (save >= 0)
-                saveEnded("Stopped saving");
+                saveEnded(uiText(TextId::m_stopped_saving));
             // Given up on as the pointer moved on, the next one is read next. Stopped any other way, it says so.
             else if (_insideWant == want)
-                unshown("Unreadable", "Reading it was stopped");
+                unshown("Unreadable", uiText(TextId::m_reading_it_was_stopped));
         } catch (const ToolError& e) {
             if (save >= 0)
                 saveEnded("Couldn't save it: " + whyItFailed(e.what()));
@@ -488,9 +493,9 @@ void App::insideReaderFor(const Row& row) {
                 unshown("Unreadable", whyItFailed(e.what()));
         } catch (const std::bad_alloc&) {
             if (save >= 0)
-                saveEnded("Couldn't save it: there isn't enough memory");
+                saveEnded(uiText(TextId::m_couldn_t_save_it_there_isn_t_enough_memory));
             else
-                unshown("Too big to show", "There isn't enough memory to show it");
+                unshown(uiText(TextId::m_too_big_to_show), uiText(TextId::m_there_isn_t_enough_memory_to_show_it));
         }
         _insidePreviewing = -1;
     }
@@ -506,7 +511,7 @@ void App::readInside(Inside& in, const Row& row) {
         InstalledGame game = _console->describe(row.application);
         // What stops it being compressed doesn't stop it being looked at, unless there's nothing of it there.
         if (game.metas.empty())
-            throw ToolError(game.blocked.empty() ? std::string("Nothing of it is installed") : game.blocked);
+            throw ToolError(game.blocked.empty() ? std::string(uiText(TextId::m_nothing_of_it_is_installed)) : game.blocked);
         _console->addTitleKeys(set->tickets(), _keyset);
         set->add(std::make_shared<InstalledArchive>(*_console, game));
         in.publisher = game.publisher;
@@ -536,7 +541,7 @@ void App::readInside(Inside& in, const Row& row) {
         dlcs.erase(dlcs.begin());
     }
     if (!main)
-        throw ToolError(set->problems.empty() ? std::string("Nothing in it can be read") : set->problems[0].message);
+        throw ToolError(set->problems.empty() ? std::string(uiText(TextId::m_nothing_in_it_can_be_read)) : set->problems[0].message);
     u32 version = main->update ? main->update->meta.version : main->main->meta.version;
     in.stem = main->stem(version, false);
 
@@ -553,7 +558,7 @@ void App::readInside(Inside& in, const Row& row) {
         node.name = name;
         node.folder = true;
         node.parent = parent;
-        node.kind = "Folder";
+        node.kind = uiText(TextId::m_folder);
         int index = (int)in.nodes.size();
         in.nodes.push_back(std::move(node));
         in.nodes[(size_t)parent].children.push_back(index);
@@ -727,75 +732,73 @@ void App::detailsOf(Inside& in, const Row& row) {
     for (size_t i = 0; i < names.size() && i < sizeof(LanguageNames) / sizeof(LanguageNames[0]); i++) {
         // British English is English too, as far as anyone choosing a game goes.
         if (!names[i].name.empty() && !(i == 1 && !names[0].name.empty()))
-            languages.push_back(LanguageNames[i]);
+            languages.push_back(uiText(LanguageNames[i]));
     }
     bool compressed = isCompressed(row);
 
     // What's wrong comes first, in a few words with what to do.
-    DetailsSection wrong{"What's wrong"};
+    DetailsSection wrong{uiText(TextId::m_what_s_wrong)};
     if (!in.problem.empty()) {
-        wrong.lines.push_back({"Opening it", "Couldn't be done", whyItFailed(in.problem)});
+        wrong.lines.push_back({uiText(TextId::m_opening_it), uiText(TextId::m_couldn_t_be_done), whyItFailed(in.problem)});
         wrong.lines.back().bad = true;
     }
-    DetailsSection inIt{"What's in it"};
+    DetailsSection inIt{uiText(TextId::m_what_s_in_it)};
     std::string version = !displayVersion.empty() ? displayVersion : row.version;
     if (main) {
         bool updated = main->update != nullptr;
         bool merged = !updated && main->main->meta.version > 0 && row.tab == TabInstalled;
-        inIt.lines.push_back({"The game", version.empty() ? format("v%u", main->main->meta.version) : version,
-                              updated ? "With its update" : merged ? "Its update made part of it" : ""});
-        inIt.lines.push_back({"DLC", dlcs == 0 ? std::string("None") : format("%d", dlcs)});
+        inIt.lines.push_back({uiText(TextId::m_the_game), version.empty() ? format("v%u", main->main->meta.version) : version,
+                              updated ? uiText(TextId::m_with_its_update) : merged ? uiText(TextId::m_its_update_made_part_of_it) : ""});
+        inIt.lines.push_back({"DLC", dlcs == 0 ? std::string(uiText(TextId::m_none)) : format("%d", dlcs)});
     } else if (!version.empty()) {
-        inIt.lines.push_back({"The game", version});
+        inIt.lines.push_back({uiText(TextId::m_the_game), version});
     }
     if (!languages.empty()) {
         std::string listed;
         size_t shown = std::min<size_t>(languages.size(), 4);
         for (size_t i = 0; i < shown; i++)
-            listed += (i == 0 ? "" : i + 1 == shown && shown == languages.size() ? " and " : ", ") + languages[i];
+            listed += (i == 0 ? "" : i + 1 == shown && shown == languages.size() ? uiText(TextId::m_locations_conjunction) : uiText(TextId::m_game_lang_separator)) + languages[i];
         if (languages.size() > shown)
-            listed += format(" and %d more", (int)(languages.size() - shown));
-        inIt.lines.push_back({"Languages", listed});
+            listed += uiFormat(TextId::m_game_more_languages, {{"count", uiArg(languages.size() - shown)}});
+        inIt.lines.push_back({uiText(TextId::m_languages), listed});
     }
-    inIt.lines.push_back({"Game ID", format("%016llX", (unsigned long long)row.application)});
+    inIt.lines.push_back({uiText(TextId::m_game_id), format("%016llX", (unsigned long long)row.application)});
 
     // Where it is and what it takes.
     DetailsSection place;
     if (row.tab == TabInstalled) {
-        place.title = "On the console";
+        place.title = uiText(TextId::m_details_on_console);
         i64 asSold = compressed && row.hasEstimate && row.estimate.freedBytes > 0 ? row.now + row.estimate.freedBytes : 0;
-        place.lines.push_back({"Where", row.storage == Storage::Nand ? "The console's own storage" : row.storage == Storage::Sd ? "SD card" : "The game card",
-                               asSold > 0 ? formatSize(asSold) + " as sold" : ""});
+        place.lines.push_back({uiText(TextId::m_where), row.storage == Storage::Nand ? uiText(TextId::m_the_console_s_own_storage) : row.storage == Storage::Sd ? uiText(TextId::m_sd_card) : uiText(TextId::m_the_game_card),
+                               asSold > 0 ? uiFormat(TextId::m_details_original_size, {{"size", uiArg(formatSize(asSold))}}) : ""});
     } else {
-        place.title = "The file";
+        place.title = uiText(TextId::m_the_file);
         std::string ext = extensionOf(row.mainFile);
         bool card = isCardPath(row.mainFile);
-        std::string kind = card ? "On the game card" : ext == "nsz" ? "NSZ" : ext == "xci" ? "XCI" : ext == "xcz" ? "XCZ" : ext == "nsp" ? "NSP" : "A game file";
-        std::string what = card ? "Read through the console, and left as it is"
-                         : ext == "nsz" || ext == "xcz" ? "Packed to keep, unpacked when installed"
-                         : ext == "xci" ? "A copy of a game card" : "As games are sold";
-        place.lines.push_back({"Kind", kind, what});
+        std::string kind = card ? uiText(TextId::m_details_game_card) : ext == "nsz" ? "NSZ" : ext == "xci" ? "XCI" : ext == "xcz" ? "XCZ" : ext == "nsp" ? "NSP" : uiText(TextId::m_a_game_file);
+        std::string what = card ? uiText(TextId::m_read_through_the_console_and_left_as_it_is)
+                         : ext == "nsz" || ext == "xcz" ? uiText(TextId::m_packed_to_keep_unpacked_when_installed)
+                         : ext == "xci" ? uiText(TextId::m_a_copy_of_a_game_card) : uiText(TextId::m_as_games_are_sold);
+        place.lines.push_back({uiText(TextId::m_kind), kind, what});
         i64 packed = row.hasEstimate && row.estimate.packedBytes > 0 ? row.estimate.packedBytes : 0;
-        place.lines.push_back({"Size", formatSize(packed > 0 ? packed : row.now), packed > 0 ? formatSize(row.estimate.inputBytes) + " installed as it is" : ""});
-        std::string where = whereIs(row.mainFile);
-        if (startsWith(where, "On "))
-            where = where.substr(3);
-        place.lines.push_back({"Where", where.empty() ? std::string("Here") : where, card ? "" : row.mainFile});
+        place.lines.push_back({uiText(TextId::m_size), formatSize(packed > 0 ? packed : row.now), packed > 0 ? uiFormat(TextId::m_details_installed_size, {{"size", uiArg(formatSize(row.estimate.inputBytes))}}) : ""});
+        std::string where = whereIs(row.mainFile, false);
+        place.lines.push_back({uiText(TextId::m_where), where.empty() ? std::string(uiText(TextId::m_here)) : where, card ? "" : row.mainFile});
     }
 
     // What it needs: the system, keys, and a ticket.
-    DetailsSection needs{"What it needs"};
+    DetailsSection needs{uiText(TextId::m_what_it_needs)};
     if (main) {
         u32 required = main->main->meta.requiredSystemVersion();
         if (main->update)
             required = std::max(required, main->update->meta.requiredSystemVersion());
         u32 console = _platform.systemVersion();
         if (console >= (12u << 26) && required > console) {
-            wrong.lines.push_back({"System", "Needs " + versionName(required) + ", yours is " + versionName(console), "Update the console to play it"});
+            wrong.lines.push_back({uiText(TextId::m_system), uiFormat(TextId::m_details_system_too_old, {{"required", uiArg(versionName(required))}, {"current", uiArg(versionName(console))}}), uiText(TextId::m_update_the_console_to_play_it)});
             wrong.lines.back().bad = true;
         } else {
-            needs.lines.push_back({"System", required == 0 ? std::string("Any version") : versionName(required) + " or newer",
-                                   console >= (12u << 26) ? "Yours is " + versionName(console) : ""});
+            needs.lines.push_back({uiText(TextId::m_system), required == 0 ? std::string(uiText(TextId::m_any_version)) : uiFormat(TextId::m_details_min_system, {{"required", uiArg(versionName(required))}}),
+                                   console >= (12u << 26) ? uiFormat(TextId::m_details_current_system, {{"current", uiArg(versionName(console))}}) : ""});
         }
         int generation = 0;
         bool rights = false;
@@ -805,15 +808,15 @@ void App::detailsOf(Inside& in, const Row& row) {
         }
         bool ours = rights ? _keyset.titleKek(generation) != nullptr : _keyset.keyAreaKey(0, generation) != nullptr;
         if (!ours) {
-            wrong.lines.push_back({"Keys", "Yours are too old: it needs keys from system " + firstSystemWith(generation) + " on",
-                                   "Update the console, then run Lockpick_RCM again"});
+            wrong.lines.push_back({uiText(TextId::m_keys), uiFormat(TextId::m_details_keys_too_old, {{"version", uiArg(firstSystemWith(generation))}}),
+                                   uiText(TextId::m_update_the_console_then_run_lockpick_rcm_again)});
             wrong.lines.back().bad = true;
         }
     } else {
-        needs.lines.push_back({"Not known", "It couldn't be opened to tell"});
+        needs.lines.push_back({uiText(TextId::m_not_known), uiText(TextId::m_it_couldn_t_be_opened_to_tell)});
     }
     if (compressed && !(row.hasEstimate && row.estimate.byMakers))
-        needs.lines.push_back({"To start", "Sigpatches", "As every compressed game does"});
+        needs.lines.push_back({uiText(TextId::m_to_start), uiText(TextId::m_sigpatches), uiText(TextId::m_as_every_compressed_game_does)});
 
     // What compressing it does, or did, and who compressed it before, which only Details and the log say, with what its row says making it
     // again comes to.
@@ -824,22 +827,22 @@ void App::detailsOf(Inside& in, const Row& row) {
     } catch (const ToolError&) {
     }
     if (compressed) {
-        compressing.title = row.tab == TabInstalled ? "Updates" : "Compressing it";
+        compressing.title = row.tab == TabInstalled ? uiText(TextId::m_updates) : uiText(TextId::m_compressing_it);
         if (row.tab == TabInstalled)
-            compressing.lines.push_back({"Next update", "Made part of it here", "Installed over it, it wouldn't start"});
+            compressing.lines.push_back({uiText(TextId::m_next_update), uiText(TextId::m_made_part_of_it_here), uiText(TextId::m_installed_over_it_it_wouldn_t_start)});
         else
-            compressing.lines.push_back({"Done", "It's compressed already", "Installing it copies it across"});
+            compressing.lines.push_back({uiText(TextId::m_done), uiText(TextId::m_it_s_compressed_already), uiText(TextId::m_installing_it_copies_it_across)});
         if (!maker.empty())
-            compressing.lines.push_back({"Compressed before", "By " + maker});
+            compressing.lines.push_back({uiText(TextId::m_details_compressed_before), uiFormat(TextId::m_details_compressed_by, {{"maker", uiArg(maker)}})});
     } else {
-        compressing.title = "Compressing it";
+        compressing.title = uiText(TextId::m_compressing_it);
         if (!maker.empty()) {
             bool theirs = row.byMakers || (row.hasEstimate && row.estimate.byMakers);
             bool worth = row.belowMinimum.empty() && !row.notSure && _settings.compress;
-            compressing.lines.push_back({"Compressed before", "By " + maker, theirs ? UpdatesNeedOriginal : worth && row.ownCopyAgain() ? SmallerAgain : ""});
+            compressing.lines.push_back({uiText(TextId::m_details_compressed_before), uiFormat(TextId::m_details_compressed_by, {{"maker", uiArg(maker)}}), theirs ? uiText(TextId::m_list_updates_need_original) : worth && row.ownCopyAgain() ? SmallerAgain : ""});
         }
         if (_settings.compress)
-            compressing.lines.push_back({"Then", "Needs sigpatches to start", "As every compressed game does"});
+            compressing.lines.push_back({uiText(TextId::m_then), uiText(TextId::m_needs_sigpatches_to_start), uiText(TextId::m_as_every_compressed_game_does)});
     }
     // What's wrong goes at the top of what it needs, which then comes first, so the four boxes there's room for are enough.
     if (!wrong.lines.empty()) {
@@ -856,31 +859,31 @@ void App::detailsOf(Inside& in, const Row& row) {
     bool installed = row.tab == TabInstalled;
     i64 asIs = row.hasEstimate && row.estimate.packedBytes > 0 ? row.estimate.inputBytes : row.now;
     if (compressed && row.hasEstimate && row.estimate.freedBytes > 0) {
-        in.stateLabel = installed ? "Compressing it freed" : "Compressing it made it smaller by";
+        in.stateLabel = installed ? uiText(TextId::m_compressing_it_freed) : uiText(TextId::m_compressing_it_made_it_smaller_by);
         in.stateBig = formatSize(row.estimate.freedBytes);
         in.stateSub = (installed ? "It takes " : "It's ") + formatSize(row.now) + " now";
         in.share = (double)row.now / (double)(row.now + row.estimate.freedBytes);
-        in.shareWord = "saved";
+        in.shareWord = uiText(TextId::m_saved_d81c55f);
     } else if (compressed) {
-        in.stateLabel = "Compressed, it takes";
+        in.stateLabel = uiText(TextId::m_compressed_it_takes);
         in.stateBig = formatSize(row.now);
     } else if (row.hasEstimate && !row.notSure && row.estimate.sureSavedBytes() > 0 && row.belowMinimum.empty()) {
-        in.stateLabel = installed ? "Compressed, it would take" : "Installed compressed, it would take";
+        in.stateLabel = installed ? uiText(TextId::m_compressed_it_would_take) : uiText(TextId::m_installed_compressed_it_would_take);
         in.stateBig = formatSize(row.estimate.mostBytes());
         in.stateSub = "instead of " + formatSize(asIs);
         in.share = 1 - row.estimate.sureSavedFraction();
-        in.shareWord = "saves";
+        in.shareWord = uiText(TextId::m_saves);
     } else if (row.hasEstimate && row.notSure) {
-        in.stateLabel = "What compressing it saves";
-        in.stateBig = "Not sure yet";
-        in.stateSub = "Measuring it in full says";
+        in.stateLabel = uiText(TextId::m_what_compressing_it_saves);
+        in.stateBig = uiText(TextId::m_not_sure_yet);
+        in.stateSub = uiText(TextId::m_measuring_it_in_full_says);
     } else if (row.hasEstimate) {
-        in.stateLabel = installed ? "Left as it is, it takes" : "Installed as it is, it takes";
+        in.stateLabel = installed ? uiText(TextId::m_left_as_it_is_it_takes) : uiText(TextId::m_installed_as_it_is_it_takes);
         in.stateBig = formatSize(asIs);
-        in.stateSub = "Compressing it saves too little";
+        in.stateSub = uiText(TextId::m_compressing_it_saves_too_little);
     } else {
-        in.stateLabel = "What compressing it saves";
-        in.stateBig = "Not worked out yet";
+        in.stateLabel = uiText(TextId::m_what_compressing_it_saves);
+        in.stateBig = uiText(TextId::m_not_worked_out_yet);
     }
 }
 
@@ -922,8 +925,8 @@ void App::previewInside(Inside& inside, int index) {
         return true;
     };
     if (node.folder) {
-        kind = "Folder";
-        chips = {"Folder", itemsWord(node.items), formatSize(node.size)};
+        kind = uiText(TextId::m_folder);
+        chips = {uiText(TextId::m_folder), itemsWord(node.items), formatSize(node.size)};
         // What it's made of, all the way down, by kind, the most first.
         std::map<std::string, Inside::KindCount> kinds;
         std::vector<int> stack(node.children.begin(), node.children.end());
@@ -954,7 +957,7 @@ void App::previewInside(Inside& inside, int index) {
             }
         }
     } else if (node.size == 0) {
-        chips = {kind, "Empty"};
+        chips = {kind, uiText(TextId::m_empty)};
     } else {
         size_t want = (size_t)std::min<i64>(node.size, (i64)TextRead);
         if (node.kind == "Picture" && node.size <= PictureMost)
@@ -977,7 +980,7 @@ void App::previewInside(Inside& inside, int index) {
             // Any other kind, as yet: its bytes as they are, which is how every kind can be looked at.
             raw.assign(data.begin(), data.begin() + (ptrdiff_t)std::min(data.size(), BytesShown));
             rawShown = true;
-            chips.push_back((i64)raw.size() < node.size ? "Its first " + formatSize((i64)raw.size()) + " as bytes" : "As bytes");
+            chips.push_back((i64)raw.size() < node.size ? "Its first " + formatSize((i64)raw.size()) + " as bytes" : uiText(TextId::m_as_bytes));
         }
     }
     sys::Lock lock(_mutex);
@@ -1071,11 +1074,11 @@ void App::saveInside(int index) {
         _dirty = true;
     }
     std::string where = root + (index == 0 ? "" : pathOf(index));
-    logLine(format("Saved %d files from inside %s to %s", (int)files.size(), inside.name.c_str(), where.c_str()));
+    logLine(uiFormat(TextId::m_saved_d_files_from_inside_s_to_s, {{"arg1", uiArg((int)files.size())} , {"arg2", uiArg(inside.name.c_str())} , {"arg3", uiArg(where.c_str())}}));
     sys::Lock lock(_mutex);
     inside.saving = false;
     inside.savedTo = where;
-    _toast = "Saved to " + where;
+    _toast = uiFormat(TextId::m_report_path_details, {{"path", uiArg(where)}, {"details", uiArg("")}});
     _toastUntil = _time + 5;
     _dirty = true;
 }
@@ -1084,7 +1087,7 @@ void App::saveInside(int index) {
 void App::findInside() {
     if (!_inside || !_inside->ready || !_inside->problem.empty())
         return;
-    std::optional<std::string> typed = _platform.typeText("Find a file or folder by name", 64);
+    std::optional<std::string> typed = _platform.typeText(uiText(TextId::m_find_a_file_or_folder_by_name), 64);
     if (!typed || typed->empty())
         return;
     std::string wanted = lowered(*typed);
@@ -1096,7 +1099,7 @@ void App::findInside() {
             found.push_back((int)i);
     }
     if (found.empty()) {
-        _toast = "Nothing in it is called that";
+        _toast = uiText(TextId::m_nothing_in_it_is_called_that);
         _toastUntil = _time + 3;
         _dirty = true;
         return;

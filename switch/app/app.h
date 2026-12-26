@@ -2,6 +2,7 @@
 // something about it. It knows nothing of the console itself: everything it needs comes through Platform and ConsoleApi, so all of it runs
 // on a PC too.
 #pragma once
+#include "ui_i18n.h"
 
 #include <deque>
 #include <map>
@@ -10,10 +11,11 @@
 
 #include "../core/console.h"
 #include "canvas.h"
+#include "update_handoff.h"
 
 namespace hbp {
 
-constexpr const char* AppVersion = "1.5.7";
+constexpr const char* AppVersion = "1.5.7.1";
 
 enum Button : u32 {
     ButtonA = 1u << 0,
@@ -131,6 +133,7 @@ public:
     ~App();
 
     void start();
+    void reviewUpdateHandoff(std::string token);
     /// Called by start() as soon as there's a font and a theme to draw with, before the lists are read, so the screen needn't stay black until then.
     std::function<void()> whenItCanBeDrawn;
     /// What's on the screen while the rest of start() goes on.
@@ -306,6 +309,8 @@ public:
     double lastDrawMs() const { return _lastDrawMs; }
 
 private:
+    friend struct DialogInputTest;
+    friend struct LocalStoreWorker;
     /// Settings is a screen of its own, opened from the + menu, so it's only ever come to on purpose.
     enum class Screen { Main, Job, Results, NoKeys, Browse, Welcome, Settings, Details, Inside };
     enum class RowState { Ready, Working, Done, Failed };
@@ -353,6 +358,7 @@ private:
         u32 asksSystem = 0;
         /// An installed game has DLC installed with it. A game file's DLC is in dlcFiles.
         bool hasDlc = false;
+        int installedDlcCount = 0;
         /// A file this compressed, which repacking with compression off only makes bigger.
         bool compressedFile = false;
         /// A game file its developer or another tool compressed, which its headers say, so it isn't ticked by itself even before it's
@@ -434,6 +440,12 @@ private:
         /// An update file, for a game that's installed, which goes in made part of what's installed, and the game's other update files,
         /// one of which may be the update that's in what's installed, which says what it kept of the original.
         bool overInstalled = false;
+        std::optional<handoff::Request> handoffRequest;
+        std::optional<hbp_bundle::Request> handoffBundle;
+        std::string handoffFolder;
+        std::vector<std::pair<u64,u32>> handoffDlc;
+        bool handoffBase = false;
+        bool isHandoff() const { return handoffRequest.has_value() || handoffBundle.has_value(); }
         std::vector<std::string> otherUpdates;
         /// What keeping its solid NSZs' streams aside can take, as a game file read with its update, or an update read over the installed game,
         /// is read out of order: the largest of each file's (TitleSummary::solidBytes), added up. Zero with nothing packed solid, or nothing
@@ -442,6 +454,7 @@ private:
     };
 
     struct Settings {
+        std::string uiLanguage = "auto";
         int minSaving = 5;
         bool hideSmall = true;
         /// Only read now, from settings saved by versions with "Hide games that are done": off, the lists started on Everything, which they
@@ -516,6 +529,7 @@ private:
         bool action = false;
         /// Holding left or right keeps going, which is only any use for what has a lot of values.
         bool repeats = false;
+        TextId id = TextId::Count;
     };
 
     struct Dialog {
@@ -770,6 +784,8 @@ private:
 
     /// What a game comes to while it's being worked on, for working out what fits.
     struct RoomPlan {
+        enum class Limit { None, Sd, Console, Usb, FileSize };
+        Limit limit = Limit::None;
         std::vector<std::string> order;
         std::vector<std::string> wontFit;
         i64 mostNeeded = 0;
@@ -845,7 +861,8 @@ private:
     // The lists (app_lists.cpp)
     std::vector<std::string> fileRoots();
     std::vector<std::string> pcRoots();
-    std::string whereIs(const std::string& path);
+    std::string whereIs(const std::string& path, bool inSentence = true);
+    static std::string installedRowDetail(const Row& row);
     /// A game on the game card is on the list of game files as gamecard:<its ID>, and read through the console's records of the card.
     static bool isCardPath(const std::string& path);
     static std::string cardPath(u64 application);
@@ -879,6 +896,16 @@ private:
     bool fromPc(const std::string& path, IndexedFile& entry);
     void showWhatsStillThere(const std::vector<std::string>& roots);
     void scanFiles();
+    bool advanceUpdateHandoff();
+    Row readUpdateHandoff(std::string token);
+    Row readBundleHandoff(const std::string& folder, hbp_bundle::Request request);
+    void checkBundleHandoff(const Row& row, bool rehash);
+    void finishBundleHandoff(const Row& row);
+    Storage bundleStorage(u64 app, u32& version);
+    void verifyHandoffPayload(const std::string& path, const handoff::Request& request);
+    Storage handoffStorage(const handoff::Request& request);
+    void checkHandoffJob(const Row& row);
+    void finishHandoff(const Row& row);
     /// With one folder chosen, adds what this made of its games where NSPs are saved, elsewhere, to the paths found.
     void copiesInNspFolder(const std::vector<std::string>& roots, std::vector<std::string>& paths);
     void logWhatsDoneLocked();
@@ -1203,12 +1230,12 @@ private:
     void finishWelcome();
     void openSettings();
     void closeSettings();
-    const char* verb() const { return _settings.compress ? "Compress" : "Repack"; }
+    const char* verb() const { return _settings.compress ? uiText(TextId::m_compress) : uiText(TextId::m_repack); }
     /// What X does on the list on the screen: on Game files, when they're installed, it's installing them, compressed as they go in.
     const char* actionWord() const { return actionWordOn(_tab); }
-    const char* actionWordOn(int tab) const { return tab == TabFiles && _console && _settings.installFiles ? "Install" : verb(); }
-    const char* verbing() const { return _settings.compress ? "Compressing" : "Repacking"; }
-    const char* verbed() const { return _settings.compress ? "compressed" : "repacked"; }
+    const char* actionWordOn(int tab) const { return tab == TabFiles && _console && _settings.installFiles ? uiText(TextId::m_install) : verb(); }
+    const char* verbing() const { return uiText(_settings.compress ? TextId::m_job_compressing : TextId::m_job_repacking); }
+    const char* verbed() const { return _settings.compress ? uiText(TextId::m_compressed) : uiText(TextId::m_repacked_ebf489b); }
 
     // Input (app_input.cpp)
     void showWhatsWaiting();
@@ -1334,6 +1361,7 @@ private:
     enum class InsideAfter { Nothing, Close, Find, Menu };
     InsideAfter updateInsideLocked(u32 pressed, const InputState& input, double dt);
     void updateDialog(u32 pressed);
+    void dispatchDialogChoice(int chosen, u64 serial);
     void updateMenu(u32 pressed, const InputState& input, double dt);
     bool repeated(u32 held, u32 button, double dt);
     void handleTouch(const InputState& input);
@@ -1560,6 +1588,11 @@ private:
     std::atomic<bool> _indexRefused{false};
     /// What's waiting for analyzing to stop, or for a list to come up.
     std::function<void()> _afterWork;
+    std::optional<std::string> _handoffToken;
+    // Read or written only on the UI thread after the preflight worker has finished.
+    bool _handoffChecking = false;
+    std::optional<Row> _handoffReady;
+    std::string _handoffProblem, _handoffRowKey;
     /// Nothing should sleep while something's being done.
     bool _working = false;
 
@@ -1617,7 +1650,7 @@ private:
     /// What to do about what stopped a job before it got to any game, said under "Nothing was changed".
     std::string _resultsAdvice;
     /// What the results say where the list of games would be, when a job has none.
-    std::string _resultsEmptyTitle = "Nothing was changed";
+    std::string _resultsEmptyTitle = uiText(TextId::m_nothing_was_changed);
     i64 _freeSd = -1, _totalSd = 0, _freeNand = -1, _totalNand = 0, _freeUsb = -1, _totalUsb = 0;
     /// What went wrong that nothing was expecting, which gets shown, as there may be no log to look at.
     std::string _unexpected;
@@ -1655,6 +1688,7 @@ private:
     double _nextStoppedCheck = 0;
     std::atomic<bool> _updating{false};
     std::atomic<bool> _updateStop{false};
+    bool _downloadingUpdate = false; // Guarded by _mutex; never inferred from a translated label.
     std::string _updateState;
     std::string _updateNoticeTitle;
     std::string _updateNoticeText;

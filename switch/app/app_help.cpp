@@ -1,3 +1,4 @@
+#include "ui_i18n.h"
 // Help: a few lines on what people most often need to know, what to try next when something fails, a report of what happened
 // that can be sent without any keys in it, and spotting an official update installed over a game this tool rebuilt.
 #include <ctime>
@@ -14,62 +15,36 @@ namespace app {
 
 // The same topics as docs/help.md, which says more, and which each one's code leads to.
 const HelpTopic HelpTopics[] = {
-    {"A game won't start",
-     "Compressed games need sigpatches, and system version 12.0.0 or newer. Without them, the console says the game is damaged or asks "
-     "for a system update.\n\nAn official update installed over a compressed game stops it starting, as an update only fits the "
-     "original game it was made for. That game is on Installed games, to do: compressing it makes the update part of it.\n\nA compressed "
-     "copy of a game that's only whole with its update can ask for an update and not start, though it's whole. "
-     "The overview says so, and Fix there puts it right.\n\nA compressed copy of a game an installer "
-     "had let start on an older system can ask for a system update. The overview says so too, and Fix puts that "
-     "right as well.\n\nIf it's none of these, report the problem, with the game and the error code.",
+    {TextId::m_a_game_won_t_start,
+     TextId::m_help_body_start_failure,
      "a-game-wont-start"},
-    {"Updating a compressed game",
-     "An update installed over a compressed game stops it starting until it's made part of it, which compressing that game on "
-     "Installed games does. Or put the update's file where this app looks, such as the SD card or a PC sharing it, and it's on Game "
-     "files as an update for the installed game: X makes it part of the game, compressed.\n\nA game compressed alone takes any later update. One "
-     "compressed with its update in it usually does too, but a later update can need the original game, so keep its file. Some games an older "
-     "version of this app compressed need it too, and so do games their developer compressed, such as many newer ones. This app says so when one "
-     "does.\n\nTo stop the console updating games by itself, turn off Auto-Update Software in System Settings, under System.",
+    {TextId::m_updating_a_compressed_game,
+     TextId::m_help_body_updating,
      "updating-a-game"},
-    {"A key is missing",
-     "\"Not in your keys\" means your keys are older than the game. Update the console's system version, run Lockpick_RCM again, and use "
-     "the new prod.keys, at sdmc:/switch/prod.keys. A game that wanted keys is tried again each time this opens.",
+    {TextId::m_a_key_is_missing,
+     TextId::m_help_body_keys,
      "missing-keys"},
-    {"A ticket is missing",
-     "\"Needs a title key\" or \"personalized ticket\" means the game's ticket isn't there. Use a copy of the game that has its ticket. "
-     "A game bought on this console has its ticket on the system it was bought on, sysMMC or emuMMC: open this app there.",
+    {TextId::m_a_ticket_is_missing,
+     TextId::m_help_body_tickets,
      "missing-tickets"},
-    {"Why some games barely shrink",
-     "Many newer games are already packed tightly, or keep most of their data where compression doesn't reach. Each game's saving "
-     "is worked out before anything's done. One a first look isn't sure of may save more: Thorough analysis reads every game in "
-     "full by itself while the app is open, those first, and ticks the ones worth it, until you tick or untick a game yourself. One that saves less than the "
-     "minimum saving, "
-     "in Settings, goes under Done, saying why.",
+    {TextId::m_why_some_games_barely_shrink,
+     TextId::m_help_body_minimal_savings,
      "games-that-barely-shrink"},
-    {"Installing from a PC or phone",
-     "Run Send to Switch on the PC, or in the Android app, on the same Wi-Fi as the Switch. Its games come up on Game files: tick "
-     "them and press X. A USB cable works too: from Windows with the WinUSB driver from Zadig, and from Linux or a Mac with libusb, "
-     "as the PC app's Help says.",
+    {TextId::m_installing_from_a_pc_or_phone,
+     TextId::m_help_body_sending,
      "sending-games-to-the-switch"},
-    {"Where things are",
-     "NSPs this saves go to sdmc:/hacBrewPackLZ, unless Settings says somewhere else, and what Look inside saves goes in Files from games "
-     "there. The log is "
-     "sdmc:/switch/hacBrewPackLZ/log.txt, or log-other.txt beside it while the console won't let that name be made, and a report goes "
-     "beside it. Game files leaves out the system's folders and apps' own things deep in switch: Where to look, in the + menu, says which, "
-     "and can look through one folder all the way down.",
+    {TextId::m_where_things_are,
+     TextId::m_help_body_file_paths,
      "where-things-are"},
-    {"Keeping the SD card safe",
-     "Check the SD card, here in Help, finds a fake card, which says it holds more than it does, and parts that fail. It writes test files "
-     "into the free space, reads them back and deletes them. On a fake card that can leave the card unreadable, as filling it would: back "
-     "it up on a PC first.\n\nWith emuMMC, the console's own memory is on the SD card with your games. Back it up with Hekate now and then."
-     "\n\nWhile it works, this app keeps 2% of the card free. A job that would go below that says so first.",
+    {TextId::m_help_topic_sd_safety,
+     TextId::m_help_body_sd_card,
      "keeping-the-sd-card-safe"},
 };
 const size_t HelpTopicCount = sizeof(HelpTopics) / sizeof(HelpTopics[0]);
 
 /// What the file system's own error code (2002-NNNN) in a failure means, where nothing in its words says: each number, or range of them, as
 /// the system's list of them has it. The first code with a meaning goes; null if there's none. As Help.FileSystemCodeReason on the PC.
-static const char* plainForFileSystemCode(const std::string& failure) {
+static TextId reasonForFileSystemCode(const std::string& failure) {
     for (size_t at = failure.find("(2002-"); at != std::string::npos; at = failure.find("(2002-", at + 6)) {
         if (at + 11 > failure.size() || failure[at + 10] != ')')
             continue;
@@ -82,101 +57,109 @@ static const char* plainForFileSystemCode(const std::string& failure) {
         if (!digits)
             continue;
         if (code == 1)
-            return "A file it needed isn't there any more.";
+            return TextId::m_a_file_it_needed_isn_t_there_any_more;
         if (code == 2)
-            return "Another file has that name already. Try again.";
+            return TextId::m_reason_other_file_same_name;
         if (code == 7)
-            return "A file it needed was in use. Try again.";
+            return TextId::m_a_file_it_needed_was_in_use_try_again;
         if (code >= 30 && code <= 45)
-            return "There isn't enough free space.";
+            return TextId::m_there_isn_t_enough_free_space;
         if (code == 1004)
-            return "This game's ticket is missing.";
+            return TextId::m_this_game_s_ticket_is_missing;
         if (code >= 2000 && code <= 2499)
-            return "The SD card couldn't be reached. Check it's in properly.";
+            return TextId::m_the_sd_card_couldn_t_be_reached_check_it_s_in_properly;
         if (code >= 2500 && code <= 2999)
-            return "The game card couldn't be read. Check it's in properly.";
+            return TextId::m_the_game_card_couldn_t_be_read_check_it_s_in_properly;
         if (code >= 3200 && code <= 3499)
-            return "There isn't enough memory.";
+            return TextId::m_there_isn_t_enough_memory;
         if (code >= 3500 && code <= 3999)
-            return "The console's own storage couldn't be reached. Restart it.";
+            return TextId::m_the_console_s_own_storage_couldn_t_be_reached_restart_it;
         // The SD card's FAT itself, before the rest of what says data is corrupted.
         if (code >= 4681 && code <= 4699)
-            return "The SD card's file system is damaged. Check it on a PC.";
+            return TextId::m_the_sd_card_s_file_system_is_damaged_check_it_on_a_pc;
         if (code >= 4000 && code <= 4999)
-            return "Damaged: dump or download it again.";
+            return TextId::m_damaged_dump_or_download_it_again;
     }
-    return nullptr;
+    return TextId::Count;
 }
 
-std::string plainReason(const std::string& failure) {
+TextId plainReasonId(const std::string& failure) {
     auto has = [&](const char* text) { return failure.find(text) != std::string::npos; };
     // The card's own trouble first, as some of it says "damaged" too.
     if (has("file system it was writing to is damaged"))
-        return "The SD card's file system is damaged. Check it on a PC.";
+        return TextId::m_the_sd_card_s_file_system_is_damaged_check_it_on_a_pc;
     // What was just written came back damaged, whatever the system's words for it (DamagedData).
     if (has("What was just written came back damaged"))
-        return "The SD card may be failing. Check it on a PC.";
+        return TextId::m_the_sd_card_may_be_failing_check_it_on_a_pc;
     if (has("(2001-0123)"))
-        return "The SD card stopped answering. Open the app again.";
+        return TextId::m_the_sd_card_stopped_answering_open_the_app_again;
     if (has("(2001-0106)") || has("(2001-0105)"))
-        return "The SD card was busy. Try again.";
+        return TextId::m_the_sd_card_was_busy_try_again;
     // Before anything the firmware's own error, which follows, could be taken for (Replacer::checkConsole, checkNewCopy). The words before 1.6
     // too, as a report from an older version still says them.
     if (has("can't start compressed games yet") || has("firmware won't read compressed games"))
-        return "This console can't start compressed games yet.";
+        return TextId::m_this_console_can_t_start_compressed_games_yet;
     if (has("doesn't read back the same"))
-        return "The SD card may be failing. Check it on a PC.";
+        return TextId::m_the_sd_card_may_be_failing_check_it_on_a_pc;
     if (has("differently from"))
-        return "The new copy didn't come out right, so the original stays.";
+        return TextId::m_the_new_copy_didn_t_come_out_right_so_the_original_stays;
     if (has("isn't a readable NCA3") || has("header_key"))
-        return "Your keys can't open this game.";
+        return TextId::m_your_keys_can_t_open_this_game;
     if (has("not in your keys") || has("not in the keyset"))
-        return "Your keys are too old for this game.";
+        return TextId::m_your_keys_are_too_old_for_this_game;
     if (has("needs a title key") || has("personalized ticket"))
-        return "This game's ticket is missing.";
+        return TextId::m_this_game_s_ticket_is_missing;
     // Where an update laid over its game fails its hash check, which of the two it was (NcaFile::whyMismatch). Where that can't be told, it
     // says it could be either, as every such failure before 1.5.3 did.
     if (has("so the game is damaged"))
-        return "The game is damaged: dump or download it again.";
+        return TextId::m_reason_damaged_game;
     // An update whose table leaves part of its section out stops there, before any hash check: the update is damaged too.
     if (has("so the update is damaged") || has("isn't covered by the update's table"))
-        return "The update is damaged: download it again.";
+        return TextId::m_reason_damaged_update;
     if (has("made for a different copy of the game"))
-        return has("not the original") ? "The update is for a different copy of the game: use the original game." : "The update is for a different copy of the game: get the update for this one.";
+        return has("not the original") ? TextId::m_reason_wrong_update_use_original : TextId::m_reason_wrong_update_get_matching;
     if (has("doesn't belong to this base game"))
-        return "Damaged, or the update is for a different copy: check both.";
+        return TextId::m_reason_wrong_update_or_corrupt;
     // An update over a game compressed or repacked with an earlier update in it and no map, which that update's file or the original game makes
     // up for (checkUpdateFits). A saved error from before can still say it "doesn't fit it by itself".
     if (has("in it already, so it doesn't have all of the original game") || has("doesn't fit it by itself"))
-        return "This update needs the earlier update, or the original game.";
+        return TextId::m_reason_need_earlier_update;
     // A game compressed or repacked that doesn't have all of the original game an update needs. Saved errors from before can still say "the
     // compressed copy doesn't have", or that the update "doesn't fit the compressed copy".
     if (has("compressed game doesn't have") || has("repacked game doesn't have") || has("cut-down game doesn't have") || has("game that's installed doesn't have") ||
         has("compressed copy doesn't have") || has("doesn't fit the compressed copy"))
-        return "Needs the original game: put its file on the SD card.";
+        return TextId::m_update_original_on_sd;
     if (has("can't be added to the game that's installed") || has("doesn't fit the game that's installed"))
-        return "The game is damaged, or this update is for a different copy.";
+        return TextId::m_reason_installed_wrong_update;
     if (has("enough room") || has("not enough space"))
-        return "There isn't enough free space.";
+        return TextId::m_there_isn_t_enough_free_space;
     if (has("Couldn't tell how much room is left"))
-        return "The console didn't say how much room is left. Try again.";
+        return TextId::m_reason_free_space_query_failed;
     if (has("enough memory") || has("enough free memory"))
-        return "There isn't enough memory.";
+        return TextId::m_there_isn_t_enough_memory;
     if (has("can't be found any more"))
-        return "The PC it was on stopped sharing it.";
+        return TextId::m_the_pc_it_was_on_stopped_sharing_it;
     // The system's own code, where the words don't say.
-    if (const char* coded = plainForFileSystemCode(failure))
+    if (const TextId coded = reasonForFileSystemCode(failure); coded != TextId::Count)
         return coded;
     // Anything else that stops a DLC going into its game's file (saveNsps), as on the PC. With the setting off, the game is made without it.
     if (failure.rfind("Its DLC", 0) == 0)
-        return "A DLC is damaged: get it again, or turn off Game and DLC in one file.";
+        return TextId::m_a_dlc_is_damaged_get_it_again_or_turn_off_game_and_dlc_in_one;
     if (has("damaged") || has("hash check failed") || has("doesn't match") || has("lies outside") || has("cut short") || has("BKTR") ||
         has("ended earlier than expected"))
-        return "Damaged: dump or download it again.";
-    return NoPlainReason;
+        return TextId::m_damaged_dump_or_download_it_again;
+    return TextId::Count;
 }
 
-const char* const NoPlainReason = "Something went wrong. Its details say what.";
+std::string plainReason(const std::string& failure) {
+    const auto id = plainReasonId(failure);
+    return uiText(id == TextId::Count ? TextId::m_reason_no_summary : id);
+}
+
+std::string plainReasonOrRaw(const std::string& failure) {
+    const auto id = plainReasonId(failure);
+    return id == TextId::Count ? failure : uiText(id);
+}
 
 std::string withNextStep(const std::string& failure) {
     auto has = [&](const char* text) { return failure.find(text) != std::string::npos; };
@@ -198,7 +181,7 @@ std::string withNextStep(const std::string& failure) {
     else if (has("doesn't belong to this base game") || has("a part of the original game that the"))
         next = "If the game was compressed or repacked with an earlier update in it, or its developer compressed it, the original game is needed for this update.";
     else if (has("BKTR") || has("damaged") || has("doesn't match") || has("lies outside the file") || has("cut short"))
-        next = "Dump or download it again, and check that an update is for this game's version.";
+        next = uiText(TextId::m_dump_or_download_it_again_and_check_that_an_update_is_for_this);
     else if (has("Something unexpected went wrong"))
         next = "Please report it, from + and then Help.";
     if (!next || has(next))
@@ -237,8 +220,8 @@ std::string withoutKeys(std::string text, const std::vector<std::string>& secret
         for (size_t length : lengths) {
             for (size_t at = 0; at + length <= run.size() && !found; at++) {
                 if (known.count(run.substr(at, length))) {
-                    text.replace(i, end - i, "[key left out]");
-                    end = i + strlen("[key left out]");
+                    text.replace(i, end - i, uiText(TextId::m_key_left_out));
+                    end = i + strlen(uiText(TextId::m_key_left_out));
                     found = true;
                 }
             }
@@ -360,7 +343,7 @@ std::string crashReports(const std::vector<std::string>& folders, const std::vec
         if (dumped > 0)
             text += format("(%d lines copied out of memory left out)\n", (int)dumped);
     }
-    return found.empty() ? "None from the last month.\n" : text;
+    return found.empty() ? uiText(TextId::m_none_from_the_last_month) : text;
 }
 
 const char* stateName(int state) {
@@ -375,13 +358,13 @@ void App::showHelpTopic(size_t index) {
         return;
     const HelpTopic& topic = HelpTopics[index];
     auto dialog = std::make_unique<Dialog>();
-    dialog->title = topic.title;
-    forEachLine(topic.text, [&](const std::string& line) {
+    dialog->title = topic.title.c_str();
+    forEachLine(topic.text.c_str(), [&](const std::string& line) {
         if (!line.empty())
             dialog->paragraphs.push_back(line);
     });
     dialog->qr = std::string(HelpPage) + "#" + topic.anchor;
-    dialog->qrCaption = "More on a phone";
+    dialog->qrCaption = uiText(TextId::m_more_on_a_phone);
     dialog->choices = {{"OK", nullptr}};
     dialog->cancelChoice = 0;
     _menu.reset();
@@ -473,7 +456,7 @@ void App::reportProblem(const std::string& kind, const std::string& fingerprint,
     }
     // The system's keyboard holds up the screen for as long as it's open, which isn't the app not answering.
     _watchPaused = true;
-    std::optional<std::string> typed = _platform.typeText("What were you doing? Which game, and what you pressed", 500);
+    std::optional<std::string> typed = _platform.typeText(uiText(TextId::m_what_were_you_doing_which_game_and_what_you_pressed), 500);
     _aliveAt = sys::now();
     _watchPaused = false;
     // Cancelling the keyboard cancels the report.
@@ -483,9 +466,9 @@ void App::reportProblem(const std::string& kind, const std::string& fingerprint,
     std::string said = *typed;
     bool sending = !reportAddress().empty() && _platform.isOnline();
     auto dialog = std::make_unique<Dialog>();
-    dialog->title = sending ? "Send this report?" : "Save this report?";
-    dialog->paragraphs.push_back(sending ? "It goes straight to the developer, with the version, your settings, the lists and what the app said, and no keys."
-                                         : "It's saved on the SD card, with the version, your settings, the lists and what the app said, and no keys.");
+    dialog->title = sending ? uiText(TextId::m_send_this_report) : uiText(TextId::m_save_this_report);
+    dialog->paragraphs.push_back(sending ? uiText(TextId::m_it_goes_straight_to_the_developer_with_the_version_your_settin)
+                                         : uiText(TextId::m_it_s_saved_on_the_sd_card_with_the_version_your_settings_the_l));
     if (!said.empty()) {
         // Not cut in the middle of a letter.
         size_t most = said.size();
@@ -494,10 +477,10 @@ void App::reportProblem(const std::string& kind, const std::string& fingerprint,
             while (most > 0 && ((unsigned char)said[most] & 0xC0) == 0x80)
                 most--;
         }
-        dialog->paragraphs.push_back("What you wrote: " + said.substr(0, most) + (most < said.size() ? "..." : ""));
+        dialog->paragraphs.push_back(uiFormat(TextId::m_report_user_text, {{"text", uiArg(said.substr(0, most) + (most < said.size() ? "..." : ""))}}));
     }
-    dialog->choices.push_back({sending ? "Send it" : "Save it", [this, kind, fingerprint, about, said] { sendReport(kind, fingerprint, about, said); }});
-    dialog->choices.push_back({"Cancel", nullptr});
+    dialog->choices.push_back({sending ? uiText(TextId::m_send_it) : uiText(TextId::m_save_it), [this, kind, fingerprint, about, said] { sendReport(kind, fingerprint, about, said); }});
+    dialog->choices.push_back({uiText(TextId::m_cancel), nullptr});
     dialog->cancelChoice = 1;
     _menu.reset();
     _dialog = std::move(dialog);
@@ -515,12 +498,11 @@ void App::sendReport(const std::string& kind, const std::string& fingerprint, co
     }
     _reporting = true;
     _reportThread.join();
-    showMessage("Sending the report", "It goes straight to the developer, with the version, your settings, the lists and what the app said, and no keys. "
-        "What came of it shows here once it's back.");
+    showMessage(uiText(TextId::m_sending_the_report), uiText(TextId::m_it_goes_straight_to_the_developer_with_the_version_your_settin));
     _reportThread.start([this, said, report, kind, fingerprint, about] {
         constexpr size_t Most = 800000;
         std::string body = report.size() > Most ? "[...]\n" + report.substr(report.size() - Most) : report;
-        std::string title = !about.empty() ? about : said.empty() ? std::string("A report from the Switch") : said.substr(0, 80);
+        std::string title = !about.empty() ? about : said.empty() ? std::string(uiText(TextId::m_a_report_from_the_switch)) : said.substr(0, 80);
         std::string json = "{\"app\":\"hacBrewPackLZ\",\"version\":" + jsonString(AppVersion) + ",\"platform\":\"Switch\",\"kind\":" + jsonString(kind) +
             ",\"fingerprint\":" + jsonString(fingerprint) + ",\"title\":" + jsonString(title) + ",\"said\":" + jsonString(said) + ",\"report\":" + jsonString(body) +
             ",\"device\":" + jsonString(deviceName()) + ",\"count\":1}";
@@ -530,27 +512,27 @@ void App::sendReport(const std::string& kind, const std::string& fingerprint, co
             std::string text(reply.second.begin(), reply.second.end());
             std::string status = jsonValue(text, "status");
             if (reply.first == 200 && status == "received") {
-                noticeTitle = "Report sent";
-                noticeText = "Sent as report " + jsonValue(text, "id") + ". Thanks: it goes straight to the developer.";
+                noticeTitle = uiText(TextId::m_report_sent);
+                noticeText = uiFormat(TextId::m_dialog_report_id, {{"id", uiArg(jsonValue(text, "id"))}});
             } else if (reply.first == 200 && (status == "fixed" || status == "known")) {
                 std::string fixedIn = jsonValue(text, "fixedIn");
-                noticeTitle = "A known problem";
-                noticeText = status == "fixed" && !fixedIn.empty() ? "It's fixed in version " + fixedIn + ". Updating to it should sort it out." : "It's known, and being worked on.";
+                noticeTitle = uiText(TextId::m_a_known_problem);
+                noticeText = status == "fixed" && !fixedIn.empty() ? uiFormat(TextId::m_dialog_fixed_version, {{"version", uiArg(fixedIn)}}) : uiText(TextId::m_it_s_known_and_being_worked_on);
             } else {
                 std::string why = jsonValue(text, "error");
-                throw ToolError(why.empty() ? format("The report service said %ld", reply.first) : why);
+                throw ToolError(why.empty() ? uiFormat(TextId::m_the_report_service_said_ld, {{"arg1", uiArg(reply.first)}}) : why);
             }
         } catch (const std::exception& e) {
             logLine(std::string("The report couldn't be sent: ") + e.what());
-            noticeTitle = "Report saved instead";
-            noticeText = std::string("It couldn't be sent (") + e.what() + "), so it's saved as " + _platform.dataFolder() + "/report.txt";
+            noticeTitle = uiText(TextId::m_report_saved_instead);
+            noticeText = uiFormat(TextId::m_dialog_report_saved, {{"reason", uiArg(e.what())}, {"path", uiArg(_platform.dataFolder() + "/report.txt")}});
             try {
                 std::string text = said.empty() ? report : "What I was doing: " + said + "\n\n" + report;
                 sys::File file(_platform.dataFolder() + "/report.txt", sys::File::Mode::Create);
                 file.write(0, text.data(), text.size());
                 file.flush();
             } catch (const ToolError& saving) {
-                noticeText = std::string("It couldn't be sent or saved: ") + saving.what();
+                noticeText = uiFormat(TextId::m_dialog_report_failed, {{"reason", uiArg(saving.what())}});
             }
         }
         {
@@ -648,13 +630,13 @@ void App::saveReport(const std::string& said) {
         }
         sys::commit(path);
         logLine("Report saved to " + path);
-        dialog->title = "Report saved";
-        dialog->paragraphs.push_back("It's at " + path + ", with what's on the lists, what happened, the app's log and what Atmosph\xC3\xA8re says crashed lately. None of your keys are in it.");
-        dialog->paragraphs.push_back("Post it, and what you were doing, as a new issue on GitLab, which needs an account there. The code opens that page on a phone.");
+        dialog->title = uiText(TextId::m_report_saved);
+        dialog->paragraphs.push_back(uiFormat(TextId::m_report_path_details, {{"path", uiArg(path)}, {"details", uiArg(uiText(TextId::m_with_what_s_on_the_lists_what_happened_the_app_s_log_and_what))}}));
+        dialog->paragraphs.push_back(uiText(TextId::m_post_it_and_what_you_were_doing_as_a_new_issue_on_gitlab_which));
         dialog->qr = NewIssuePage;
-        dialog->qrCaption = "New issue";
+        dialog->qrCaption = uiText(TextId::m_report_open_issue);
     } catch (const ToolError& e) {
-        dialog->title = "The report couldn't be saved";
+        dialog->title = uiText(TextId::m_the_report_couldn_t_be_saved);
         dialog->paragraphs.push_back(e.what());
     }
     dialog->choices = {{"OK", nullptr}};
@@ -814,16 +796,16 @@ void App::checkUpdateFits(const TitleJob& job, bool installedOverIt) {
         compressedCopy = compressed;
     }
     // A game made with compression off, with an update in it, is said as what it is: repacked.
-    const char* kind = compressedCopy ? "compressed" : "repacked";
+    const char* kind = compressedCopy ? "compressed" : uiText(TextId::m_repacked_ebf489b);
     u32 inIt = job.main->meta.version;
     if (copy && inIt > 0 && !mapped) {
         throw ToolError(installedOverIt
-            ? format("This %s game has update v%u in it already, so it doesn't have all of the original game the new update needs, and the game won't start. Remove the new update, and put its file on Game files with update v%u's file or the original game", kind, inIt, inIt)
-            : format("The installed %s game has update v%u in it already, so it doesn't have all of the original game this update needs. Put update v%u's file on Game files too, or the original game", kind, inIt, inIt));
+            ? uiFormat(TextId::m_this_s_game_has_update_v_u_in_it_already_so_it_doesn_t_have_al, {{"arg1", uiArg(kind)} , {"arg2", uiArg(inIt)} , {"arg3", uiArg(inIt)}})
+            : uiFormat(TextId::m_the_installed_s_game_has_update_v_u_in_it_already_so_it_doesn, {{"arg1", uiArg(kind)} , {"arg2", uiArg(inIt)} , {"arg3", uiArg(inIt)}}));
     }
     if (copy) {
-        throw ToolError(installedOverIt ? format("This update needs parts of the original game that the %s game doesn't have, so the game won't start. Remove the update, and put its file on Game files with the original game", kind)
-                                        : format("The %s game that's installed doesn't have all of the original game this update needs. Put the original game on Game files with it", kind));
+        throw ToolError(installedOverIt ? uiFormat(TextId::m_this_update_needs_parts_of_the_original_game_that_the_s_game_d, {{"arg1", uiArg(kind)}})
+                                        : uiFormat(TextId::m_the_s_game_that_s_installed_doesn_t_have_all_of_the_original_g, {{"arg1", uiArg(kind)}}));
     }
     // What the check found, without the file and offset it was found at, where it says the update is for another copy (whyMismatch).
     size_t found = mismatch.find("The game's data there");

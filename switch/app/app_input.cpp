@@ -1,3 +1,4 @@
+#include "ui_i18n.h"
 // What the buttons and the touch screen do, and what changes by itself from one frame to the next.
 #include "app_internal.h"
 
@@ -23,7 +24,7 @@ void App::update(const InputState& input, double dt) {
     }
 
     if (_sayStoppedLooking.exchange(false))
-        showToast("Stopped looking. Refresh the list in the + menu to look again");
+        showToast(uiText(TextId::m_stopped_looking_refresh_the_list_in_the_menu_to_look_again));
 
     if (_resultsReady.exchange(false)) {
         _screen = Screen::Results;
@@ -39,7 +40,8 @@ void App::update(const InputState& input, double dt) {
             sys::Lock lock(_mutex);
             why = _unexpected;
         }
-        showMessage("That didn't work", (why.empty() ? std::string("Something unexpected went wrong.") : why + ".") + (!_logProblem.empty() ? " And the log couldn't be written: " + _logProblem : _log ? " There's more in " + _logPath : std::string()));
+        showMessage(uiText(TextId::m_that_didn_t_work), (why.empty() ? std::string(uiText(TextId::m_something_unexpected_went_wrong)) : why + ".") + (!_logProblem.empty() ? " " + uiFormat(TextId::m_dialog_log_failed, {{"reason", uiArg(_logProblem)}})
+                     : _log ? " " + uiFormat(TextId::m_dialog_log_path, {{"path", uiArg(_logPath)}}) : std::string()));
     }
 
     catchUpWithDrives();
@@ -69,7 +71,10 @@ void App::update(const InputState& input, double dt) {
         _platform.setWorking(working, working && _settings.boost);
     }
 
+    const u64 dialogBeforeTouch = _dialog ? _dialog->serial : 0;
     handleTouch(input);
+    if (dialogBeforeTouch != (_dialog ? _dialog->serial : 0))
+        pressed = 0; // The same frame must not also approve the newly opened dialog.
 
     if (_dialog) {
         updateDialog(pressed);
@@ -158,7 +163,7 @@ void App::showWhatsWaiting() {
             _saveProblemShown = _saveProblemShown || !problem.empty();
         }
         if (!problem.empty()) {
-            showMessage("That couldn't be saved", problem);
+            showMessage(uiText(TextId::m_that_couldn_t_be_saved), problem);
             return;
         }
 
@@ -173,13 +178,13 @@ void App::showWhatsWaiting() {
             showMessage(title, text);
             if (!program.empty()) {
                 _dialog->choices.clear();
-                _dialog->choices.push_back({"Restart now", [this, program] {
+                _dialog->choices.push_back({uiText(TextId::m_restart_now), [this, program] {
                     if (_platform.restartAfterExit(program))
                         _quit = true;
                     else
-                        showMessage("It can't restart from here", "Close this and open it again to use the new version.");
+                        showMessage(uiText(TextId::m_it_can_t_restart_from_here), uiText(TextId::m_close_this_and_open_it_again_to_use_the_new_version));
                 }});
-                _dialog->choices.push_back({"Later", nullptr});
+                _dialog->choices.push_back({uiText(TextId::m_not_now), nullptr});
                 _dialog->cancelChoice = 1;
             }
             return;
@@ -194,7 +199,7 @@ void App::showWhatsWaiting() {
         _notes.clear();
     }
     if (!notes.empty()) {
-        showMessage("Last time", notes);
+        showMessage(uiText(TextId::m_last_time), notes);
         return;
     }
 
@@ -216,9 +221,8 @@ void App::showWhatsWaiting() {
     // Once each time it's opened as an applet, as that's what has it short of memory, and the way round it isn't anything anyone would guess.
     if (_memoryLimited && !_appletSaid && _screen == Screen::Main) {
         _appletSaid = true;
-        showMessage("Opened from the Album", format("From the Album, the app only gets %s of memory to work with. Big games may not fit. "
-                                                  "For all the memory there is, hold R while starting any game: the homebrew menu opens in its place, and this app opened from there gets about 3 GB.",
-                                                  formatSize(sys::workMemory()).c_str()));
+        showMessage(uiText(TextId::m_opened_from_the_album),
+                    uiFormat(TextId::m_dialog_album_memory, {{"size", uiArg(formatSize(sys::workMemory()))}}));
     }
 }
 
@@ -243,7 +247,7 @@ void App::catchUpWithDrives() {
         }
     }
     if (_drives.size() != before)
-        showToast(_drives.size() > before ? "USB drive found" : "USB drive taken out");
+        showToast(_drives.size() > before ? uiText(TextId::m_usb_drive_found) : uiText(TextId::m_usb_drive_taken_out));
     if (_browser && _browser->path.empty())
         browseTo("");
 }
@@ -275,7 +279,7 @@ void App::catchUpWithPcs() {
     if (fromPcs && now != before) {
         quietenWorker();
         forgetFileScan();
-        showToast(now.size() >= before.size() ? "Found a PC sharing its games" : "A PC stopped sharing its games");
+        showToast(now.size() >= before.size() ? uiText(TextId::m_found_a_pc_sharing_its_games) : uiText(TextId::m_a_pc_stopped_sharing_its_games));
     }
 }
 
@@ -422,16 +426,16 @@ void App::updateOptions(u32 pressed, const InputState& input, double dt) {
     if (_rebuildOptions) {
         _rebuildOptions = false;
         // The one that asked for it stays where the focus is, or More or Fewer settings, which changes its name when it's pressed.
-        std::string focused = _optionFocus >= 0 && _optionFocus < (int)_options.size() ? _options[(size_t)_optionFocus].label : "";
+        const auto focused = _optionFocus >= 0 && _optionFocus < (int)_options.size() ? _options[(size_t)_optionFocus].id : TextId::Count;
         buildOptions();
         _optionFocus = std::min(_optionFocus, (int)_options.size() - 1);
         int found = -1;
         for (int i = 0; i < (int)_options.size() && found < 0; i++) {
-            if (_options[(size_t)i].label == focused)
+            if (focused != TextId::Count && _options[(size_t)i].id == focused)
                 found = i;
         }
         for (int i = 0; i < (int)_options.size() && found < 0; i++) {
-            if (_options[(size_t)i].label == "More settings" || _options[(size_t)i].label == "Fewer settings")
+            if (_options[(size_t)i].id == TextId::m_more_settings)
                 found = i;
         }
         if (found >= 0)
@@ -531,13 +535,18 @@ void App::updateDialog(u32 pressed) {
         _dirty = true;
     }
     int chosen = (pressed & ButtonA) ? dialog.focus : (pressed & ButtonB) ? dialog.cancelChoice : -1;
-    if (chosen >= 0) {
-        auto action = dialog.choices[(size_t)chosen].action;
-        _dialog.reset();
-        _dirty = true;
-        if (action)
-            action();
-    }
+    dispatchDialogChoice(chosen, dialog.serial);
+}
+
+void App::dispatchDialogChoice(int chosen, u64 serial) {
+    if (!_dialog || _dialog->serial != serial || chosen < 0 || (size_t)chosen >= _dialog->choices.size())
+        return;
+    auto action = std::move(_dialog->choices[(size_t)chosen].action);
+    _dialog.reset();
+    _hits.clear();
+    _dirty = true;
+    if (action)
+        action();
 }
 
 void App::updateMenu(u32 pressed, const InputState& input, double dt) {
@@ -748,7 +757,7 @@ App::Snapshot App::snapshot() {
                 s.insidePath = "found: " + in.finding;
             for (int index : insideShownLocked()) {
                 const InsideNode& node = in.nodes[(size_t)index];
-                s.insideEntries.push_back(node.name + " | " + (node.folder ? std::string("Folder") : node.kind) + " | " + formatSize(node.size));
+                s.insideEntries.push_back(node.name + " | " + (node.folder ? std::string(uiText(TextId::m_folder)) : node.kind) + " | " + formatSize(node.size));
             }
         }
         s.insideFocus = in.focus;
@@ -869,7 +878,7 @@ App::Snapshot App::snapshot() {
         static const char* const stopKinds[] = {"Line", "Game", "Act", "Choose", "Sources"};
         seen.kind = stopKinds[(int)stop.kind];
         const OverviewLine& line = overview.cards[stop.tab].lines[(size_t)stop.line];
-        seen.label = stop.kind == OverviewStop::Act ? actLabel(line) : stop.kind == OverviewStop::Choose ? "Choose games" : stop.kind == OverviewStop::Sources ? "Where to look" : "";
+        seen.label = stop.kind == OverviewStop::Act ? actLabel(line) : stop.kind == OverviewStop::Choose ? uiText(TextId::m_choose_games) : stop.kind == OverviewStop::Sources ? uiText(TextId::m_where_to_look) : "";
         s.overviewStops.push_back(seen);
     }
     s.overviewFocus = layout.stops.empty() ? 0 : overviewStopIndex(overview, layout);

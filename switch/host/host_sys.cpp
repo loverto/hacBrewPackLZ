@@ -1,5 +1,6 @@
 // The engine's view of a PC, so that all of it can be run and tested here.
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
@@ -183,7 +184,7 @@ File::File(const std::string& path, Mode mode, i64) : _impl(new Impl) {
         _impl = nullptr;
         throw ToolError(format("Couldn't open '%s' (2001-0106)", path.c_str()));
     }
-    bool creates = mode == Mode::Create || mode == Mode::Sized;
+    bool creates = mode == Mode::Create || mode == Mode::Sized || mode == Mode::Exclusive;
     Over over = overLink(path, creates ? "create file" : "open file", true, &_impl->link);
     if (over == Over::Closed) {
         delete _impl;
@@ -192,15 +193,18 @@ File::File(const std::string& path, Mode mode, i64) : _impl(new Impl) {
     }
     _impl->path = path;
 #ifdef _WIN32
-    const wchar_t* flags = mode == Mode::Read ? L"rb" : creates ? L"w+b" : L"r+b";
+    const wchar_t* flags = mode == Mode::Exclusive ? L"w+bx" : mode == Mode::Read ? L"rb" : creates ? L"w+b" : L"r+b";
     _impl->file = _wfopen(toPath(path).c_str(), flags);
 #else
-    const char* flags = mode == Mode::Read ? "rb" : creates ? "w+b" : "r+b";
+    const char* flags = mode == Mode::Exclusive ? "w+bx" : mode == Mode::Read ? "rb" : creates ? "w+b" : "r+b";
     _impl->file = fopen(path.c_str(), flags);
 #endif
     if (!_impl->file) {
+        const bool exists = mode == Mode::Exclusive && errno == EEXIST;
         delete _impl;
         _impl = nullptr;
+        if (exists)
+            throw Exists(format("File already exists: %s", path.c_str()));
         throw ToolError(format("Couldn't open '%s'", path.c_str()));
     }
     // Done, and then the answer lost: asked again over a new link, a file just made is there already (2002-0002), as the console says.

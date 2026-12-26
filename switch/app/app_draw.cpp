@@ -1,3 +1,4 @@
+#include "ui_i18n.h"
 // What's on screen. Everything is drawn again from what's known whenever something changes, so there's no screen state to get out of step
 // with the work going on behind it.
 #include "app_internal.h"
@@ -46,11 +47,11 @@ constexpr int BarRight = 1234;
 /// A rough idea of a length of time, which is all anyone can say about time left.
 std::string roughTime(double seconds) {
     if (seconds < 60)
-        return "Under a minute";
+        return uiText(TextId::m_under_a_minute);
     int minutes = (int)(seconds / 60 + 0.5);
     if (minutes < 60)
-        return format("%d min", minutes);
-    return format("%d h %d min", minutes / 60, minutes % 60);
+        return uiFormat(TextId::m_d_min, {{"arg1", uiArg(minutes)}});
+    return uiFormat(TextId::m_d_h_d_min, {{"arg1", uiArg(minutes / 60)} , {"arg2", uiArg(minutes % 60)}});
 }
 
 /// Where the next character of some UTF-8 starts.
@@ -96,7 +97,7 @@ std::string initialsOf(const std::string& name) {
 /// Words that explain something, wrapped over as many lines as there's room for. Anything that still doesn't fit ends in an ellipsis rather
 /// than stopping mid-sentence, and is noted, so the tests can say so.
 float App::drawExplanation(Canvas& c, float x, float baseline, const std::string& text, float size, float width, float lineHeight, Color color, int maxLines) {
-    auto lines = wrapText(_font, text, size, width);
+    auto lines = wrapText(_font, (text), size, width);
     if (maxLines > 0 && (int)lines.size() > maxLines) {
         _cut.push_back(text);
         lines.resize((size_t)maxLines);
@@ -116,7 +117,7 @@ float App::drawExplanation(Canvas& c, float x, float baseline, const std::string
 int App::descriptionLines(const std::vector<OptionItem>& items, float width) {
     size_t most = 2;
     for (auto& item : items)
-        most = std::max(most, wrapText(_font, item.help, 15, width).size());
+        most = std::max(most, wrapText(_font, (item.help), 15, width).size());
     return (int)std::min<size_t>(most, 4);
 }
 
@@ -336,11 +337,11 @@ void App::drawHints(Canvas& c, const std::vector<Hint>& hints) {
     constexpr float Gap = 18;
     float x = ScreenW - 24;
     for (auto it = hints.rbegin(); it != hints.rend(); ++it) {
-        float labelW = _font.measure(it->label, LabelSize);
+        float labelW = _font.measure((it->label), LabelSize);
         float start = x - labelW - 8 - Radius * 2;
         Color ink = it->enabled ? t.text : t.faint;
         drawButtonGlyph(c, start + Radius, (float)HintY, it->button, Radius, ink, t.background);
-        c.text(_font, start + Radius * 2 + 8, HintY + LabelSize * 0.36f, it->label, LabelSize, ink);
+        c.text(_font, start + Radius * 2 + 8, HintY + LabelSize * 0.36f, (it->label), LabelSize, ink);
         if (it->enabled)
             _hits.push_back(Hit{Rect{(int)start - 8, FooterY + 4, (int)(x - start) + 16, ScreenH - FooterY - 4}, it->action});
         x = start - Gap;
@@ -414,7 +415,7 @@ void App::drawStorage(Canvas& c, int x, int width, const char* label, i64 free, 
     if (free < 0 || total <= 0)
         return;
     c.text(_font, (float)x, 30, label, 14, t.dim);
-    c.textRight(_font, (float)(x + width), 30, formatSize(free) + " free", 14, t.text);
+    c.textRight(_font, (float)(x + width), 30, uiFormat(TextId::m_home_free_space_value, {{"size", uiArg(formatSize(free))}}), 14, t.text);
     drawMeterBar(c, Rect{x, 40, width, 5}, free, total, frees);
 }
 
@@ -457,7 +458,7 @@ void App::drawTopBar(Canvas& c) {
     constexpr float TabSize = 18;
     constexpr int PillH = 44, Inset = 4, Pad = 20, Middle = TopBarH / 2;
     constexpr int Positions = TabCount + 1;
-    const char* names[Positions] = {"Overview", "Installed games", "Game files"};
+    const char* names[Positions] = {uiText(TextId::m_overview), uiText(TextId::m_installed_games), uiText(TextId::m_game_files)};
     int xs[Positions], widths[Positions];
     int here = position();
     int total = Inset * 2;
@@ -491,12 +492,12 @@ void App::drawTopBar(Canvas& c) {
         return;
     i64 sd = freedOnLocked(Storage::Sd), console = freedOnLocked(Storage::Nand);
     if (_freeUsb >= 0) {
-        drawStorage(c, 770, 140, "SD card", _freeSd, _totalSd, sd);
-        drawStorage(c, 930, 140, "Console", _freeNand, _totalNand, console);
+        drawStorage(c, 770, 140, uiText(TextId::m_sd_card), _freeSd, _totalSd, sd);
+        drawStorage(c, 930, 140, uiText(TextId::m_console), _freeNand, _totalNand, console);
         drawStorage(c, 1090, 140, "USB", _freeUsb, _totalUsb, 0);
     } else {
-        drawStorage(c, 830, 190, "SD card", _freeSd, _totalSd, sd);
-        drawStorage(c, 1050, 190, "Console", _freeNand, _totalNand, console);
+        drawStorage(c, 830, 190, uiText(TextId::m_sd_card), _freeSd, _totalSd, sd);
+        drawStorage(c, 1050, 190, uiText(TextId::m_console), _freeNand, _totalNand, console);
     }
 }
 
@@ -599,9 +600,9 @@ void App::drawColumns(Canvas& c, const std::vector<Row*>& rows) {
     // On Done, what each was, what it takes now and what was freed, in the places To do has what it takes, what it'll come to and what
     // it'll save.
     bool done = _view[_tab] == View::Done;
-    column(NowRight, done ? "Was" : "Now", !done && _settings.sort == 1);
-    column(AfterRight, done ? "Now" : "After", done && _settings.sort == 1);
-    column(SavedRight, done ? "Freed" : atLeast ? "Saves at least" : "Saved", _settings.sort == 0);
+    column(NowRight, done ? uiText(TextId::m_was) : uiText(TextId::m_now), !done && _settings.sort == 1);
+    column(AfterRight, done ? uiText(TextId::m_now) : uiText(TextId::m_after), done && _settings.sort == 1);
+    column(SavedRight, done ? uiText(TextId::m_freed) : atLeast ? uiText(TextId::m_saves_at_least) : uiText(TextId::m_saved), _settings.sort == 0);
 }
 
 App::ShownRow App::shownLocked(const Row& row) const {
@@ -621,20 +622,20 @@ App::ShownRow App::shownLocked(const Row& row) const {
     shown.second = row.detail;
     shown.secondKind = ShownRow::Plain;
     if (blocked) {
-        shown.second = row.blocked == UpdateNoNewer ? UpdateNoNewerShort : row.blocked;
+        shown.second = row.blocked == UpdateNoNewer ? uiText(TextId::m_list_update_must_remove) : row.blocked;
         shown.secondKind = ShownRow::Faint;
     } else if (row.state == RowState::Failed) {
         // In a few plain words, which the failure as it's said, under About this game, doesn't always manage.
         shown.second = plainReason(row.message);
         shown.secondKind = ShownRow::Bad;
     } else if (row.state == RowState::Done) {
-        shown.second = row.freed > 0 ? format("%s. %s freed", _settings.compress ? "Compressed" : "Repacked", formatSize(row.freed).c_str()) : "Done" + whichFile;
+        shown.second = row.freed > 0 ? uiFormat(TextId::m_s_s_freed, {{"arg1", uiArg(_settings.compress ? uiText(TextId::m_compressed) : uiText(TextId::m_repacked))} , {"arg2", uiArg(formatSize(row.freed).c_str())}}) : uiText(TextId::m_done) + whichFile;
         shown.secondKind = ShownRow::Good;
     } else if (row.updateOverCopy) {
-        shown.second = UpdateToMakePart;
+        shown.second = uiText(TextId::m_list_update_must_merge);
         shown.secondKind = ShownRow::Warn;
     } else if (toInstall) {
-        shown.second = "Compressed, not installed yet" + whichFile;
+        shown.second = uiText(TextId::m_compressed_not_installed_yet) + whichFile;
         shown.secondKind = ShownRow::Good;
     } else if (compressed) {
         // What compressing freed, which a copy this tool made says. Installed, a game that doesn't say had nothing compressed: it's as small as
@@ -642,14 +643,14 @@ App::ShownRow App::shownLocked(const Row& row) const {
         // is only known to be compressed. Who compressed it is for Details.
         i64 freed = row.hasEstimate ? row.estimate.freedBytes : 0;
         bool installed = row.tab == TabInstalled;
-        shown.second = freed > 0 ? format(installed ? "Compressed, %s freed" : "Compressed, %s smaller", formatSize(freed).c_str()) + whichFile
-                     : installed ? "Nothing to gain: no game data to compress" : "Already compressed" + whichFile;
+        shown.second = freed > 0 ? uiFormat(installed ? TextId::m_row_compressed_freed : TextId::m_row_compressed_smaller, {{"size", uiArg(formatSize(freed))}}) + whichFile
+                     : installed ? uiText(TextId::m_nothing_to_gain_no_game_data_to_compress) : uiText(TextId::m_already_compressed) + whichFile;
         shown.secondKind = ShownRow::Good;
     } else if ((row.byMakers || (row.hasEstimate && row.estimate.byMakers)) && row.belowMinimum.empty() && !row.notSure && _settings.compress) {
         // Its developer or another tool compressed it, which its headers or its analysis say: to do when making it again here is worth it, which
         // the columns say, but only ever ticked by hand, as its updates would then need the original game. Not worth it, or not sure yet, it
         // says so as any other game does, below.
-        shown.second = UpdatesNeedOriginal + whichFile;
+        shown.second = uiText(TextId::m_list_updates_need_original) + whichFile;
         shown.secondKind = ShownRow::Warn;
     } else if (!row.belowMinimum.empty() && !(row.dlcNotInFile && row.titleId == row.application)) {
         // A game whose DLC isn't in its file keeps its details, which say so. Its Saved column says what that saves.
@@ -657,13 +658,13 @@ App::ShownRow App::shownLocked(const Row& row) const {
         shown.secondKind = ShownRow::Warn;
     } else if (row.notSure) {
         // It may save more than a first look can say. Thorough, it's read in full by itself in turn. Quick, it stays as it is unless it's ticked.
-        shown.second = std::string(_settings.thorough ? "May save more: it's measured in turn" : "May save more: Thorough analysis measures it") + whichFile;
+        shown.second = std::string(_settings.thorough ? uiText(TextId::m_may_save_more_it_s_measured_in_turn) : uiText(TextId::m_may_save_more_thorough_analysis_measures_it)) + whichFile;
     } else if (row.ownCopyAgain()) {
         // This tool's copy, made by an older version or at other settings, worth making again: the columns say what that saves.
         shown.second = SmallerAgain + whichFile;
     } else if (row.hasEstimate && row.estimate.packedBytes > 0 && row.estimate.inputBytes != row.estimate.packedBytes) {
         // Being installed, an NSZ is compared with what it takes installed as it is, which its Now says, so this says what the file is.
-        shown.second = format("A %s file, %s installed as it is", formatSize(row.estimate.packedBytes).c_str(), formatSize(row.estimate.inputBytes).c_str()) + whichFile;
+        shown.second = uiFormat(TextId::m_a_s_file_s_installed_as_it_is, {{"arg1", uiArg(formatSize(row.estimate.packedBytes).c_str())} , {"arg2", uiArg(formatSize(row.estimate.inputBytes).c_str())}}) + whichFile;
     }
 
     shown.whichFile = whichFile;
@@ -672,22 +673,22 @@ App::ShownRow App::shownLocked(const Row& row) const {
     if (row.state == RowState::Working) {
         // Read in full, it takes a while, so it says that's what's going on.
         // A game being read in full is still "Measuring" while it waits for first looks in the middle of it.
-        shown.status = row.hasEstimate && (!row.estimate.measured || row.measureAgain) && (_analystMeasuring || _lookingWhileMeasuring) ? "Measuring" : "Looking at it";
+        shown.status = row.hasEstimate && (!row.estimate.measured || row.measureAgain) && (_analystMeasuring || _lookingWhileMeasuring) ? uiText(TextId::m_measuring) : uiText(TextId::m_looking_at_it);
     } else if (toInstall) {
         // Nothing to save, as it's compressed already: what's left is putting it on the console.
-        shown.status = "Ready to install";
+        shown.status = uiText(TextId::m_ready_to_install);
         shown.after = shown.now;
-        shown.saved = "Nothing more";
+        shown.saved = uiText(TextId::m_nothing_more);
         shown.nothing = true;
     } else if (compressed) {
         // "Nothing" alone, beside what it freed and under a heading of Saved, would read as if compressing it had saved nothing.
-        shown.status = "(tick)";
+        shown.status = uiText(TextId::m_tick);
         shown.after = shown.now;
-        shown.saved = "Nothing more";
+        shown.saved = uiText(TextId::m_nothing_more);
         shown.nothing = true;
     } else if (row.notSure) {
         // A first look can't vouch for it, so there's no figure to give until it's measured.
-        shown.saved = "Not sure";
+        shown.saved = uiText(TextId::m_not_sure);
         shown.notSure = true;
     } else if (row.hasEstimate) {
         // What it's sure to save, and what it comes to with that, so the two add up. One that would come out larger says by how much, below
@@ -707,18 +708,18 @@ App::ShownRow App::shownLocked(const Row& row) const {
         } else if (_settings.compress && !row.estimate.measured && !row.estimate.alreadyCompressed) {
             // A first look can't say a game saves nothing, as for one its developer compressed, made again here: it may save more, which
             // reading it in full finds out. One all compressed already, made again to put its DLC in its file, saves nothing.
-            shown.saved = "Not sure";
+            shown.saved = uiText(TextId::m_not_sure);
             shown.notSure = true;
         } else {
             // Measured, or nothing to compress: it saves nothing, or only the margin of error, at the size it is. 0 B or a figure below zero
             // misled, and no figure at all looked like one still to come.
             shown.after = shown.now;
-            shown.saved = "Nothing";
+            shown.saved = uiText(TextId::m_nothing);
             shown.nothing = true;
         }
     } else if (!blocked && row.state != RowState::Failed) {
         // Not looked at yet, so nothing is known about it, which is said in words rather than left blank.
-        shown.saved = "Not yet";
+        shown.saved = uiText(TextId::m_not_yet);
         shown.notSure = true;
     }
     return shown;
@@ -729,7 +730,7 @@ App::ShownRow App::shownLocked(const Row& row) const {
 /// the Saved column, called Freed there, has what compressing it freed.
 App::ShownRow App::shownInViewLocked(const Row& row) const {
     ShownRow shown = shownLocked(row);
-    if (_view[row.tab] != View::Done || row.state == RowState::Working || shown.status == "Ready to install")
+    if (_view[row.tab] != View::Done || row.state == RowState::Working || shown.status == uiText(TextId::m_ready_to_install))
         return shown;
     bool compressed = isCompressed(row);
     bool apart = !row.blocked.empty() || row.state == RowState::Failed || row.updateOverCopy;
@@ -744,7 +745,7 @@ App::ShownRow App::shownInViewLocked(const Row& row) const {
     shown.notSure = false;
     shown.saved = freed > 0 && (compressed || older) ? formatSize(freed) : "";
     shown.freed = !shown.saved.empty();
-    shown.status = compressed ? "(tick)" : "";
+    shown.status = compressed ? uiText(TextId::m_tick) : "";
     return shown;
 }
 
@@ -769,7 +770,7 @@ void App::drawRow(Canvas& c, const Row& row, int y) {
     c.textFit(_font, TextX, mid + 18, shown.second, 14.5f, TextW, kinds[shown.secondKind]);
 
     float number = mid + 6;
-    bool onDone = _view[row.tab] == View::Done && row.state != RowState::Working && shown.status != "Ready to install";
+    bool onDone = _view[row.tab] == View::Done && row.state != RowState::Working && shown.status != uiText(TextId::m_ready_to_install);
     if (!onDone)
         c.textRight(_font, NowRight, number, shown.now, 16.5f, main);
 
@@ -782,20 +783,20 @@ void App::drawRow(Canvas& c, const Row& row, int y) {
             c.textRight(_font, NowRight, number, formatSize(row.now + freed), 16.5f, main);
             c.textRight(_font, AfterRight, number, shown.now, 16.5f, main);
             c.textRight(_font, SavedRight, number, formatSize(freed), 16.5f, t.accent, true);
-            c.textRight(_font, BarRight, mid - 4, format("\xE2\x88\x92%.0f%%", (1 - kept) * 100), 16.5f, main);
+            c.textRight(_font, BarRight, mid - 4, (format("\xE2\x88\x92%.0f%%", (1 - kept) * 100)), 16.5f, main);
             drawShareBar(c, Rect{BarX, (int)(mid + 6), BarRight - BarX, 6}, kept);
         } else {
-            c.textRight(_font, NowRight, number, compressed ? "Not known" : shown.now, 16.5f, compressed ? t.dim : main);
+            c.textRight(_font, NowRight, number, compressed ? uiText(TextId::m_not_known) : shown.now, 16.5f, compressed ? t.dim : main);
             c.textRight(_font, AfterRight, number, shown.now, 16.5f, main);
-            c.textRight(_font, SavedRight, number, compressed ? "Not known" : "Nothing", 16.5f, t.dim);
+            c.textRight(_font, SavedRight, number, (compressed ? uiText(TextId::m_not_known) : uiText(TextId::m_nothing)), 16.5f, t.dim);
         }
         return;
     }
     if (row.state == RowState::Working) {
         drawSpinner(c, AfterRight - 8.0f, y + RowH / 2.0f, 9);
-        c.text(_font, AfterRight + 16.0f, number - 1, shown.status, 15, t.dim);
-    } else if (shown.status == "Ready to install") {
-        c.textRight(_font, BarRight, number, shown.status, 16.5f, row.ticked ? t.accent : t.dim, row.ticked);
+        c.text(_font, AfterRight + 16.0f, number - 1, (shown.status), 15, t.dim);
+    } else if (shown.status == uiText(TextId::m_ready_to_install)) {
+        c.textRight(_font, BarRight, number, (shown.status), 16.5f, row.ticked ? t.accent : t.dim, row.ticked);
     } else if (compressed) {
         drawTick(c, BarRight - 13.0f, y + RowH / 2.0f, 13, true, true);
     } else if (shown.notSure) {
@@ -804,7 +805,7 @@ void App::drawRow(Canvas& c, const Row& row, int y) {
         bool wanted = row.belowMinimum.empty();
         bool grows = row.estimate.savedBytes() < 0;
         Color strong = grows ? t.bad : !row.ticked ? t.dim : wanted ? t.accent : t.warn;
-        c.textRight(_font, AfterRight, number, shown.after, 16.5f, main);
+        c.textRight(_font, AfterRight, number, (shown.after), 16.5f, main);
         c.textRight(_font, SavedRight, number, shown.saved, 16.5f, strong, true);
         // What the game comes to: the figure in the colour of the sizes, and the bar with what goes in the colour of what's saved.
         c.textRight(_font, BarRight, mid - 4, shown.share, 16.5f, grows ? t.bad : main);
@@ -817,12 +818,12 @@ void App::drawRow(Canvas& c, const Row& row, int y) {
         }
         drawShareBar(c, Rect{BarX, (int)(mid + 6), BarRight - BarX, 6}, row.barShown, strong);
     } else if (!shown.after.empty() && !shown.nothing) {
-        c.textRight(_font, AfterRight, number, shown.after, 16.5f, t.faint);
+        c.textRight(_font, AfterRight, number, (shown.after), 16.5f, t.faint);
         c.textRight(_font, SavedRight, number, shown.saved, 16.5f, t.faint);
     }
     // Sure to save nothing, compressed already or not: the size it stays at, and that in words, beside its tick or what's left to do.
     if (shown.nothing) {
-        c.textRight(_font, AfterRight, number, shown.after, 16.5f, main);
+        c.textRight(_font, AfterRight, number, (shown.after), 16.5f, main);
         c.textRight(_font, SavedRight, number, shown.saved, 16.5f, blocked ? t.faint : t.dim);
     }
 }
@@ -1091,11 +1092,11 @@ void App::drawOverview(Canvas& c) {
     // In line with the cards under it.
     constexpr int Left = Margin, Right = ScreenW - Margin;
     constexpr int BarX = 168, BarW = 832, BarH = OverviewMeterH, MeterGap = OverviewMeterGap;
-    c.text(_font, Left, TopBarH + 52.0f, overview.headline, 30, t.text, true);
+    c.text(_font, Left, TopBarH + 52.0f, (overview.headline), 30, t.text, true);
     bool freeing = std::any_of(overview.meters.begin(), overview.meters.end(), [](const OverviewMeter& m) { return m.frees > 0; });
     if (freeing) {
         // What the accent colour on the bars stands for, said once.
-        const char* key = "Can be freed";
+        const char* key = uiText(TextId::m_can_be_freed);
         float width = _font.measure(key, 14);
         c.fillRound(Rect{(int)(Right - width) - 22, TopBarH + 39, 12, 12}, 3, t.accent);
         c.textRight(_font, (float)Right, TopBarH + 50.0f, key, 14, t.dim);
@@ -1112,9 +1113,9 @@ void App::drawOverview(Canvas& c) {
     for (auto& meter : overview.meters) {
         std::vector<Part> parts;
         if (meter.frees > 0)
-            parts = {{formatSize(meter.free), t.dim, false}, {"  \xE2\x86\x92  ", t.faint, false}, {formatSize(meter.free + meter.frees), t.accent, true}, {" free", t.dim, false}};
+            parts = {{formatSize(meter.free), t.dim, false}, {"  \xE2\x86\x92  ", t.faint, false}, {formatSize(meter.free + meter.frees), t.accent, true}, {uiText(TextId::m_meter_available_suffix), t.dim, false}};
         else
-            parts = {{formatSize(meter.free), t.text, false}, {" free", t.dim, false}};
+            parts = {{formatSize(meter.free), t.text, false}, {uiText(TextId::m_meter_available_suffix), t.dim, false}};
         float width = 0;
         for (auto& part : parts)
             width += _font.measure(part.text, 16, part.bold);
@@ -1128,7 +1129,7 @@ void App::drawOverview(Canvas& c) {
     for (size_t i = 0; i < overview.meters.size(); i++) {
         auto& meter = overview.meters[i];
         float baseline = barY + 11.0f;
-        c.text(_font, Left, baseline, meter.label, 17, t.text);
+        c.text(_font, Left, baseline, (meter.label), 17, t.text);
         drawMeterBar(c, Rect{BarX, barY, barW, BarH}, meter.free, meter.total, meter.frees);
         float x = Right - widths[i];
         if (x < BarX + barW + MeterTextGap)
@@ -1149,12 +1150,12 @@ void App::drawOverview(Canvas& c) {
 /// to count says why instead. The button X does is filled in on the card the pointer's on, with X on it, and only outlined on the other.
 void App::drawOverviewCard(Canvas& c, int tab, const OverviewCard& card, const OverviewLayout& layout, int focus) {
     const Theme& t = _dark ? DarkTheme : LightTheme;
-    static const char* const ListNames[TabCount] = {"Installed games", "Game files"};
+    const char* const ListNames[TabCount] = {uiText(TextId::m_installed_games), uiText(TextId::m_game_files)};
     Rect area = layout.cards[tab], body = layout.bodies[tab];
     c.fillRound(area, 16, t.card);
-    c.text(_font, (float)(area.x + CardPad), area.y + 36.0f, ListNames[tab], 19, t.text, true);
+    c.text(_font, (float)(area.x + CardPad), area.y + 36.0f, (ListNames[tab]), 19, t.text, true);
     if (card.games > 0) {
-        std::string size = format("%d %s  \xC2\xB7  %s", card.games, card.games == 1 ? "game" : "games", formatSize(card.bytes).c_str());
+        std::string size = uiFormat(TextId::m_overview_card_totals, {{"games", uiArg(uiFormat(uiCountForm(card.games, TextId::m_game_count_one, TextId::m_game_count_other), {{"count", uiArg(card.games)}}))}, {"size", uiArg(formatSize(card.bytes))}});
         c.textRight(_font, (float)(area.right() - CardPad), area.y + 36.0f, size, 15, t.dim);
     }
     bool lead = focus >= 0 && focus < (int)layout.stops.size() && layout.stops[(size_t)focus].tab == tab;
@@ -1182,7 +1183,7 @@ void App::drawOverviewCard(Canvas& c, int tab, const OverviewCard& card, const O
         c.textFit(_font, (float)r.x, r.y + 28.0f, line.text, 21, (float)r.w, t.text, true);
         std::string saves;
         if (line.saved > 0)
-            saves = std::string(tab == TabInstalled && replacesInstalled() ? "frees " : "saves ") + (line.atLeast ? "at least " : "") + formatSize(line.saved);
+            saves = uiFormat(tab == TabInstalled && replacesInstalled() ? (line.atLeast ? TextId::m_overview_gain_free_lower_bound : TextId::m_overview_gain_free) : (line.atLeast ? TextId::m_overview_gain_save_lower_bound : TextId::m_overview_gain_save), {{"size", uiArg(formatSize(line.saved))}});
         float savesW = saves.empty() ? 0 : _font.measure(saves, 16, true);
         if (!line.sub.empty())
             c.textFit(_font, (float)r.x, r.y + 56.0f, line.sub, 16, r.w - savesW - (saves.empty() ? 0 : 16.0f), t.dim);
@@ -1211,7 +1212,7 @@ void App::drawOverviewCard(Canvas& c, int tab, const OverviewCard& card, const O
         drawTick(c, center, mid - 22, 22, true, true);
         // A game that won't start isn't done with, whatever compressing has left, which the line under it says.
         bool wontStart = std::any_of(card.lines.begin(), card.lines.end(), [](const OverviewLine& line) { return line.kind == OverviewLine::WontStart; });
-        const char* said = !wontStart ? "Everything here is done" : _settings.compress ? "Nothing left to compress here" : "Nothing left to repack here";
+        const char* said = !wontStart ? uiText(TextId::m_everything_here_is_done) : _settings.compress ? uiText(TextId::m_nothing_left_to_compress_here) : uiText(TextId::m_nothing_left_to_repack_here);
         c.textCenter(_font, center, mid + 30, said, 20, t.text, true);
     }
 
@@ -1227,10 +1228,10 @@ void App::drawOverviewCard(Canvas& c, int tab, const OverviewCard& card, const O
                 drawOverviewButton(c, r, actLabel(line), true, lead, focused);
                 break;
             case OverviewStop::Choose:
-                drawOverviewButton(c, r, "Choose games", false, lead, focused);
+                drawOverviewButton(c, r, uiText(TextId::m_choose_games), false, lead, focused);
                 break;
             case OverviewStop::Sources:
-                drawOverviewButton(c, r, "Where to look", false, lead, focused);
+                drawOverviewButton(c, r, uiText(TextId::m_where_to_look), false, lead, focused);
                 break;
             default:
                 if (OverviewLine::atTop(line.kind)) {
@@ -1264,7 +1265,7 @@ void App::drawOverviewCard(Canvas& c, int tab, const OverviewCard& card, const O
                 }
                 if (line.kind == OverviewLine::ToInstall || line.kind == OverviewLine::WontStart) {
                     // A on it installs them, or offers to fix them, which it says where the arrow to open the list would be.
-                    const char* does = line.kind == OverviewLine::ToInstall ? "Install" : "Fix";
+                    const char* does = line.kind == OverviewLine::ToInstall ? uiText(TextId::m_install) : uiText(TextId::m_fix);
                     float word = _font.measure(does, 16, true);
                     c.textFit(_font, r.x + 52.0f, mid + 6, line.text, 18, r.w - 52 - 40.0f - word, t.text);
                     c.textRight(_font, (float)(r.right() - 20), mid + 6, does, 16, t.accent, true);
@@ -1308,20 +1309,21 @@ void App::drawOverviewButton(Canvas& c, Rect r, const std::string& label, bool p
     }
     Color ink = filled ? t.onAccent : primary ? t.accent : t.text;
     constexpr float Size = 17, Radius = 12, GlyphGap = 10;
-    float width = _font.measure(label, Size, true) + (filled ? Radius * 2 + GlyphGap : 0);
+    const std::string buttonText = (label);
+    float width = _font.measure(buttonText, Size, true) + (filled ? Radius * 2 + GlyphGap : 0);
     float x = r.x + (r.w - width) / 2.0f, mid = r.y + r.h / 2.0f;
     if (filled) {
         drawButtonGlyph(c, x + Radius, mid, "X", Radius, t.onAccent, t.accent);
         x += Radius * 2 + GlyphGap;
     }
-    c.text(_font, x, mid + Size * 0.36f, label, Size, ink, true);
+    c.text(_font, x, mid + Size * 0.36f, buttonText, Size, ink, true);
     if (focused)
         c.strokeRound(Rect{r.x - 5, r.y - 5, r.w + 10, r.h + 10}, 16, 2.5f, t.text);
 }
 
 void App::drawOverviewReason(Canvas& c, Rect r, const OverviewLine& line) {
     const Theme& t = _dark ? DarkTheme : LightTheme;
-    auto detail = line.sub.empty() ? std::vector<std::string>() : wrapText(_font, line.sub, 15, r.w - 80.0f);
+    auto detail = line.sub.empty() ? std::vector<std::string>() : wrapText(_font, (line.sub), 15, r.w - 80.0f);
     if (detail.size() > 3)
         detail.resize(3);
     float height = 28 + detail.size() * 22.0f + (line.kind == OverviewLine::Looking ? 54 : 0);
@@ -1329,7 +1331,7 @@ void App::drawOverviewReason(Canvas& c, Rect r, const OverviewLine& line) {
     float center = r.x + r.w / 2.0f;
     if (line.kind == OverviewLine::Looking)
         drawSpinner(c, center, y - 50, 15);
-    c.textCenter(_font, center, y, line.text, 20, t.text, true);
+    c.textCenter(_font, center, y, (line.text), 20, t.text, true);
     for (auto& text : detail) {
         y += 22;
         c.textCenter(_font, center, y + 6, text, 15, t.dim);
@@ -1346,14 +1348,14 @@ void App::drawOverviewFooter(Canvas& c) {
     JobKind kind = _jobKind;
     if (_analystRunning) {
         AnalysisShown a = analysisShownLocked();
-        c.textFit(_font, Margin, Line1, (a.measuring ? "Measuring " : "Analyzing ") + a.title, 17, Width, t.text, true);
+        c.textFit(_font, Margin, Line1, (uiFormat(a.measuring ? TextId::m_progress_measuring : TextId::m_progress_analyzing, {{"name", uiArg(a.title)}})), 17, Width, t.text, true);
         drawBar(c, Rect{Margin, (int)Line2 - 10, 300, 5}, a.fraction, t.accent);
-        c.text(_font, Margin + 312, Line2 - 3, format("%d of %d", a.index, a.count), 14.5f, t.dim);
+        c.text(_font, Margin + 312, Line2 - 3, (uiFormat(TextId::m_progress_position, {{"current", uiArg(a.index)}, {"total", uiArg(a.count)}})), 14.5f, t.dim);
     } else if (kind == JobKind::Starting || kind == JobKind::Scanning) {
         int tab = _scanningTab;
-        c.text(_font, Margin, Line1, tab == TabFiles ? "Looking for game files" : "Looking at what's installed", 17, t.text, true);
+        c.text(_font, Margin, Line1, (tab == TabFiles ? uiText(TextId::m_looking_for_game_files) : uiText(TextId::m_looks_installed)), 17, t.text, true);
         if (kind == JobKind::Scanning && _jobCount > 0)
-            c.text(_font, Margin, Line2, format("%d of %d", _jobIndex, _jobCount), 14.5f, t.dim);
+            c.text(_font, Margin, Line2, (uiFormat(TextId::m_progress_position, {{"current", uiArg(_jobIndex)}, {"total", uiArg(_jobCount)}})), 14.5f, t.dim);
     }
 
     const Overview& overview = overviewLocked();
@@ -1364,8 +1366,8 @@ void App::drawOverviewFooter(Canvas& c) {
         OverviewLine line = overview.cards[stop.tab].lines[(size_t)stop.line];
         hints.push_back({"A", "OK", [this, stop, line] { pressOverviewStop(stop, line); }});
     }
-    hints.push_back({"+", "Menu", [this] { openMenu(); }});
-    hints.push_back({"B", "Quit", [this] { pressQuit(); }});
+    hints.push_back({"+", uiText(TextId::m_menu), [this] { openMenu(); }});
+    hints.push_back({"B", uiText(TextId::m_quit), [this] { pressQuit(); }});
     drawHints(c, hints);
 }
 
@@ -1376,21 +1378,21 @@ void App::drawEmptyList(Canvas& c) {
     bool scanning = !_scanned[_tab] || kind == JobKind::Starting || (kind == JobKind::Scanning && _scanningTab == _tab);
     int done = doneHiddenLocked(_tab);
     if (_tab == TabInstalled && !_console)
-        drawEmpty(c, "The console's games can't be read", _platform.consoleProblem(), false);
+        drawEmpty(c, uiText(TextId::m_the_console_s_games_can_t_be_read), _platform.consoleProblem(), false);
     else if (scanning && _tab == TabInstalled)
-        drawEmpty(c, "Looking at what's installed", "", true);
+        drawEmpty(c, uiText(TextId::m_looks_installed), "", true);
     else if (scanning)
-        drawEmpty(c, "Looking for game files", "Going through " + where + " for NSP, NSZ, XCI and XCZ files, and the folders of extracted games.", true);
+        drawEmpty(c, uiText(TextId::m_looking_for_game_files), uiFormat(TextId::m_list_scanning_files, {{"locations", uiArg(where)}}), true);
     else if (_view[_tab] == View::Done)
-        drawEmpty(c, "Nothing here is done yet", _settings.compress ? std::string("Games show up here once they're ") + verbed() + "."
-                                                                     : std::string("Games show up here once they're repacked, and so do games with no update to make part of them."), false);
+        drawEmpty(c, uiText(TextId::m_list_empty_done), _settings.compress ? uiFormat(TextId::m_list_done_explanation, {{"status", uiArg(verbed())}})
+                                                                     : std::string(uiText(TextId::m_games_show_up_here_once_they_re_repacked_and_so_do_games_with)), false);
     else if (done > 0)
-        drawEmpty(c, "Everything here is done", format("%d %s done. They're under Done, at the top of the list.", done, done == 1 ? "game is" : "games are"), false);
+        drawEmpty(c, uiText(TextId::m_everything_here_is_done), uiFormat(uiCountForm(done, TextId::m_list_hidden_done_one, TextId::m_list_hidden_done_other), {{"count", uiArg(done)}}), false);
     else if (_tab == TabInstalled)
-        drawEmpty(c, "No games are installed", _hidden.empty() ? "" : "Games you've hidden can be brought back with the + button.", false);
+        drawEmpty(c, uiText(TextId::m_no_games_are_installed), _hidden.empty() ? "" : uiText(TextId::m_games_you_ve_hidden_can_be_brought_back_with_the_button), false);
     else
-        drawEmpty(c, "No game files here", "NSP, NSZ, XCI and XCZ files and the folders of extracted games on " + where + " show up here. Where to look, in the + menu, chooses which of those" +
-                                               (_settings.filesFolder.empty() ? ", and says which folders are left out." : "."), false);
+        drawEmpty(c, uiText(TextId::m_list_no_game_files), uiFormat(TextId::m_list_empty_sources, {{"locations", uiArg(where)}}) +
+                                               (_settings.filesFolder.empty() ? uiText(TextId::m_and_says_which_folders_are_left_out) : "."), false);
 }
 
 void App::drawFooter(Canvas& c, const std::vector<Row*>& rows) {
@@ -1407,13 +1409,13 @@ void App::drawFooter(Canvas& c, const std::vector<Row*>& rows) {
     AnalysisShown a = analysisShownLocked();
     bool analyzing = _analystRunning && a.tab == _tab && !looking;
     // What's going on for another list, as there's otherwise no telling anything is.
-    static const char* const ListNames[] = {"installed games", "game files"};
+    const char* const ListNames[] = {uiText(TextId::m_installed_games_1100e0d), uiText(TextId::m_game_files_a7ab81e)};
     bool scanningOther = kind == JobKind::Scanning && _scanningTab != _tab && _scanningTab >= 0 && _scanningTab < TabCount;
     std::string elsewhere;
     if (scanningOther)
-        elsewhere = std::string("Also looking through ") + ListNames[_scanningTab.load()];
+        elsewhere = uiFormat(TextId::m_list_scan_elsewhere, {{"list", uiArg(ListNames[_scanningTab.load()])}});
     else if (_analystRunning && a.tab != _tab)
-        elsewhere = (a.measuring ? "Also measuring " : "Also analyzing ") + a.title;
+        elsewhere = uiFormat(a.measuring ? TextId::m_list_also_measuring : TextId::m_list_also_analyzing, {{"name", uiArg(a.title)}});
 
     int ticked = 0, unknown = 0, notSure = 0;
     i64 saved = 0;
@@ -1432,18 +1434,18 @@ void App::drawFooter(Canvas& c, const std::vector<Row*>& rows) {
     }
 
     if (analyzing) {
-        c.textFit(_font, Margin, Line1, (a.measuring ? "Measuring " : "Analyzing ") + a.title, 17, Width, t.text, true);
+        c.textFit(_font, Margin, Line1, (uiFormat(a.measuring ? TextId::m_progress_measuring : TextId::m_progress_analyzing, {{"name", uiArg(a.title)}})), 17, Width, t.text, true);
         drawBar(c, Rect{Margin, (int)Line2 - 10, 300, 5}, a.fraction, t.accent);
-        c.text(_font, Margin + 312, Line2 - 3, format("%d of %d", a.index, a.count), 14.5f, t.dim);
+        c.text(_font, Margin + 312, Line2 - 3, (uiFormat(TextId::m_progress_position, {{"current", uiArg(a.index)}, {"total", uiArg(a.count)}})), 14.5f, t.dim);
     } else if (looking) {
-        const char* what = !rows.empty() ? "Bringing the list up to date" : _tab == TabInstalled ? "Looking at what's installed" : "Looking for game files";
+        const char* what = !rows.empty() ? uiText(TextId::m_bringing_the_list_up_to_date) : _tab == TabInstalled ? uiText(TextId::m_looks_installed) : uiText(TextId::m_looking_for_game_files);
         c.text(_font, Margin, Line1, what, 17, t.text, true);
-        std::string second = scanningThis && _jobCount > 0 ? format("%d of %d", _jobIndex, _jobCount) : "";
+        std::string second = scanningThis && _jobCount > 0 ? uiFormat(TextId::m_progress_position, {{"current", uiArg(_jobIndex)}, {"total", uiArg(_jobCount)}}) : "";
         // It can't start until the one before it is done.
         if (scanningOther)
-            second = std::string("After ") + ListNames[_scanningTab.load()];
+            second = uiFormat(TextId::m_list_wait_scan, {{"list", uiArg(ListNames[_scanningTab.load()])}});
         else if (_analystRunning)
-            second += (second.empty() ? "" : Dot) + std::string(a.measuring ? "Also measuring " : "Also analyzing ") + a.title;
+            second += (second.empty() ? "" : Dot) + uiFormat(a.measuring ? TextId::m_list_also_measuring : TextId::m_list_also_analyzing, {{"name", uiArg(a.title)}});
         c.textFit(_font, Margin, Line2, second, 14.5f, Width, t.dim);
     } else if (!rows.empty()) {
         // On Done with nothing ticked, what compressing them came to, rather than how many are ticked. A copy that says what compressing it
@@ -1460,29 +1462,28 @@ void App::drawFooter(Canvas& c, const std::vector<Row*>& rows) {
             }
         }
         std::string first = compressedCount > 0
-            ? format("%d %s compressed", compressedCount, compressedCount == 1 ? "game" : "games") + (freedAll > 0 ? Dot + formatSize(freedAll) + " freed in all" : "")
-            : format("%d of %d ticked", ticked, (int)rows.size());
+            ? uiFormat(uiCountForm(compressedCount, TextId::m_list_compressed_one, TextId::m_list_compressed_other), {{"count", uiArg(compressedCount)}}) + (freedAll > 0 ? Dot + uiFormat(TextId::m_list_freed_sum, {{"size", uiArg(formatSize(freedAll))}}) : "")
+            : uiFormat(TextId::m_d_of_d_ticked, {{"arg1", uiArg(ticked)} , {"arg2", uiArg((int)rows.size())}});
         c.textFit(_font, Margin, Line1, first, 17, Width, t.text, true);
         _listTitle = first;
         std::string second;
         Color color = t.dim;
         bool frees = _tab == TabInstalled && replacesInstalled();
         if (ticked == 0) {
-            second = "Press A on a game to tick it";
+            second = uiText(TextId::m_press_a_on_a_game_to_tick_it);
         } else if (saved > 0) {
-            second = atLeast ? format(frees ? "Frees at least %s" : "At least %s smaller", formatSize(saved).c_str())
-                             : format(frees ? "Frees %s" : "%s smaller", formatSize(saved).c_str());
+            second = uiFormat(frees ? (atLeast ? TextId::m_list_gain_free_lower_bound : TextId::m_list_gain_free) : (atLeast ? TextId::m_list_gain_save_lower_bound : TextId::m_list_gain_save), {{"size", uiArg(formatSize(saved))}});
             if (unknown > 0)
-                second += ", and more to be worked out";
+                second += uiText(TextId::m_and_more_to_be_worked_out);
             color = t.accent;
         } else if (!_settings.compress) {
-            second = "Repacked as they are, with no compression";
+            second = uiText(TextId::m_repacked_as_they_are_with_no_compression);
         } else if (unknown > 0) {
-            second = "Not analyzed yet";
+            second = uiText(TextId::m_not_analyzed_yet);
         } else if (notSure > 0) {
-            second = "Not sure yet, ticked: compressed whatever it saves";
+            second = uiText(TextId::m_not_sure_yet_ticked_compressed_whatever_it_saves);
         } else {
-            second = "Nothing to gain";
+            second = uiText(TextId::m_nothing_to_gain);
         }
         if (!elsewhere.empty())
             second += (second.empty() ? "" : Dot) + elsewhere;
@@ -1493,17 +1494,17 @@ void App::drawFooter(Canvas& c, const std::vector<Row*>& rows) {
 
     std::vector<Hint> hints;
     if (!rows.empty()) {
-        hints.push_back({"A", "Tick", [this] { toggleRow(_focus[_tab]); }});
+        hints.push_back({"A", uiText(TextId::m_tick_98c9526), [this] { toggleRow(_focus[_tab]); }});
         hints.push_back({"Y", tickActionLabel(nextTickActionLocked()), [this] { cycleTicks(); }});
         // Only once something is ticked, rather than greyed out: the line above says to tick games.
         if (ticked > 0)
             hints.push_back({"X", actionWord(), [this] { pressCompress(); }});
     }
-    hints.push_back({"+", "Menu", [this] { openMenu(); }});
+    hints.push_back({"+", uiText(TextId::m_menu), [this] { openMenu(); }});
     if (scanningThis)
-        hints.push_back({"B", "Stop looking", [this] { stopLooking(); }});
+        hints.push_back({"B", uiText(TextId::m_stop_looking), [this] { stopLooking(); }});
     else
-        hints.push_back({"B", "Quit", [this] { pressQuit(); }});
+        hints.push_back({"B", uiText(TextId::m_quit), [this] { pressQuit(); }});
     drawHints(c, hints);
 }
 
@@ -1561,7 +1562,7 @@ void App::drawOptions(Canvas& c) {
         OptionItem& item = _options[i];
         if (item.section != section) {
             section = item.section;
-            c.text(_font, Margin + 8, y + 25.0f, section, 14.5f, t.accent, true);
+            c.text(_font, Margin + 8, y + 25.0f, (section), 14.5f, t.accent, true);
             y += SectionHeight;
         }
         bool focused = (int)i == _optionFocus;
@@ -1570,9 +1571,9 @@ void App::drawOptions(Canvas& c) {
             y += RowHeight;
             continue;
         }
-        c.text(_font, Margin + 8, y + 32.0f, item.label, 18.5f, t.text);
+        c.text(_font, Margin + 8, y + 32.0f, (item.label), 18.5f, t.text);
 
-        std::string value = item.value();
+        std::string value = (item.value());
         // Every value ends in the same place, the arrows round the one being changed going either side of it.
         float right = ScreenW - Margin - 34.0f;
         float valueWidth = std::min(_font.measure(value, 18.5f, focused), LargestValue);
@@ -1612,22 +1613,22 @@ void App::drawOptions(Canvas& c) {
     c.fill(Rect{0, footerY, ScreenW, 1}, t.line);
     drawExplanation(c, Margin, 666.0f - (FooterY - footerY), _options[(size_t)_optionFocus].help, 15, DescriptionW, 21, t.dim, descriptionLines);
     bool acts = _options[(size_t)_optionFocus].action;
-    drawHints(c, {{acts ? "A" : "<>", acts ? "Choose" : "Change", [this] { _options[(size_t)_optionFocus].change(1); }}, {"B", "Back", [this] { closeSettings(); }}});
+    drawHints(c, {{acts ? "A" : "<>", acts ? uiText(TextId::m_choose) : uiText(TextId::m_change), [this] { _options[(size_t)_optionFocus].change(1); }}, {"B", uiText(TextId::m_back), [this] { closeSettings(); }}});
 }
 
 /// Its own screen, titled as the folder browser is, with the storage still in sight at the top.
 void App::drawSettings(Canvas& c) {
     const Theme& t = _dark ? DarkTheme : LightTheme;
-    c.text(_font, Margin, 47, "Settings", 24, t.text, true);
+    c.text(_font, Margin, 47, uiText(TextId::m_settings_heading), 24, t.text, true);
     {
         sys::Lock lock(_mutex);
         if (_freeUsb >= 0) {
-            drawStorage(c, 770, 140, "SD card", _freeSd, _totalSd, 0);
-            drawStorage(c, 930, 140, "Console", _freeNand, _totalNand, 0);
+            drawStorage(c, 770, 140, uiText(TextId::m_sd_card), _freeSd, _totalSd, 0);
+            drawStorage(c, 930, 140, uiText(TextId::m_console), _freeNand, _totalNand, 0);
             drawStorage(c, 1090, 140, "USB", _freeUsb, _totalUsb, 0);
         } else {
-            drawStorage(c, 830, 190, "SD card", _freeSd, _totalSd, 0);
-            drawStorage(c, 1050, 190, "Console", _freeNand, _totalNand, 0);
+            drawStorage(c, 830, 190, uiText(TextId::m_sd_card), _freeSd, _totalSd, 0);
+            drawStorage(c, 1050, 190, uiText(TextId::m_console), _freeNand, _totalNand, 0);
         }
     }
     drawOptions(c);
@@ -1645,7 +1646,7 @@ void App::drawOpening(Canvas& c) {
     c.clearClip();
     c.clear(t.background);
     c.textCenter(_font, ScreenW / 2.0f, ScreenH / 2.0f - 6, "hacBrewPackLZ", 31, t.text, true);
-    c.textCenter(_font, ScreenW / 2.0f, ScreenH / 2.0f + 30, "Opening\xE2\x80\xA6", 17, t.dim);
+    c.textCenter(_font, ScreenW / 2.0f, ScreenH / 2.0f + 30, uiText(TextId::m_splash_opening), 17, t.dim);
 }
 
 void App::drawWelcome(Canvas& c) {
@@ -1653,9 +1654,9 @@ void App::drawWelcome(Canvas& c) {
     constexpr int Left = 140, Width = ScreenW - Left * 2;
     constexpr int SectionH = 30;
 
-    c.text(_font, Left, 70, "Welcome to hacBrewPackLZ", 31, t.text, true);
-    float y = c.textWrapped(_font, Left, 110, "It stores games compressed, in a form the Switch itself reads, so they take up less room and play just the same. Tick games with A and press X. The + button has everything else.", 17, Width, 25, t.dim);
-    y = c.textWrapped(_font, Left, y + 4, "Games stored this way need sigpatches to start, and updates need making part of them here.", 17, Width, 25, t.warn);
+    c.text(_font, Left, 70, (uiText(TextId::m_welcome_to_hacbrewpacklz)), 31, t.text, true);
+    float y = c.textWrapped(_font, Left, 110, (uiText(TextId::m_it_stores_games_compressed_in_a_form_the_switch_itself_reads_s)), 17, Width, 25, t.dim);
+    y = c.textWrapped(_font, Left, y + 4, (uiText(TextId::m_games_stored_this_way_need_sigpatches_to_start_and_updates_nee)), 17, Width, 25, t.warn);
 
     // Where each one goes, with a heading wherever a section starts. The rows are as tall as there's room for, up to the usual 46, all the
     // same, so that Start stays clear of the line along the bottom.
@@ -1697,19 +1698,19 @@ void App::drawWelcome(Canvas& c) {
         bool focused = i == _welcomeFocus;
         bool isStart = i + 1 == (int)_welcome.size();
         if (!item.section.empty() && item.section != section)
-            c.text(_font, Left + 4, tops[(size_t)i] - 8.0f, item.section, 14.5f, t.accent, true);
+            c.text(_font, Left + 4, tops[(size_t)i] - 8.0f, (item.section), 14.5f, t.accent, true);
         section = item.section;
         Rect area{Left - 16, tops[(size_t)i] + 3, Width + 32, ItemH - 6};
         if (isStart) {
             Rect button{(ScreenW - 300) / 2, area.y + 8, 300, area.h};
             c.fillRound(button, 12, focused ? t.accent : t.raised);
-            c.textCenter(_font, ScreenW / 2.0f, button.y + button.h / 2.0f + 7, item.label, 19, focused ? t.onAccent : t.text, focused);
+            c.textCenter(_font, ScreenW / 2.0f, button.y + button.h / 2.0f + 7, (item.label), 19, focused ? t.onAccent : t.text, focused);
             _hits.push_back(Hit{button, [this] { finishWelcome(); }});
             continue;
         }
         float baseline = area.y + area.h / 2.0f + 7;
-        c.text(_font, Left + 4, baseline, item.label, 18.5f, t.text);
-        std::string value = item.value();
+        c.text(_font, Left + 4, baseline, (item.label), 18.5f, t.text);
+        std::string value = (item.value());
         constexpr float LargestValue = 560;
         float right = Left + Width - 30.0f;
         float valueWidth = std::min(_font.measure(value, 18.5f, focused), LargestValue);
@@ -1730,14 +1731,14 @@ void App::drawWelcome(Canvas& c) {
     c.fill(Rect{0, footerY, ScreenW, 1}, t.line);
     drawExplanation(c, Margin, 666.0f - (FooterY - footerY), _welcome[(size_t)_welcomeFocus].help, 15, DescriptionW, 21, t.dim, 2 + (FooterY - footerY) / 21);
     bool acts = _welcome[(size_t)_welcomeFocus].action;
-    drawHints(c, {{acts ? "A" : "<>", acts ? "Choose" : "Change", [this] { _welcome[(size_t)_welcomeFocus].change(1); }}, {"+", "Start", [this] { finishWelcome(); }}, {"B", "Quit", [this] { pressQuit(); }}});
+    drawHints(c, {{acts ? "A" : "<>", acts ? uiText(TextId::m_choose) : uiText(TextId::m_change), [this] { _welcome[(size_t)_welcomeFocus].change(1); }}, {"+", uiText(TextId::m_start), [this] { finishWelcome(); }}, {"B", uiText(TextId::m_quit), [this] { pressQuit(); }}});
 }
 
 void App::drawBrowse(Canvas& c) {
     const Theme& t = _dark ? DarkTheme : LightTheme;
     Browser& browser = *_browser;
     c.textFit(_font, Margin, 40, browser.title, 24, ScreenW - Margin * 2, t.text, true);
-    std::string where = browser.path.empty() ? "Choose where to start" : browser.path;
+    std::string where = browser.path.empty() ? uiText(TextId::m_choose_where_to_start) : browser.path;
     c.textFit(_font, Margin, 64, where, 15.5f, ScreenW - Margin * 2, t.dim);
     c.fill(Rect{0, TopBarH, ScreenW, 1}, t.line);
 
@@ -1757,7 +1758,7 @@ void App::drawBrowse(Canvas& c) {
     browser.scroll = std::max(0.0, std::min(browser.scroll, std::max(0.0, (double)count * EntryH - view)));
 
     if (count == 0) {
-        drawEmpty(c, browser.path.empty() ? "Nothing to choose from" : "No folders in here", browser.path.empty() ? "" : "This folder can be chosen as it is.", false);
+        drawEmpty(c, browser.path.empty() ? uiText(TextId::m_nothing_to_choose_from) : uiText(TextId::m_no_folders_in_here), browser.path.empty() ? "" : uiText(TextId::m_this_folder_can_be_chosen_as_it_is), false);
     } else {
         c.setClip(Rect{0, ListStart, ScreenW, view});
         int scrolled = (int)glideTowards(browser.scrollShown, browser.scroll);
@@ -1797,13 +1798,13 @@ void App::drawBrowse(Canvas& c) {
     c.fill(Rect{0, FooterY, ScreenW, 1}, t.line);
     std::vector<Hint> hints;
     if (count > 0) {
-        hints.push_back({"A", "Open", [this] {
+        hints.push_back({"A", uiText(TextId::m_open), [this] {
             if (_browser)
                 browseInto(_browser->focus);
         }});
     }
     if (!browser.path.empty()) {
-        hints.push_back({"X", "Use this folder", [this] {
+        hints.push_back({"X", uiText(TextId::m_use_this_folder), [this] {
             if (_browser)
                 browseUse();
         }});
@@ -1814,11 +1815,11 @@ void App::drawBrowse(Canvas& c) {
                 browseUseDefault();
         }});
     }
-    hints.push_back({"B", browser.path.empty() ? "Cancel" : "Up", [this] {
+    hints.push_back({"B", uiText(browser.path.empty() ? TextId::m_cancel : TextId::m_job_parent_folder), [this] {
         if (_browser)
             browseUp();
     }});
-    hints.push_back({"-", "Close", [this] {
+    hints.push_back({"-", uiText(TextId::m_close), [this] {
         if (_browser)
             closeBrowser();
     }});
@@ -1829,11 +1830,11 @@ void App::drawJob(Canvas& c) {
     const Theme& t = _dark ? DarkTheme : LightTheme;
     sys::Lock lock(_mutex);
     JobKind kind = _jobKind;
-    c.text(_font, Margin, 47, kind == JobKind::Extracting ? "Extracting" : kind == JobKind::Checking ? "Checking" : kind == JobKind::Removing ? "Removing"
-                            : kind == JobKind::Fixing ? "Fixing" : kind == JobKind::Renaming ? "Renaming" : kind == JobKind::CardCheck ? "Checking the SD card" : verbing(),
+    c.text(_font, Margin, 47, (kind == JobKind::Extracting ? uiText(TextId::m_extracting) : kind == JobKind::Checking ? uiText(TextId::m_job_checking) : kind == JobKind::Removing ? uiText(TextId::m_job_removing)
+                            : kind == JobKind::Fixing ? uiText(TextId::m_job_fixing) : kind == JobKind::Renaming ? uiText(TextId::m_job_renaming) : kind == JobKind::CardCheck ? uiText(TextId::m_visible_checking_the_sd_card) : verbing()),
            24, t.text, true);
     if (_jobCount > 1)
-        c.textRight(_font, ScreenW - Margin, 47, format("Game %d of %d", std::max(_jobIndex, 1), _jobCount), 17, t.dim);
+        c.textRight(_font, ScreenW - Margin, 47, (uiFormat(TextId::m_game_d_of_d, {{"current", uiArg(std::max(_jobIndex, 1))} , {"total", uiArg(_jobCount)}})), 17, t.dim);
     c.fill(Rect{0, TopBarH, ScreenW, 1}, t.line);
 
     // With more than one game, the list of them goes beside the one being done, and what they come to together goes below it.
@@ -1861,14 +1862,14 @@ void App::drawJob(Canvas& c) {
     }
     c.textFit(_font, (float)left, card.y + 60.0f, _jobTitle, 26, (float)width, t.text, true);
     c.textFit(_font, (float)left, card.y + 88.0f, _jobDetail, 15, (float)width, t.dim);
-    c.textFit(_font, (float)left, card.y + 128.0f, _jobLabel, 17, (float)width, t.text);
+    c.textFit(_font, (float)left, card.y + 128.0f, std::string(uiJobLabel(_jobLabel)), 17, (float)width, t.text);
 
     bool hasNumbers = _jobTotal > 1024;
     double stepFraction = _jobTotal > 0 ? (double)_jobDone / (double)_jobTotal : 0;
     drawBar(c, Rect{left, card.y + 142, width, 8}, stepFraction, t.accent);
     std::string numbers;
     if (hasNumbers) {
-        numbers = format("%s of %s", formatSize(_jobDone).c_str(), formatSize(_jobTotal).c_str());
+        numbers = uiFormat(TextId::m_progress_data_position, {{"current", uiArg(formatSize(_jobDone))}, {"total", uiArg(formatSize(_jobTotal))}});
         if (_jobRate > 0)
             numbers += format("   \xC2\xB7   %.1f MB/s", _jobRate / (1 << 20));
     }
@@ -1895,7 +1896,7 @@ void App::drawJob(Canvas& c) {
             } else {
                 drawTick(c, x, stepsY, StepRadius, false, true);
             }
-            c.textCenter(_font, x, stepsY + 37, _jobSteps[(size_t)i], 15, i <= _jobStep ? t.text : t.faint);
+            c.textCenter(_font, x, stepsY + 37, std::string(uiJobLabel(_jobSteps[(size_t)i])), 15, i <= _jobStep ? t.text : t.faint);
         }
     }
 
@@ -1912,7 +1913,7 @@ void App::drawJob(Canvas& c) {
     int statsY = card.bottom() + 54;
     if (several) {
         int y = card.bottom() + 52;
-        c.text(_font, Margin, (float)y, "All together", 19, t.text, true);
+        c.text(_font, Margin, (float)y, (uiText(TextId::m_all_together)), 19, t.text, true);
         c.textRight(_font, (float)card.right(), (float)y, format("%.0f%%", overall * 100), 17, t.accent, true);
         drawBar(c, Rect{Margin, y + 16, card.w, 8}, overall, t.accent);
         statsY = y + 78;
@@ -1923,16 +1924,16 @@ void App::drawJob(Canvas& c) {
         bool good;
     };
     std::vector<Stat> stats;
-    stats.push_back({"Time left", overall > 0.02 && elapsed > 20 ? roughTime(secondsLeft) : "Working it out", false});
-    stats.push_back({"So far", roughTime(elapsed), false});
+    stats.push_back({uiText(TextId::m_time_left), overall > 0.02 && elapsed > 20 ? roughTime(secondsLeft) : uiText(TextId::m_working_it_out), false});
+    stats.push_back({uiText(TextId::m_so_far), roughTime(elapsed), false});
     if (_jobFilesDone > 0)
-        stats.push_back({"Files", _jobFilesTotal > 0 ? format("%lld of %lld", (long long)_jobFilesDone, (long long)_jobFilesTotal) : format("%lld so far", (long long)_jobFilesDone), false});
+        stats.push_back({uiText(TextId::m_files), _jobFilesTotal > 0 ? uiFormat(TextId::m_progress_position, {{"current", uiArg(_jobFilesDone)}, {"total", uiArg(_jobFilesTotal)}}) : uiFormat(TextId::m_lld_so_far, {{"arg1", uiArg((long long)_jobFilesDone)}}), false});
     if (kind == JobKind::Compressing && _jobFreed > 0)
-        stats.push_back({"Freed so far", formatSize(_jobFreed), true});
+        stats.push_back({uiText(TextId::m_freed_so_far), formatSize(_jobFreed), true});
     int statGap = several ? (stats.size() > 3 ? 190 : 240) : 300;
     int statX = Margin;
     for (auto& stat : stats) {
-        c.text(_font, (float)statX, (float)statsY, stat.label, 15, t.dim);
+        c.text(_font, (float)statX, (float)statsY, (stat.label), 15, t.dim);
         c.text(_font, (float)statX, statsY + 34.0f, stat.value, 24, stat.good ? t.accent : t.text, true);
         statX += statGap;
     }
@@ -1941,8 +1942,8 @@ void App::drawJob(Canvas& c) {
         // Every game this time: what each saved once it's done, the one being done, and the rest with what they are now.
         Rect list{card.right() + 20, Top, ScreenW - Margin - card.right() - 20, FooterY - 20 - Top};
         c.fillRound(list, 16, t.card);
-        c.text(_font, (float)(list.x + Pad), list.y + 38.0f, "This time", 19, t.text, true);
-        c.textRight(_font, (float)(list.right() - Pad), list.y + 38.0f, format("%d games", (int)_jobKeys.size()), 15, t.dim);
+        c.text(_font, (float)(list.x + Pad), list.y + 38.0f, (uiText(TextId::m_this_time)), 19, t.text, true);
+        c.textRight(_font, (float)(list.right() - Pad), list.y + 38.0f, (uiFormat(uiCountForm(_jobKeys.size(), TextId::m_game_count_one, TextId::m_game_count_other), {{"count", uiArg(_jobKeys.size())}})), 15, t.dim);
         constexpr int EntryH = 52, MoreH = 30;
         int first = list.y + 54;
         int room = (list.bottom() - 16 - first) / EntryH;
@@ -1992,26 +1993,26 @@ void App::drawJob(Canvas& c) {
         }
         int after = count - (start + fits);
         if (after > 0)
-            c.text(_font, list.x + 74.0f, first + fits * EntryH + MoreH - 8.0f, format("and %d more", after), 14.5f, t.faint);
+            c.text(_font, list.x + 74.0f, first + fits * EntryH + MoreH - 8.0f, (uiFormat(TextId::m_and_d_more, {{"count", uiArg(after)}})), 14.5f, t.faint);
     }
 
     c.fill(Rect{0, FooterY, ScreenW, 1}, t.line);
     bool replacing = kind != JobKind::CardCheck && _jobSteps.size() > 2;
-    c.textWrapped(_font, Margin, 686, replacing ? "The original stays until the new copy has been checked. If the power goes, it's put right next time this opens."
-                                    : kind == JobKind::Fixing ? "Only the console's record of each game changes. Its files stay as they are."
-                                    : kind == JobKind::Renaming ? "Only each file's name changes. What's in it stays as it is."
-                                    : kind == JobKind::CardCheck ? "Only free space is written, and every test file is deleted at the end."
-                                    : "The original isn't changed.", 15, 880, 21, t.dim, 2);
+    c.textWrapped(_font, Margin, 686, (replacing ? uiText(TextId::m_the_original_stays_until_the_new_copy_has_been_checked_if_the)
+                                    : kind == JobKind::Fixing ? uiText(TextId::m_only_the_console_s_record_of_each_game_changes_its_files_stay)
+                                    : kind == JobKind::Renaming ? uiText(TextId::m_visible_only_each_file_s_name_changes_what_s_in_it_stays_as_it_is)
+                                    : kind == JobKind::CardCheck ? uiText(TextId::m_visible_only_free_space_is_written_and_every_test_file_is_deleted_at_the_end)
+                                    : uiText(TextId::m_the_original_isn_t_changed)), 15, 880, 21, t.dim, 2);
 
     std::vector<Hint> hints;
     if (kind == JobKind::Removing || kind == JobKind::Fixing || kind == JobKind::Renaming)
         hints.clear();
     else if (stopAsked())
-        hints.push_back({"B", "Stopping", [] {}, false});
+        hints.push_back({"B", uiText(TextId::m_stopping), [] {}, false});
     else if (_stopAfterGame)
-        hints.push_back({"B", "Stops after this game", [this] { askToStop(); }});
+        hints.push_back({"B", uiText(TextId::m_stops_after_this_game), [this] { askToStop(); }});
     else
-        hints.push_back({"B", "Stop", [this] { askToStop(); }});
+        hints.push_back({"B", uiText(TextId::m_stop), [this] { askToStop(); }});
     drawHints(c, hints);
 }
 
@@ -2020,7 +2021,7 @@ void App::drawJob(Canvas& c) {
 void App::drawResults(Canvas& c) {
     const Theme& t = _dark ? DarkTheme : LightTheme;
     sys::Lock lock(_mutex);
-    c.text(_font, Margin, 47, _resultsTitle, 24, t.text, true);
+    c.text(_font, Margin, 47, (_resultsTitle), 24, t.text, true);
     c.fill(Rect{0, TopBarH, ScreenW, 1}, t.line);
 
     // Each place games go, now and when this started: the part in the accent colour is what's been freed.
@@ -2029,7 +2030,7 @@ void App::drawResults(Canvas& c) {
         i64 before, now, total;
     };
     std::vector<Place> places;
-    const Place all[] = {{"SD card", _freeBefore[0], _freeSd, _totalSd}, {"Console", _freeBefore[1], _freeNand, _totalNand}, {"USB drive", _freeBefore[2], _freeUsb, _totalUsb}};
+    const Place all[] = {{uiText(TextId::m_sd_card), _freeBefore[0], _freeSd, _totalSd}, {uiText(TextId::m_console), _freeBefore[1], _freeNand, _totalNand}, {uiText(TextId::m_usb_drive), _freeBefore[2], _freeUsb, _totalUsb}};
     bool anyFreed = false;
     for (auto& place : all) {
         if (place.before >= 0 && place.now >= 0 && place.total > 0) {
@@ -2044,9 +2045,9 @@ void App::drawResults(Canvas& c) {
     constexpr int Left = Margin, Right = ScreenW - Margin;
     int top;
     if (_jobFreed > 0) {
-        c.text(_font, Left, TopBarH + 52.0f, formatSize(_jobFreed) + " freed", 30, t.text, true);
+        c.text(_font, Left, TopBarH + 52.0f, uiFormat(TextId::m_job_freed_space, {{"size", uiArg(formatSize(_jobFreed))}}), 30, t.text, true);
         if (anyFreed) {
-            const char* key = "Freed";
+            const char* key = uiText(TextId::m_freed);
             float keyW = _font.measure(key, 14);
             c.fillRound(Rect{(int)(Right - keyW) - 22, TopBarH + 39, 12, 12}, 3, t.accent);
             c.textRight(_font, (float)Right, TopBarH + 50.0f, key, 14, t.dim);
@@ -2060,9 +2061,9 @@ void App::drawResults(Canvas& c) {
             i64 freed = std::max<i64>(place.now - place.before, 0);
             std::vector<std::pair<std::string, Color>> parts;
             if (freed > 0)
-                parts = {{"was " + formatSize(place.before), t.dim}, {"  \xE2\x86\x92  ", t.faint}, {formatSize(place.now), t.accent}, {" free", t.dim}};
+                parts = {{uiFormat(TextId::m_meter_before, {{"size", uiArg(formatSize(place.before))}}), t.dim}, {"  \xE2\x86\x92  ", t.faint}, {formatSize(place.now), t.accent}, {uiText(TextId::m_meter_available_suffix), t.dim}};
             else
-                parts = {{formatSize(place.now), t.text}, {" free", t.dim}};
+                parts = {{formatSize(place.now), t.text}, {uiText(TextId::m_meter_available_suffix), t.dim}};
             float width = 0;
             for (auto& part : parts)
                 width += _font.measure(part.first, 16, part.second.r == t.accent.r && part.second.g == t.accent.g);
@@ -2075,7 +2076,7 @@ void App::drawResults(Canvas& c) {
         for (size_t i = 0; i < places.size(); i++) {
             auto& place = places[i];
             float baseline = barY + 11.0f;
-            c.text(_font, Left, baseline, place.label, 17, t.text);
+            c.text(_font, Left, baseline, (place.label), 17, t.text);
             i64 freed = std::max<i64>(place.now - place.before, 0);
             drawMeterBar(c, Rect{BarX, barY, barW, 12}, place.before, place.total, freed);
             float x = Right - widths[i];
@@ -2088,7 +2089,7 @@ void App::drawResults(Canvas& c) {
         top = places.empty() ? TopBarH + 112 : barY - 40 + 12 + 35;
     } else {
         // Nothing was freed to show: what happened, said in full, over as many lines as it takes.
-        auto lines = wrapText(_font, _resultsDetail, 21, ScreenW - Left * 2.0f);
+        auto lines = wrapText(_font, (_resultsDetail), 21, ScreenW - Left * 2.0f);
         if (lines.size() > 3) {
             _cut.push_back(_resultsDetail);
             lines.resize(3);
@@ -2112,11 +2113,11 @@ void App::drawResults(Canvas& c) {
             done += result.state == RowState::Done ? 1 : 0;
             failed += result.state == RowState::Failed ? 1 : 0;
         }
-        std::string heading = failed > 0 ? format("%d done, %d couldn't be", done, failed) : format("%d done", done);
+        std::string heading = failed > 0 ? uiFormat(TextId::m_d_done_d_couldn_t_be, {{"arg1", uiArg(done)} , {"arg2", uiArg(failed)}}) : uiFormat(TextId::m_d_done, {{"arg1", uiArg(done)}});
         c.text(_font, (float)(card.x + 24), card.y + 38.0f, heading, 19, t.text, true);
         // The order only goes by saving when something saved: fixing, removing, checking or extracting doesn't.
         bool anySaved = std::any_of(_results.begin(), _results.end(), [](const ResultLine& r) { return r.state == RowState::Done && r.after > 0 && r.after < r.before; });
-        const char* sortedBy = failed > 0 ? "What went wrong first" : anySaved ? "Biggest saving first" : "";
+        const char* sortedBy = failed > 0 ? uiText(TextId::m_what_went_wrong_first) : anySaved ? uiText(TextId::m_biggest_saving_first) : "";
         if (*sortedBy)
             c.textRight(_font, (float)(card.right() - 24), card.y + 38.0f, sortedBy, 15, t.dim);
 
@@ -2139,7 +2140,7 @@ void App::drawResults(Canvas& c) {
         constexpr float RightW = 340;
         constexpr int MessageLine = 19;
         float messageW = card.right() - 24 - RightW - (card.x + 92.0f) + RightW - 140;
-        auto messageLines = [&](const ResultLine& r) { return r.message.empty() ? 1 : std::min(3, (int)wrapText(_font, r.message, 14.5f, messageW).size()); };
+        auto messageLines = [&](const ResultLine& r) { return r.message.empty() ? 1 : std::min(3, (int)wrapText(_font, (r.message), 14.5f, messageW).size()); };
         auto heightOf = [&](const ResultLine& r) { return ResultH + (messageLines(r) - 1) * MessageLine; };
         int first = card.y + 54;
         int room = card.bottom() - 12 - first;
@@ -2201,9 +2202,9 @@ void App::drawResults(Canvas& c) {
     c.fill(Rect{0, FooterY, ScreenW, 1}, t.line);
     bool anyFailed = std::any_of(_results.begin(), _results.end(), [](const ResultLine& r) { return r.state == RowState::Failed; });
     if (anyFailed)
-        c.textFit(_font, Margin, 686, _log ? "What went wrong is also in " + _logPath : std::string("To keep a log of what went wrong, turn it on in More settings"), 15, 900, t.dim);
+        c.textFit(_font, Margin, 686, (_log ? uiFormat(TextId::m_error_log_path, {{"path", uiArg(_logPath)}}) : std::string(uiText(TextId::m_to_keep_a_log_of_what_went_wrong_turn_it_on_in_more_settings))), 15, 900, t.dim);
     // Not "Done", which is a view on the list too, where what this compressed now is.
-    drawHints(c, {{"+", "Menu", [this] { openMenu(MenuResults); }}, {"B", "Back to the list", [this] { _screen = Screen::Main; }}});
+    drawHints(c, {{"+", uiText(TextId::m_menu), [this] { openMenu(MenuResults); }}, {"B", uiText(TextId::m_back_to_the_list), [this] { _screen = Screen::Main; }}});
 }
 
 void App::drawNoKeys(Canvas& c) {
@@ -2213,10 +2214,10 @@ void App::drawNoKeys(Canvas& c) {
 
     constexpr float Left = 240;
     constexpr float Width = 800;
-    c.text(_font, Left, 190, "This needs your console's keys", 29, t.text, true);
-    float y = c.textWrapped(_font, Left, 236, "They're what games are encrypted with. They come from your own console and can't be included here. Getting them takes a minute:", 18, Width, 27, t.dim);
+    c.text(_font, Left, 190, (uiText(TextId::m_this_needs_your_console_s_keys)), 29, t.text, true);
+    float y = c.textWrapped(_font, Left, 236, (uiText(TextId::m_they_re_what_games_are_encrypted_with_they_come_from_your_own)), 18, Width, 27, t.dim);
 
-    const char* steps[] = {"Restart into your payload launcher and run Lockpick_RCM.", "Choose to dump the keys from the console. They're saved on the SD card.", "Come back here and press A."};
+    const char* steps[] = {uiText(TextId::m_restart_into_your_payload_launcher_and_run_lockpick_rcm), uiText(TextId::m_choose_to_dump_the_keys_from_the_console_they_re_saved_on_the), uiText(TextId::m_come_back_here_and_press_a)};
     y += 16;
     int number = 1;
     for (const char* step : steps) {
@@ -2227,12 +2228,12 @@ void App::drawNoKeys(Canvas& c) {
     }
     y += 6;
     auto where = _platform.keyLocations();
-    c.textFit(_font, Left, y, "Looked in " + (where.empty() ? std::string() : where[0]), 15, Width, t.faint);
+    c.textFit(_font, Left, y, uiFormat(TextId::m_diagnostics_searched_path, {{"path", uiArg(where.empty() ? std::string() : where[0])}}), 15, Width, t.faint);
     if (!_keysProblem.empty())
         c.textWrapped(_font, Left, y + 26, _keysProblem, 15, Width, 21, t.warn, 3);
 
     c.fill(Rect{0, FooterY, ScreenW, 1}, t.line);
-    drawHints(c, {{"A", "Try again", [this] { lookForKeysAgain(); }}, {"+", "Quit", [this] { pressQuit(); }}});
+    drawHints(c, {{"A", uiText(TextId::m_try_again), [this] { lookForKeysAgain(); }}, {"+", uiText(TextId::m_quit), [this] { pressQuit(); }}});
 }
 
 void App::drawDialog(Canvas& c) {
@@ -2272,7 +2273,7 @@ void App::drawDialog(Canvas& c) {
     int height = Pad + 34 + 12;
     int textHeight = 0;
     for (auto& paragraph : dialog.paragraphs) {
-        paragraphs.push_back(wrapText(_font, paragraph, TextSize, (float)textWidth));
+        paragraphs.push_back(wrapText(_font, (paragraph), TextSize, (float)textWidth));
         textHeight += (int)(paragraphs.back().size() * LineH + ParagraphGap);
     }
     height += qr ? std::max(textHeight, QrBox + 30) : textHeight;
@@ -2282,7 +2283,7 @@ void App::drawDialog(Canvas& c) {
     c.shadow(card, 18, 26, Color{0, 0, 0, 90});
     c.fillRound(card, 18, t.card);
 
-    c.textFit(_font, (float)card.x + Pad, card.y + Pad + 22.0f, dialog.title, 24, (float)inner, t.text, true);
+    c.textFit(_font, (float)card.x + Pad, card.y + Pad + 22.0f, (dialog.title), 24, (float)inner, t.text, true);
     float y = card.y + Pad + 34 + 12 + 17.0f;
     for (auto& lines : paragraphs) {
         for (auto& line : lines) {
@@ -2302,12 +2303,12 @@ void App::drawDialog(Canvas& c) {
         int contactsFrom = sd.x + (sd.w - ((Contacts - 1) * ContactStep + ContactW)) / 2;
         for (int i = 0; i < Contacts; i++)
             c.fillRound(Rect{contactsFrom + i * ContactStep, sd.y + 12, ContactW, 22}, 2, t.faint);
-        c.textCenter(_font, sd.x + sd.w / 2.0f, (float)sd.y + 56, "Games", 14, t.dim, false);
+        c.textCenter(_font, sd.x + sd.w / 2.0f, (float)sd.y + 56, uiText(TextId::m_home_games), 14, t.dim, false);
         for (int col = 0; col < 3; col++)
             c.fillRound(Rect{sd.x + 24 + col * 36, sd.y + 64, 30, 28}, 6, t.accent);
         Rect space{sd.x + 12, sd.y + 106, sd.w - 24, 78};
         c.strokeRound(space, 8, 2, t.faint);
-        c.textCenter(_font, space.x + space.w / 2.0f, (float)space.y + 24, "Free space", 14, t.dim, false);
+        c.textCenter(_font, space.x + space.w / 2.0f, (float)space.y + 24, uiText(TextId::m_free_space_heading), 14, t.dim, false);
         constexpr int Marks = 6, MarkW = 10, MarkStep = 19;
         int marksFrom = space.x + (space.w - ((Marks - 1) * MarkStep + MarkW)) / 2;
         for (int i = 0; i < Marks; i++)
@@ -2325,7 +2326,7 @@ void App::drawDialog(Canvas& c) {
             }
         }
         if (!dialog.qrCaption.empty())
-            c.textCenter(_font, box.x + QrBox / 2.0f, (float)box.bottom() + 24, dialog.qrCaption, 15, t.dim, false);
+            c.textCenter(_font, box.x + QrBox / 2.0f, (float)box.bottom() + 24, (dialog.qrCaption), 15, t.dim, false);
     }
 
     int count = (int)dialog.choices.size();
@@ -2336,12 +2337,9 @@ void App::drawDialog(Canvas& c) {
         Rect button{card.x + Pad + i * (buttonW + Gap), buttonY, buttonW, ButtonH};
         bool focused = i == dialog.focus;
         c.fillRound(button, 12, focused ? t.accent : t.raised);
-        c.textCenter(_font, button.x + button.w / 2.0f, button.y + 32.0f, dialog.choices[(size_t)i].label, 18, focused ? t.onAccent : t.text, focused);
-        _hits.push_back(Hit{button, [this, i] {
-            auto action = _dialog->choices[(size_t)i].action;
-            _dialog.reset();
-            if (action)
-                action();
+        c.textCenter(_font, button.x + button.w / 2.0f, button.y + 32.0f, (dialog.choices[(size_t)i].label), 18, focused ? t.onAccent : t.text, focused);
+        _hits.push_back(Hit{button, [this, i, serial = dialog.serial] {
+            dispatchDialogChoice(i, serial);
         }});
     }
 }
@@ -2376,7 +2374,7 @@ void App::drawMenu(Canvas& c) {
         const Menu::Item& entry = menu.items[(size_t)i];
         Rect item{card.x + Pad, card.y + Pad + i * ItemH, Width - Pad * 2, ItemH};
         bool focused = i == menu.focus;
-        c.textFit(_font, item.x + 16.0f, item.y + 32.0f, entry.label, 18, item.w - 32.0f, t.text);
+        c.textFit(_font, item.x + 16.0f, item.y + 32.0f, (entry.label), 18, item.w - 32.0f, t.text);
         if (entry.value) {
             // What it's set to, with left and right to change it.
             std::string value = entry.value();
@@ -2418,7 +2416,7 @@ KindLook kindLook(const std::string& kind, bool dark) {
         Color darkBack, darkInk, lightBack, lightInk;
     };
     static const Look Looks[] = {
-        {"Folder", {58, 74, 92}, {207, 224, 242}, {221, 232, 245}, {44, 92, 150}},
+        {uiText(TextId::m_folder), {58, 74, 92}, {207, 224, 242}, {221, 232, 245}, {44, 92, 150}},
         {"Text", {60, 74, 63}, {205, 232, 210}, {222, 240, 226}, {40, 120, 62}},
         {"Picture", {79, 63, 92}, {229, 211, 242}, {236, 226, 245}, {110, 64, 150}},
         {"Texture", {79, 63, 92}, {229, 211, 242}, {236, 226, 245}, {110, 64, 150}},
@@ -2427,7 +2425,7 @@ KindLook kindLook(const std::string& kind, bool dark) {
         {"Archive", {77, 59, 59}, {242, 208, 208}, {245, 226, 226}, {150, 60, 60}},
         {"Font", {52, 80, 80}, {200, 240, 236}, {220, 242, 240}, {20, 120, 110}},
         {"Model", {66, 66, 92}, {214, 214, 246}, {228, 228, 247}, {70, 70, 160}},
-        {"Program", {74, 70, 52}, {240, 232, 196}, {244, 240, 220}, {120, 100, 20}},
+        {uiText(TextId::m_program), {74, 70, 52}, {240, 232, 196}, {244, 240, 220}, {120, 100, 20}},
     };
     for (auto& look : Looks) {
         if (kind == look.kind)
@@ -2561,12 +2559,12 @@ void hexLine(const Bytes& raw, size_t at, size_t per, std::string& where, std::s
 /// How a kind is called when there are several of it.
 std::string kindPlural(const std::string& kind, int count) {
     static const std::pair<const char*, const char*> Words[] = {
-        {"Text", "Text files"}, {"Picture", "Pictures"}, {"Texture", "Textures"}, {"Sound", "Sounds"}, {"Video", "Videos"},
-        {"Archive", "Archives"}, {"Font", "Fonts"}, {"Model", "Models"}, {"Program", "Program files"}, {"Data", "Other files"},
+        {"Text", uiText(TextId::m_text_files)}, {"Picture", uiText(TextId::m_pictures)}, {"Texture", uiText(TextId::m_textures)}, {"Sound", uiText(TextId::m_sounds)}, {"Video", uiText(TextId::m_videos)},
+        {"Archive", uiText(TextId::m_archives)}, {"Font", uiText(TextId::m_fonts)}, {"Model", uiText(TextId::m_models)}, {uiText(TextId::m_program), uiText(TextId::m_program_files)}, {uiText(TextId::m_data), uiText(TextId::m_other_files)},
     };
     for (auto& word : Words) {
         if (kind == word.first)
-            return count == 1 && kind != "Data" ? (kind == "Text" ? std::string("Text file") : kind == "Program" ? std::string("Program file") : kind)
+            return count == 1 && kind != "Data" ? (kind == "Text" ? std::string(uiText(TextId::m_visible_text_file)) : kind == "Program" ? std::string(uiText(TextId::m_visible_program_file)) : kind)
                                                 : std::string(word.second);
     }
     return kind;
@@ -2580,14 +2578,14 @@ void App::drawDetails(Canvas& c) {
     if (!_inside)
         return;
     Inside& in = *_inside;
-    static const char* const ListNames[] = {"Installed games", "Game files"};
+    const char* const ListNames[] = {uiText(TextId::m_installed_games), uiText(TextId::m_game_files)};
     constexpr int Top = 96, Bottom = FooterY - 16;
 
     // The way back: B, and where it was opened from.
     drawButtonGlyph(c, Margin + 13.0f, 36, "B", 13, t.raised, t.dim);
-    float x = c.text(_font, Margin + 38.0f, 43, ListNames[std::min(std::max(in.tab, 0), 1)], 19, t.dim);
+    float x = c.text(_font, Margin + 38.0f, 43, (ListNames[std::min(std::max(in.tab, 0), 1)]), 19, t.dim);
     drawChevron(c, x + 12, 37, t.faint);
-    c.text(_font, x + 29, 43, "Details", 19, t.text);
+    c.text(_font, x + 29, 43, (uiText(TextId::m_details)), 19, t.text);
     c.fill(Rect{0, TopBarH, ScreenW, 1}, t.line);
 
     // On the left, one card as tall as the facts beside it: the game's icon on its own colour, its name and publisher, and at the bottom the
@@ -2627,10 +2625,10 @@ void App::drawDetails(Canvas& c) {
     if (in.ready) {
         // From the bottom up: the bar, the line under the figure, the figure, and what it is.
         bool bar = in.share >= 0;
-        auto label = wrapText(_font, in.stateLabel, 15.5f, Inner);
-        auto sub = in.stateSub.empty() ? std::vector<std::string>() : wrapText(_font, in.stateSub, 15, Inner);
+        auto label = wrapText(_font, (in.stateLabel), 15.5f, Inner);
+        auto sub = in.stateSub.empty() ? std::vector<std::string>() : wrapText(_font, (in.stateSub), 15, Inner);
         float bigSize = 30;
-        while (bigSize > 20 && _font.measure(in.stateBig, bigSize, true) > Inner)
+        while (bigSize > 20 && _font.measure((in.stateBig), bigSize, true) > Inner)
             bigSize -= 1;
         float height = 20 + label.size() * 21.0f + bigSize * 1.25f + sub.size() * 20.0f + (bar ? 34 : 0) + 18;
         float y = left.bottom() - height;
@@ -2641,7 +2639,7 @@ void App::drawDetails(Canvas& c) {
             c.text(_font, left.x + 20.0f, y - 5, line, 15.5f, t.dim);
         }
         y += bigSize * 1.25f;
-        c.text(_font, left.x + 20.0f, y - bigSize * 0.25f, fitText(_font, in.stateBig, bigSize, Inner, true), bigSize, bar ? t.accent : t.text, true);
+        c.text(_font, left.x + 20.0f, y - bigSize * 0.25f, fitText(_font, (in.stateBig), bigSize, Inner, true), bigSize, bar ? t.accent : t.text, true);
         for (auto& line : sub) {
             y += 20;
             c.text(_font, left.x + 20.0f, y - 3, line, 15, t.dim);
@@ -2662,14 +2660,14 @@ void App::drawDetails(Canvas& c) {
     c.fillRound(panel, 16, t.card);
     if (!in.ready) {
         drawSpinner(c, panel.x + panel.w / 2.0f, panel.y + panel.h / 2.0f - 20, 15);
-        c.textCenter(_font, panel.x + panel.w / 2.0f, panel.y + panel.h / 2.0f + 28, "Opening it", 18, t.dim);
+        c.textCenter(_font, panel.x + panel.w / 2.0f, panel.y + panel.h / 2.0f + 28, (uiText(TextId::m_opening_it)), 18, t.dim);
     } else {
         constexpr int Pad = 28, Gap = 36;
         const int colW = (panel.w - Pad * 2 - Gap) / 2;
         int labelW = 100;
         for (auto& section : in.sections) {
             for (auto& line : section.lines)
-                labelW = std::max(labelW, (int)_font.measure(line.label, 16.5f) + 18);
+                labelW = std::max(labelW, (int)_font.measure((line.label), 16.5f) + 18);
         }
         const int LabelW = std::min(labelW, 150);
         const int valueW = colW - LabelW;
@@ -2696,7 +2694,7 @@ void App::drawDetails(Canvas& c) {
             for (auto& line : section.lines) {
                 std::vector<std::string> value, note;
                 int h = lineHeight(line, value, note);
-                c.textFit(_font, (float)sx, y + 17.0f, line.label, 16.5f, LabelW - 8, t.dim);
+                c.textFit(_font, (float)sx, y + 17.0f, (line.label), 16.5f, LabelW - 8, t.dim);
                 float ly = y + 17.0f;
                 for (auto& part : value) {
                     c.text(_font, (float)(sx + LabelW), ly, part, 17, line.good ? t.accent : line.bad && note.empty() ? t.bad : t.text, line.good);
@@ -2726,7 +2724,7 @@ void App::drawDetails(Canvas& c) {
         if (!in.notes.empty()) {
             c.fill(Rect{panel.x + Pad, y + 4, panel.w - Pad * 2, 1}, t.line);
             y += 10;
-            c.text(_font, (float)(panel.x + Pad), y + 30.0f, "GOOD TO KNOW", 13.5f, t.accent, true);
+            c.text(_font, (float)(panel.x + Pad), y + 30.0f, (uiText(TextId::m_good_to_know)), 13.5f, t.accent, true);
             y += 44;
             for (auto& note : in.notes) {
                 auto lines = wrapText(_font, note, 15.5f, (float)(panel.w - Pad * 2 - 18));
@@ -2757,18 +2755,18 @@ void App::drawDetails(Canvas& c) {
     std::vector<Hint> hints;
     if (!in.ready) {
         // While it opens, all there is to do is stop it.
-        drawHints(c, {{"B", "Stop", [this] { closeInside(); }}});
+        drawHints(c, {{"B", uiText(TextId::m_stop), [this] { closeInside(); }}});
         return;
     }
-    hints.push_back({"A", "Look inside", [this] { goInside(); }, opened});
+    hints.push_back({"A", uiText(TextId::m_look_inside), [this] { goInside(); }, opened});
     if (!action.empty()) {
         hints.push_back({"X", action, [this, key = in.key] {
             closeInside();
             onlyThis(key, [this] { pressCompress(); });
         }});
     }
-    hints.push_back({"+", "Menu", [this] { openMenu(MenuInside); }});
-    hints.push_back({"B", "Back", [this] { closeInside(); }});
+    hints.push_back({"+", uiText(TextId::m_menu), [this] { openMenu(MenuInside); }});
+    hints.push_back({"B", uiText(TextId::m_back), [this] { closeInside(); }});
     drawHints(c, hints);
 }
 
@@ -2793,7 +2791,7 @@ void App::drawInside(Canvas& c) {
     std::vector<std::string> trail{in.name};
     if (in.ready && !in.nodes.empty()) {
         if (in.foundFrom >= 0) {
-            trail.push_back("Found: \xE2\x80\x9C" + in.finding + "\xE2\x80\x9D");
+            trail.push_back(uiFormat(TextId::m_inside_search_trail, {{"query", uiArg(in.finding)}}));
         } else {
             std::vector<std::string> folders;
             for (int i = in.folder; i > 0; i = in.nodes[(size_t)i].parent)
@@ -2804,9 +2802,10 @@ void App::drawInside(Canvas& c) {
     std::string total;
     if (in.ready && in.problem.empty()) {
         if (in.foundFrom >= 0)
-            total = count == 1 ? std::string("1 found") : withCommas(count) + " found";
+            total = uiFormat(TextId::m_inside_found_count, {{"count", uiArg(withCommas(count))}});
         else if (in.folder == 0)
-            total = withCommas(in.files) + (in.files == 1 ? " file" : " files") + Dot + formatSize(in.bytes);
+            total = uiFormat(uiCountForm(in.files, TextId::m_file_count_one, TextId::m_file_count_other),
+                             {{"count", uiArg(withCommas(in.files))}}) + Dot + formatSize(in.bytes);
         else
             total = itemsWord(in.nodes[(size_t)in.folder].items) + Dot + formatSize(in.nodes[(size_t)in.folder].size);
     }
@@ -2846,16 +2845,15 @@ void App::drawInside(Canvas& c) {
     const int sizeRight = list.right() - 22, kindX = sizeRight - 96 - 118, nameX = list.x + 66;
     if (!in.ready) {
         drawSpinner(c, list.x + list.w / 2.0f, list.y + list.h / 2.0f - 20, 15);
-        c.textCenter(_font, list.x + list.w / 2.0f, list.y + list.h / 2.0f + 28, "Opening it", 18, t.dim);
+        c.textCenter(_font, list.x + list.w / 2.0f, list.y + list.h / 2.0f + 28, (uiText(TextId::m_opening_it)), 18, t.dim);
     } else if (!in.problem.empty()) {
         float y = list.y + list.h / 2.0f - 40;
-        c.textCenter(_font, list.x + list.w / 2.0f, y, "It couldn't be opened", 22, t.text, true);
-        std::string why = plainReason(in.problem);
-        drawExplanation(c, list.x + 40.0f, y + 36, why.rfind("Something went wrong", 0) == 0 ? in.problem : why, 16.5f, list.w - 80.0f, 24, t.dim, 4);
+        c.textCenter(_font, list.x + list.w / 2.0f, y, (uiText(TextId::m_it_couldn_t_be_opened)), 22, t.text, true);
+        drawExplanation(c, list.x + 40.0f, y + 36, plainReasonOrRaw(in.problem), 16.5f, list.w - 80.0f, 24, t.dim, 4);
     } else {
-        c.text(_font, list.x + 22.0f, list.y + 29.0f, "Name", 14, t.dim);
-        c.text(_font, (float)kindX, list.y + 29.0f, "Kind", 14, t.dim);
-        c.textRight(_font, (float)sizeRight, list.y + 29.0f, "Size", 14, t.dim);
+        c.text(_font, list.x + 22.0f, list.y + 29.0f, (uiText(TextId::m_name)), 14, t.dim);
+        c.text(_font, (float)kindX, list.y + 29.0f, (uiText(TextId::m_kind)), 14, t.dim);
+        c.textRight(_font, (float)sizeRight, list.y + 29.0f, (uiText(TextId::m_size)), 14, t.dim);
         const int view = InsideListBottom - InsideListTop;
         double top = in.focus * (double)InsideItemH;
         if (in.focus != in.lastFocus) {
@@ -2884,7 +2882,7 @@ void App::drawInside(Canvas& c) {
             if (y + InsideItemH < InsideListTop || y > InsideListBottom)
                 continue;
             const InsideNode& node = in.nodes[(size_t)(*shown)[(size_t)i]];
-            std::string kind = node.folder ? std::string("Folder") : node.kind;
+            std::string kind = node.folder ? std::string(uiText(TextId::m_folder)) : node.kind;
             drawKindTile(c, kind, list.x + 22 + dx, y + 8, 30, _dark);
             c.textFit(_font, (float)(nameX + dx), y + 30.0f, node.name, 18, (float)(kindX - 16 - nameX), t.text);
             c.textFit(_font, (float)(kindX + dx), y + 29.0f, node.folder ? itemsWord(node.items) : node.kind, 15, 108, t.dim);
@@ -2907,7 +2905,7 @@ void App::drawInside(Canvas& c) {
         }
         c.clearClip();
         if (count == 0)
-            c.textCenter(_font, list.x + list.w / 2.0f, list.y + list.h / 2.0f, "Nothing in here", 18, t.dim);
+            c.textCenter(_font, list.x + list.w / 2.0f, list.y + list.h / 2.0f, (uiText(TextId::m_nothing_in_here)), 18, t.dim);
         else if (count * InsideItemH > view) {
             int track = view - 8;
             int thumb = std::max(30, track * view / (count * InsideItemH));
@@ -2988,7 +2986,7 @@ void App::drawInside(Canvas& c) {
                     const Inside::KindCount& kind = in.breakdown[i];
                     drawKindTile(c, kind.kind, area.x, (int)y + 2, 28, _dark);
                     c.text(_font, area.x + 42.0f, y + 21, kindPlural(kind.kind, kind.files), 16.5f, t.text);
-                    c.text(_font, area.x + 250.0f, y + 21, kind.files == 1 ? std::string("1 file") : withCommas(kind.files) + " files", 14.5f, t.dim);
+                    c.text(_font, area.x + 250.0f, y + 21, (uiFormat(uiCountForm(kind.files, TextId::m_file_count_one, TextId::m_file_count_other), {{"count", uiArg(withCommas(kind.files))}})), 14.5f, t.dim);
                     c.textRight(_font, (float)area.right(), y + 21, formatSize(kind.bytes), 16, t.text);
                     // Its share of the folder, as a line under it, so the biggest stand out.
                     KindLook look = kindLook(kind.kind, _dark);
@@ -2999,7 +2997,7 @@ void App::drawInside(Canvas& c) {
                 }
             } else {
                 // Nothing in it to show, or not shown: it says why, in the chips, and that's all there is.
-                c.textCenter(_font, area.x + area.w / 2.0f, area.y + area.h / 2.0f, node.size == 0 ? "It's empty" : "Nothing to show", 17, t.dim);
+                c.textCenter(_font, area.x + area.w / 2.0f, area.y + area.h / 2.0f, node.size == 0 ? uiText(TextId::m_empty_file) : uiText(TextId::m_nothing_to_show), 17, t.dim);
             }
         }
     }
@@ -3009,15 +3007,15 @@ void App::drawInside(Canvas& c) {
     constexpr float Line1 = 671, Line2 = 695;
     std::vector<Hint> hints;
     if (!in.ready) {
-        c.text(_font, Margin, Line1, "Opening " + fitText(_font, in.name, 17, 380, true), 17, t.text, true);
-        c.text(_font, Margin, Line2, "B stops it", 14.5f, t.dim);
-        hints.push_back({"B", "Stop", [this] { closeInside(); }});
+        c.text(_font, Margin, Line1, uiFormat(TextId::m_opening_item_name, {{"name", uiArg(fitText(_font, in.name, 17, 380, true))}}), 17, t.text, true);
+        c.text(_font, Margin, Line2, uiText(TextId::m_button_b_stops_action), 14.5f, t.dim);
+        hints.push_back({"B", uiText(TextId::m_stop), [this] { closeInside(); }});
     } else if (in.saving) {
         double done = in.savingBytes > 0 ? (double)in.savedBytes / in.savingBytes : 0;
-        c.text(_font, Margin, Line1, in.savingFiles <= 1 ? std::string("Saving it to the SD card") : format("Saving %lld of %lld files", (long long)std::min(in.savedFiles + 1, in.savingFiles), (long long)in.savingFiles), 17, t.text, true);
+        c.text(_font, Margin, Line1, (in.savingFiles <= 1 ? std::string(uiText(TextId::m_saving_it_to_the_sd_card)) : uiFormat(TextId::m_saving_lld_of_lld_files, {{"current", uiArg((long long)std::min(in.savedFiles + 1, in.savingFiles))} , {"total", uiArg((long long)in.savingFiles)}})), 17, t.text, true);
         drawBar(c, Rect{Margin, (int)Line2 - 10, 300, 5}, done, t.accent);
-        c.text(_font, Margin + 312, Line2 - 3, format("%s of %s", formatSize(in.savedBytes).c_str(), formatSize(in.savingBytes).c_str()), 14.5f, t.dim);
-        hints.push_back({"B", "Stop saving", [this] { _insideSaveStop = true; }});
+        c.text(_font, Margin + 312, Line2 - 3, uiFormat(TextId::m_progress_data_position, {{"current", uiArg(formatSize(in.savedBytes))}, {"total", uiArg(formatSize(in.savingBytes))}}), 14.5f, t.dim);
+        hints.push_back({"B", uiText(TextId::m_stop_saving), [this] { _insideSaveStop = true; }});
     } else {
         if (focused >= 0) {
             const InsideNode& node = in.nodes[(size_t)focused];
@@ -3029,17 +3027,17 @@ void App::drawInside(Canvas& c) {
         }
         bool canOpen = focused >= 0 && (in.nodes[(size_t)focused].folder ||
                                          (in.previewOf == focused && in.previewReady && (!in.lines.empty() || in.rawShown || in.pictureFull)));
-        hints.push_back({"A", "Open", [this] {
+        hints.push_back({"A", uiText(TextId::m_open), [this] {
             InputState none{};
             updateInside(ButtonA, none, 0);
         }, canOpen});
-        hints.push_back({"X", "Save to the SD card", [this] {
+        hints.push_back({"X", uiText(TextId::m_save_to_the_sd_card), [this] {
             sys::Lock lock(_mutex);
             saveInsideFocusedLocked();
         }, focused >= 0});
-        hints.push_back({"Y", "Find", [this] { findInside(); }, in.ready && in.problem.empty()});
-        hints.push_back({"+", "Menu", [this] { openMenu(MenuInside); }});
-        hints.push_back({"B", "Back", [this] {
+        hints.push_back({"Y", uiText(TextId::m_find), [this] { findInside(); }, in.ready && in.problem.empty()});
+        hints.push_back({"+", uiText(TextId::m_menu), [this] { openMenu(MenuInside); }});
+        hints.push_back({"B", uiText(TextId::m_back), [this] {
             InputState none{};
             updateInside(ButtonB, none, 0);
         }});
@@ -3071,9 +3069,8 @@ void App::drawInsideFull(Canvas& c) {
     c.text(_font, x, 43, fitText(_font, node.name, 18, ScreenW - Margin - 260 - x, true), 18, t.text, true);
     std::string place = in.pictureFull && !in.rawShown && in.lines.empty()
                             ? format("%d × %d", in.pictureFull->w, in.pictureFull->h)
-                        : in.rawShown ? format("Bytes %s\xE2\x80\x93%s of %s", withCommas((long long)in.fullTop * 16 + 1).c_str(),
-                                               withCommas(std::min((long long)last * 16, (long long)in.raw.size())).c_str(), withCommas((long long)in.raw.size()).c_str())
-                                      : format("Lines %s\xE2\x80\x93%s of %s", withCommas(in.fullTop + 1).c_str(), withCommas(last).c_str(), withCommas(total).c_str());
+                        : in.rawShown ? uiFormat(TextId::m_bytes_s_s_of_s, {{"arg1", uiArg(withCommas((long long)in.fullTop * 16 + 1).c_str())} , {"arg2", uiArg(withCommas(std::min((long long)last * 16, (long long)in.raw.size())).c_str())} , {"arg3", uiArg(withCommas((long long)in.raw.size()).c_str())}})
+                                      : uiFormat(TextId::m_lines_s_s_of_s, {{"arg1", uiArg(withCommas(in.fullTop + 1).c_str())} , {"arg2", uiArg(withCommas(last).c_str())} , {"arg3", uiArg(withCommas(total).c_str())}});
     c.textRight(_font, ScreenW - Margin, 42, place, 15, t.dim);
     c.fill(Rect{0, TopBarH, ScreenW, 1}, t.line);
 
@@ -3120,11 +3117,11 @@ void App::drawInsideFull(Canvas& c) {
     c.fill(Rect{0, FooterY, ScreenW, 1}, t.line);
     constexpr float Line1 = 671, Line2 = 695;
     c.textFit(_font, Margin, Line1, node.name, 17, 560, t.text, true);
-    std::string help = in.lines.empty() && !in.rawShown ? std::string("As big as it fits on the screen")
-                     : in.totalLines > (int)in.lines.size() && !in.rawShown ? format("The first %s lines of it, up and down to go through them, L and R a page at a time", withCommas((long long)in.lines.size()).c_str())
-                     : std::string("Up and down to go through it, L and R a page at a time");
+    std::string help = in.lines.empty() && !in.rawShown ? std::string(uiText(TextId::m_as_big_as_it_fits_on_the_screen))
+                     : in.totalLines > (int)in.lines.size() && !in.rawShown ? uiFormat(TextId::m_the_first_s_lines_of_it_up_and_down_to_go_through_them_l_and_r, {{"arg1", uiArg(withCommas((long long)in.lines.size()).c_str())}})
+                     : std::string(uiText(TextId::m_up_and_down_to_go_through_it_l_and_r_a_page_at_a_time));
     c.textFit(_font, Margin, Line2, help, 14.5f, 640, t.dim);
-    drawHints(c, {{"B", "Back", [this] {
+    drawHints(c, {{"B", uiText(TextId::m_back), [this] {
         sys::Lock lock(_mutex);
         if (_inside)
             _inside->full = false;

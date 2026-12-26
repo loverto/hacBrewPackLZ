@@ -13,7 +13,7 @@ using namespace app;
 namespace {
 
 constexpr u32 ListMagic = 0x4C504248;  // "HBPL"
-constexpr u32 ListVersion = 3;
+constexpr u32 ListVersion = 4;
 constexpr u32 IndexMagic = 0x46504248;  // "HBPF"
 /// 2 has each title's display version, 3 whether this tool made it, by what's in it rather than its name, and what it came to before, 4
 /// its largest stream packed solid, and 5 what its mark says and whether anyone compressed it, so what's known from before gets read again.
@@ -226,10 +226,10 @@ int App::saveTwice(const char* name, const char* what, const std::string& text) 
 /// use where there are some, and the system's own where there aren't, as this message has no Details to put them behind. The log has both.
 void App::noteSaveProblem(const std::string& what, const std::string& why) {
     logLine("Couldn't save " + what + ": " + why);
-    std::string plain = plainReason(why);
+    std::string plain = plainReasonOrRaw(why);
     sys::Lock lock(_logMutex);
     if (_saveProblem.empty() && !_saveProblemShown)
-        _saveProblem = "Couldn't save " + what + ". " + (plain == NoPlainReason ? why : plain);
+        _saveProblem = uiFormat(TextId::m_save_problem_summary, {{"item", uiArg(what)}, {"reason", uiArg(plain)}});
 }
 
 // -------------------------------------------------------------------------------------------------------------------
@@ -291,7 +291,9 @@ void App::loadSettings() {
             if (name == folder.first)
                 _settings.*folder.second = word;
         }
-        if (name == "minimumsaving")
+        if (name == "ui_language" && isUiLanguagePreference(word))
+            _settings.uiLanguage = word;
+        else if (name == "minimumsaving")
             _settings.minSaving = MinSavingChoices[choiceIndex(MinSavingChoices, (int)value)];
         else if (name == "level")
             _settings.level = std::max(1, std::min(12, (int)value));
@@ -300,11 +302,12 @@ void App::loadSettings() {
         else if (name == "viewinstalled" || name == "viewfiles")
             _settings.view[name == "viewfiles" ? 1 : 0] = std::max(0, std::min(2, (int)value));
     });
+    selectUiLanguage(_settings.uiLanguage);
     remote::setWifiFirst(_settings.wifiFirst);
 }
 
 void App::saveSettings() {
-    std::string text;
+    std::string text = "ui_language=" + _settings.uiLanguage + "\n";
     for (auto& flag : SavedFlags)
         text += format("%s=%d\n", flag.first, _settings.*flag.second ? 1 : 0);
     text += format("minimumsaving=%d\nlevel=%d\nsort=%d\n", _settings.minSaving, _settings.level, _settings.sort);
@@ -580,13 +583,15 @@ void App::loadList() {
             row.application = (u64)reader.big();
             row.name = reader.text();
             row.version = reader.text();
-            row.detail = reader.text();
+            row.installedDlcCount = (int)reader.number();
             row.fingerprint = reader.text();
             row.now = reader.big();
             row.storage = (Storage)reader.number();
             row.extracted = reader.text();
             row.tiny = reader.number() != 0;
             row.hasUpdate = reader.number() != 0;
+            row.hasDlc = row.installedDlcCount > 0;
+            row.detail = installedRowDetail(row);
             row.icon = reader.icon();
             row.tile = tileColor(row.name);
             if (row.tab != TabInstalled || !_console || _hidden.count(row.key))
@@ -632,7 +637,7 @@ void App::saveList() {
             writer.big((i64)row.application);
             writer.text(row.name);
             writer.text(row.version);
-            writer.text(row.detail);
+            writer.number((u32)row.installedDlcCount);
             writer.text(row.fingerprint);
             writer.big(row.now);
             writer.number((u32)row.storage);

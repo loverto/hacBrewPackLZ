@@ -391,8 +391,18 @@ void NczSource::keepInMemoryAndFile() {
     if (inMemory < _streamSize) {
         try {
             sys::makeDirectories(folder);
-            _spoolPath = format("%s/.hacbrewpacklz_%d.tmp", folder.c_str(), ++g_spoolNumber);
-            _spool.reset(new sys::File(_spoolPath, sys::File::Mode::Create, _streamSize - inMemory));
+            constexpr int maxAttempts = 32;
+            for (int attempt = 1; attempt <= maxAttempts; ++attempt) {
+                auto path = format("%s/.hacbrewpacklz_%d.tmp", folder.c_str(), ++g_spoolNumber);
+                try {
+                    auto file = std::make_unique<sys::File>(path, sys::File::Mode::Exclusive, _streamSize - inMemory);
+                    _spoolPath.swap(path);
+                    _spool.swap(file);
+                    break;
+                } catch (const sys::File::Exists&) {
+                    if (attempt == maxAttempts) throw;
+                }
+            }
         } catch (...) {
             _memorySpool.clear();
             g_spoolMemory += _memoryTaken;

@@ -1,4 +1,5 @@
 #include "canvas.h"
+#include "ui_i18n.h"
 
 #include <algorithm>
 #include <cmath>
@@ -989,6 +990,64 @@ std::vector<std::string> wrapText(Font& font, const std::string& text, float siz
     std::vector<std::string> lines;
     std::string line;
     size_t position = 0;
+    if (usesCjkLineBreaks()) {
+        struct Rune { size_t byte; u32 value; float advance; };
+        const auto isCjk = [](u32 cp) {
+            return (cp >= 0x2E80 && cp <= 0x9FFF) || (cp >= 0xAC00 && cp <= 0xD7FF) ||
+                   (cp >= 0xF900 && cp <= 0xFAFF) || (cp >= 0xFF66 && cp <= 0xFF9D) ||
+                   (cp >= 0x20000 && cp <= 0x323AF);
+        };
+        const auto opens = [](u32 cp) {
+            return cp == '(' || cp == '[' || cp == '{' || cp == 0x2018 || cp == 0x201C ||
+                   cp == 0xFF08 || cp == 0xFF3B || (cp >= 0x3008 && cp <= 0x3011 && cp % 2 == 0) ||
+                   (cp >= 0x3014 && cp <= 0x301B && cp % 2 == 0);
+        };
+        const auto gluedToPrevious = [](u32 cp) {
+            return cp == ')' || cp == ']' || cp == '}' || cp == '!' || cp == '?' || cp == ',' ||
+                   cp == '.' || cp == ':' || cp == ';' || cp == 0x2019 || cp == 0x201D ||
+                   cp == 0x3001 || cp == 0x3002 || cp == 0x30FC || cp == 0xFF09 || cp == 0xFF3D ||
+                   cp == 0xFF01 || cp == 0xFF1F || cp == 0xFF0C || cp == 0xFF0E || cp == 0xFF1A ||
+                   (cp >= 0x3009 && cp <= 0x3011 && cp % 2 == 1) ||
+                   (cp >= 0x3015 && cp <= 0x301B && cp % 2 == 1) ||
+                   (cp >= 0x0300 && cp <= 0x036F) || (cp >= 0x1160 && cp <= 0x11FF) ||
+                   cp == 0x3099 || cp == 0x309A || cp == 0xFF9E || cp == 0xFF9F ||
+                   (cp >= 0xFE00 && cp <= 0xFE0F) || (cp >= 0xE0100 && cp <= 0xE01EF);
+        };
+        std::vector<Rune> runes;
+        bool hasCjk = false;
+        for (size_t i = 0; i < text.size();) {
+            const size_t start = i;
+            const auto cp = nextCodepoint(text, i);
+            runes.push_back({start, cp, cp == '\n' ? 0.0f : font.glyph(cp, size, false, 0).advance});
+            hasCjk |= isCjk(cp);
+        }
+        if (hasCjk) {
+            const auto allowed = [&](u32 before, u32 after) {
+                if (opens(before) || gluedToPrevious(after) || after == ' ') return false;
+                return before == ' ' || isCjk(before) || isCjk(after);
+            };
+            for (size_t start = 0; start < runes.size();) {
+                size_t i = start, lastBreak = start;
+                float width = 0;
+                for (; i < runes.size() && runes[i].value != '\n'; ++i) {
+                    if (i > start && allowed(runes[i - 1].value, runes[i].value))
+                        lastBreak = i;
+                    if (width + runes[i].advance > maxWidth && lastBreak > start) {
+                        i = lastBreak; break;
+                    }
+                    width += runes[i].advance;
+                }
+                size_t end = i;
+                while (end > start && runes[end - 1].value == ' ') --end;
+                const size_t byteEnd = end < runes.size() ? runes[end].byte : text.size();
+                lines.emplace_back(text.substr(runes[start].byte, byteEnd - runes[start].byte));
+                start = i;
+                if (start < runes.size() && runes[start].value == '\n') ++start;
+                while (start < runes.size() && runes[start].value == ' ') ++start;
+            }
+            return lines;
+        }
+    }
     while (position <= text.size()) {
         size_t end = text.find_first_of(" \n", position);
         if (end == std::string::npos)

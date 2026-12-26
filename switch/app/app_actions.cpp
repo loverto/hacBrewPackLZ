@@ -1,3 +1,4 @@
+#include "ui_i18n.h"
 // What people can do: ticking games, the + menu and the questions it asks, choosing a folder, and the settings.
 #include "app_internal.h"
 
@@ -32,12 +33,12 @@ void App::showToast(const std::string& text, double seconds, const char* button,
 
 void App::showAbout() {
     auto dialog = std::make_unique<Dialog>();
-    dialog->title = format("hacBrewPackLZ %s", AppVersion);
-    dialog->paragraphs.push_back("Stores games compressed, in a form the Switch itself reads, so they take up less room and play the same.");
-    dialog->paragraphs.push_back("Keys: " + (_keysPath.empty() ? std::string("not found") : _keysPath));
+    dialog->title = uiFormat(TextId::m_hacbrewpacklz_s, {{"arg1", uiArg(AppVersion)}});
+    dialog->paragraphs.push_back(uiText(TextId::m_stores_games_compressed_in_a_form_the_switch_itself_reads_so_t));
+    dialog->paragraphs.push_back(uiFormat(TextId::m_about_key_path, {{"path", uiArg(_keysPath.empty() ? std::string(uiText(TextId::m_not_found)) : _keysPath)}}));
     if (_log)
-        dialog->paragraphs.push_back("What it does is written to " + _logPath);
-    dialog->paragraphs.push_back("Free software under the GNU General Public License, version 2. USB drives are read with libusbhsfs, NTFS-3G and lwext4, under the same licence. Bytes and text inside games are shown in Inconsolata, under the SIL Open Font License 1.1.");
+        dialog->paragraphs.push_back(uiFormat(TextId::m_about_log_path, {{"path", uiArg(_logPath)}}));
+    dialog->paragraphs.push_back(uiText(TextId::m_free_software_under_the_gnu_general_public_license_version_2_u));
     dialog->choices = {{"OK", nullptr}};
     dialog->cancelChoice = 0;
     _dialog = std::move(dialog);
@@ -130,8 +131,8 @@ bool App::takeTicksLocked(const Row* changed) {
     if (!wouldTick || _ticksNoted || !_settings.compress)
         return false;
     _ticksNoted = true;
-    const std::string note = "Nothing else gets ticked by itself now. Worth it only turns that back on.";
     const std::string label = tickActionLabel(TickAction::WorthIt);
+    const std::string note = uiFormat(TextId::m_tick_auto_paused, {{"label", uiArg(label)}});
     showToast(note, 5, "Y", note.find(label), label.size());
     return true;
 }
@@ -228,13 +229,13 @@ App::TickAction App::nextTickActionLocked() {
 const char* App::tickActionLabel(TickAction action) {
     switch (action) {
         case TickAction::All:
-            return "Tick all";
+            return uiText(TextId::m_tick_all);
         case TickAction::None:
-            return "Untick all";
+            return uiText(TextId::m_untick_all);
         case TickAction::WorthIt:
             break;
     }
-    return "Worth it only";
+    return uiText(TextId::m_worth_it_only);
 }
 
 void App::cycleTicks() {
@@ -248,15 +249,15 @@ void App::cycleTicks() {
     switch (action) {
         case TickAction::All:
             if (!tickAll(true))
-                showToast("Everything ticked");
+                showToast(uiText(TextId::m_everything_ticked));
             break;
         case TickAction::None:
             if (!tickAll(false))
-                showToast("Nothing ticked");
+                showToast(uiText(TextId::m_nothing_ticked));
             break;
         case TickAction::WorthIt:
             tickWorthIt();
-            showToast("Only what's worth it ticked");
+            showToast(uiText(TextId::m_only_what_s_worth_it_ticked));
             break;
     }
 }
@@ -451,18 +452,18 @@ std::string App::whereGameFilesAre() const {
         usb = usb || drive.isUsb;
     std::vector<std::string> places;
     if (_settings.fromSd)
-        places.push_back("the SD card");
+        places.push_back(uiText(TextId::m_the_sd_card_1c12bd0));
     if (_settings.fromUsb && usb)
-        places.push_back("the USB drive");
+        places.push_back(uiText(TextId::m_the_usb_drive));
     if (_settings.fromPcNetwork || _settings.fromPcCable)
-        places.push_back("PCs sharing their games");
+        places.push_back(uiText(TextId::m_pcs_sharing_their_games));
     if (_settings.fromGameCard && _console)
-        places.push_back("the game card");
+        places.push_back(uiText(TextId::m_the_game_card_33ba4d4));
     if (places.empty())
-        return "nowhere";
+        return uiText(TextId::m_nowhere);
     std::string listed;
     for (size_t i = 0; i < places.size(); i++)
-        listed += (i == 0 ? "" : i + 1 == places.size() ? " and " : ", ") + places[i];
+        listed += (i == 0 ? "" : i + 1 == places.size() ? uiText(TextId::m_locations_conjunction) : ", ") + places[i];
     return listed;
 }
 
@@ -528,7 +529,7 @@ std::string App::measureTimeLocked(int tab) {
         seconds += std::max(bytes, 0.0) / measureRateLocked(row.measuredExactly());
     }
     int minutes = (int)ceil(seconds / 60);
-    return minutes <= 1 ? "about a minute" : minutes < 60 ? format("about %d minutes", minutes) : format("about %d h %d min", minutes / 60, minutes % 60);
+    return minutes <= 1 ? uiText(TextId::m_about_a_minute) : minutes < 60 ? uiFormat(TextId::m_about_d_minutes, {{"arg1", uiArg(minutes)}}) : uiFormat(TextId::m_about_d_h_d_min, {{"arg1", uiArg(minutes / 60)} , {"arg2", uiArg(minutes % 60)}});
 }
 
 /// What there is to do on each list, counted as the lists count it: what's ticked to do, what that comes to and the games saving the most,
@@ -552,7 +553,7 @@ App::Overview App::workOutOverviewLocked() {
             return card.lines.back();
         };
         if (tab == TabInstalled && !_console) {
-            add(OverviewLine::Nothing, "The console's games can't be read", _platform.consoleProblem());
+            add(OverviewLine::Nothing, uiText(TextId::m_the_console_s_games_can_t_be_read), _platform.consoleProblem());
             continue;
         }
         bool scanning = !_scanned[tab] || kind == JobKind::Starting || (kind == JobKind::Scanning && _scanningTab == tab);
@@ -619,26 +620,26 @@ App::Overview App::workOutOverviewLocked() {
                 savers.push_back(&row);
         }
         if (scanning && all == 0) {
-            add(OverviewLine::Looking, tab == TabInstalled ? "Looking at what's installed" : "Looking for game files",
-                tab == TabInstalled ? "" : "Going through " + whereGameFilesAre() + " for NSP, NSZ, XCI and XCZ files.");
+            add(OverviewLine::Looking, tab == TabInstalled ? uiText(TextId::m_overview_scan_installed) : uiText(TextId::m_looking_for_game_files),
+                tab == TabInstalled ? "" : uiFormat(TextId::m_overview_scan_files, {{"locations", uiArg(whereGameFilesAre())}}));
             continue;
         }
         bool freesSpace = tab == TabInstalled && replacesInstalled();
         if (ticked > 0) {
             // The word is the one X goes by, and what follows says where the games end up, which is easily forgotten.
-            const char* word = tab == TabFiles && installsGameFiles() ? "install" : _settings.compress ? "compress" : "repack";
-            OverviewLine& line = add(OverviewLine::ToDo, format("%d to %s", ticked, word));
+            const char* word = tab == TabFiles && installsGameFiles() ? uiText(TextId::m_install_1e142e6) : _settings.compress ? uiText(TextId::m_compress_267e828) : uiText(TextId::m_repack);
+            OverviewLine& line = add(OverviewLine::ToDo, uiFormat(TextId::m_overview_queued, {{"count", uiArg(ticked)}, {"action", uiArg(word)}}));
             line.acts = true;
             line.saved = saved;
             line.atLeast = atLeast;
             line.count = ticked;
             if (unknown > 0) {
-                line.sub = unknown == ticked ? "Working out what they save" : format("Still working out %d of them", unknown);
+                line.sub = unknown == ticked ? uiText(TextId::m_working_out_what_they_save) : uiFormat(TextId::m_still_working_out_d_of_them, {{"arg1", uiArg(unknown)}});
             } else {
-                const char* where = freesSpace ? "after"
-                    : tab == TabFiles && installsGameFiles() ? (_settings.installToConsole ? "on the console" : "on the SD card")
-                    : _settings.compress ? "as compressed NSPs" : "as NSPs";
-                line.sub = format("%s now, %s %s", formatSize(now).c_str(), formatSize(std::max<i64>(now - saved, 0)).c_str(), where);
+                const char* where = freesSpace ? uiText(TextId::m_after_f395923)
+                    : tab == TabFiles && installsGameFiles() ? (_settings.installToConsole ? uiText(TextId::m_overview_on_console) : uiText(TextId::m_overview_on_sd))
+                    : _settings.compress ? uiText(TextId::m_as_compressed_nsps) : uiText(TextId::m_overview_as_nsp);
+                line.sub = uiFormat(TextId::m_s_now_s_s, {{"arg1", uiArg(formatSize(now).c_str())} , {"arg2", uiArg(formatSize(std::max<i64>(now - saved, 0)).c_str())} , {"arg3", uiArg(where)}});
             }
             if (known > 0 && saved > 0)
                 line.share = (double)saved / (double)known;
@@ -650,23 +651,23 @@ App::Overview App::workOutOverviewLocked() {
             // The rest of what the line counts, so what's shown and what's more always add up to it.
             card.more = ticked - (int)card.biggest.size();
         } else if (toDo > 0) {
-            add(OverviewLine::ToDo, format("%d %s, none ticked", toDo, toDo == 1 ? "game" : "games"), "Open the list to tick the ones to do");
+            add(OverviewLine::ToDo, uiFormat(uiCountForm(toDo, TextId::m_overview_unchecked_one, TextId::m_overview_unchecked_other), {{"count", uiArg(toDo)}}), uiText(TextId::m_overview_choose_games));
         }
         // What its developer or another tool compressed, worth compressing again but not ticked, first of what's at the bottom, as it's to do:
         // A opens the list, where each says why it isn't ticked. Who compressed it is for Details.
         if (developer > 0) {
-            add(OverviewLine::Developer, developer == 1 ? std::string("1 not ticked: its updates would then need the original game")
-                                                        : format("%d not ticked: their updates would then need the original game", developer))
+            add(OverviewLine::Developer, developer == 1 ? std::string(uiText(TextId::m_overview_dev_unchecked_one))
+                                                        : uiFormat(TextId::m_overview_dev_unchecked_other, {{"count", uiArg(developer)}}))
                 .keys = developerKeys;
         }
         // Copies an older version left saying they need their update come first of what's at the bottom, as those games don't start at all.
         if (wontStart > 0)
-            add(OverviewLine::WontStart, format("%d won't start as %s", wontStart, wontStart == 1 ? "it is" : "they are"));
+            add(OverviewLine::WontStart, uiFormat(uiCountForm(wontStart, TextId::m_overview_not_start_one, TextId::m_overview_not_start_other), {{"count", uiArg(wontStart)}}));
         // Thorough, how far reading every game in full has got. Quick, the games a first look can't vouch for, which stay as they are unless
         // they're ticked, and which Thorough would read.
         if (_settings.compress && (_settings.thorough ? unmeasured > 0 : notSure > 0)) {
-            std::string text = _settings.thorough ? format("Measuring for exact figures: %d left", unmeasured)
-                                                  : format("%d may save more: Thorough analysis measures %s", notSure, notSure == 1 ? "it" : "them");
+            std::string text = _settings.thorough ? uiFormat(TextId::m_measuring_for_exact_figures_d_left, {{"arg1", uiArg(unmeasured)}})
+                                                  : uiFormat(uiCountForm(notSure, TextId::m_overview_may_save_more_one, TextId::m_overview_may_save_more_other), {{"count", uiArg(notSure)}});
             OverviewLine& line = add(OverviewLine::NotSure, text);
             line.acts = true;
             line.count = _settings.thorough ? unmeasured : notSure;
@@ -675,20 +676,19 @@ App::Overview App::workOutOverviewLocked() {
                 line.sub = measureTimeLocked(tab);
         }
         if (!toInstall.empty()) {
-            OverviewLine& line = add(OverviewLine::ToInstall, format("%d compressed, not installed", (int)toInstall.size()));
+            OverviewLine& line = add(OverviewLine::ToInstall, uiFormat(TextId::m_d_compressed_not_installed, {{"arg1", uiArg((int)toInstall.size())}}));
             line.keys = toInstall;
             line.acts = true;
         }
         // Each game is counted once: one that can still be installed has its own line.
         done -= (int)toInstall.size();
         if (done > 0)
-            add(OverviewLine::Done, freed > 0 && tab == TabInstalled ? format("%d done, %s freed", done, formatSize(freed).c_str()) : format("%d done", done));
+            add(OverviewLine::Done, freed > 0 && tab == TabInstalled ? uiFormat(TextId::m_d_done_s_freed, {{"arg1", uiArg(done)} , {"arg2", uiArg(formatSize(freed).c_str())}}) : uiFormat(TextId::m_d_done, {{"arg1", uiArg(done)}}));
         if (card.lines.empty()) {
             // Looking everywhere, some folders are left out, which is worth knowing when a game isn't found.
             std::string sub = all > 0 || tab == TabInstalled ? ""
-                            : "NSP, NSZ, XCI and XCZ files on " + whereGameFilesAre() + " show up here." +
-                                  (_settings.filesFolder.empty() ? " Some folders are left out: Where to look says which." : "");
-            OverviewLine& line = add(OverviewLine::Nothing, all > 0 ? "Nothing to do here" : tab == TabInstalled ? "No games are installed" : "No game files found", sub);
+                            : uiFormat(TextId::m_overview_empty_files, {{"locations", uiArg(whereGameFilesAre())}}) + (_settings.filesFolder.empty() ? uiText(TextId::m_overview_excluded_folders) : "");
+            OverviewLine& line = add(OverviewLine::Nothing, all > 0 ? uiText(TextId::m_nothing_to_do_here) : tab == TabInstalled ? uiText(TextId::m_no_games_are_installed) : uiText(TextId::m_no_game_files_found), sub);
             line.sources = tab == TabFiles && all == 0;
         }
         tickedAll += ticked;
@@ -699,33 +699,33 @@ App::Overview App::workOutOverviewLocked() {
 
     // The one number that matters most: space freed on the console, or else how much smaller game files come out.
     if (frees > 0)
-        o.headline = (anyAtLeast ? "You can free at least " : "You can free ") + formatSize(frees);
+        o.headline = uiFormat(anyAtLeast ? TextId::m_overview_free_at_least : TextId::m_overview_free, {{"size", uiArg(formatSize(frees))}});
     else if (smaller > 0)
-        o.headline = (anyAtLeast ? "You can save at least " : "You can save ") + formatSize(smaller);
+        o.headline = uiFormat(anyAtLeast ? TextId::m_overview_save_at_least : TextId::m_overview_save, {{"size", uiArg(formatSize(smaller))}});
     else if (looking)
-        o.headline = "Looking at your games";
+        o.headline = uiText(TextId::m_looking_at_your_games);
     else if (_analystRunning)
-        o.headline = "Working out what you can save";
+        o.headline = uiText(TextId::m_working_out_what_you_can_save);
     // With nothing to free, a game that won't start matters more than anything else that could be said.
     else if (wontStartAll > 0)
-        o.headline = wontStartAll == 1 ? "1 game won't start as it is" : format("%d games won't start as they are", wontStartAll);
+        o.headline = wontStartAll == 1 ? uiText(TextId::m_1_game_won_t_start_as_it_is) : uiFormat(TextId::m_d_games_won_t_start_as_they_are, {{"arg1", uiArg(wontStartAll)}});
     else if (tickedAll > 0)
-        o.headline = tickedAll == 1 ? "1 game is ready" : format("%d games are ready", tickedAll);
+        o.headline = tickedAll == 1 ? uiText(TextId::m_1_game_is_ready) : uiFormat(TextId::m_d_games_are_ready, {{"arg1", uiArg(tickedAll)}});
     else if (toDoAll > 0)
-        o.headline = "Nothing is ticked";
+        o.headline = uiText(TextId::m_nothing_is_ticked);
     else if (doneAll > 0)
-        o.headline = "Everything is done";
+        o.headline = uiText(TextId::m_everything_is_done);
     else
-        o.headline = "Nothing to do yet";
+        o.headline = uiText(TextId::m_nothing_to_do_yet);
 
     // Where that space comes back, place by place. Game files never move these: new NSPs are written, and installing takes space.
     auto meter = [&](const char* label, i64 free, i64 total, i64 freed) {
         if (free >= 0 && total > 0)
             o.meters.push_back(OverviewMeter{label, free, total, freed});
     };
-    meter("SD card", _freeSd, _totalSd, freedOnLocked(Storage::Sd));
-    meter("Console", _freeNand, _totalNand, freedOnLocked(Storage::Nand));
-    meter("USB drive", _freeUsb, _totalUsb, 0);
+    meter(uiText(TextId::m_sd_card), _freeSd, _totalSd, freedOnLocked(Storage::Sd));
+    meter(uiText(TextId::m_console), _freeNand, _totalNand, freedOnLocked(Storage::Nand));
+    meter(uiText(TextId::m_usb_drive), _freeUsb, _totalUsb, 0);
     return o;
 }
 
@@ -776,7 +776,7 @@ int App::primaryLine(const OverviewCard& card) {
 std::string App::actLabel(const OverviewLine& line) const {
     bool installing = line.kind == OverviewLine::ToInstall || (line.tab == TabFiles && installsGameFiles());
     int count = line.kind == OverviewLine::ToInstall ? (int)line.keys.size() : line.count;
-    return format("%s %d %s", installing ? "Install" : _settings.compress ? "Compress" : "Repack", count, count == 1 ? "game" : "games");
+    return uiFormat(installing ? uiCountForm(count, TextId::m_overview_action_install_one, TextId::m_overview_action_install_other) : _settings.compress ? uiCountForm(count, TextId::m_overview_action_compress_one, TextId::m_overview_action_compress_other) : uiCountForm(count, TextId::m_overview_action_repack_one, TextId::m_overview_action_repack_other), {{"count", uiArg(count)}});
 }
 
 /// A on one of the games under a line opens its list on what's to do, with the pointer on that game.
@@ -832,22 +832,22 @@ void App::pointOverviewAt(const OverviewStop& stop, const OverviewLine& line) {
 const char* App::viewName(View view) {
     switch (view) {
         case View::Done:
-            return "Done";
+            return uiText(TextId::m_done);
         case View::Everything:
-            return "Everything";
+            return uiText(TextId::m_everything);
         default:
-            return "To do";
+            return uiText(TextId::m_view_to_do);
     }
 }
 
 std::string App::sortDescription() {
     switch (_settings.sort) {
         case 0:
-            return _sortedByGain[_tab] ? "best saving first" : "by name until they're analyzed";
+            return _sortedByGain[_tab] ? uiText(TextId::m_best_saving_first) : uiText(TextId::m_by_name_until_they_re_analyzed);
         case 1:
-            return "largest first";
+            return uiText(TextId::m_largest_first);
         default:
-            return "by name";
+            return uiText(TextId::m_by_name);
     }
 }
 
@@ -896,7 +896,7 @@ void App::lookElsewhere() {
 }
 
 void App::chooseFilesFolder() {
-    browse("Where to look for game files", _settings.filesFolder, "Look everywhere", [this](const std::string& path) {
+    browse(uiText(TextId::m_where_to_look_for_game_files), _settings.filesFolder, uiText(TextId::m_look_everywhere), [this](const std::string& path) {
         quietenWorker();
         _settings.filesFolder = path;
         saveSettings();
@@ -979,7 +979,7 @@ void App::analyzeAgain() {
         _dirty = true;
     }
     _autoAnalyze[_tab] = true;
-    showToast(count == 1 ? "Analyzing it again" : format("Analyzing %d games again", count));
+    showToast(count == 1 ? uiText(TextId::m_analyzing_it_again) : uiFormat(TextId::m_analyzing_d_games_again, {{"arg1", uiArg(count)}}));
 }
 
 /// Whether the list on the screen is being looked through right now, which B stops.
@@ -1010,7 +1010,7 @@ void App::refreshList() {
         }
         forgetFileScan();
     }
-    showToast("Looking through the list again");
+    showToast(uiText(TextId::m_looking_through_the_list_again));
 }
 
 // -------------------------------------------------------------------------------------------------------------------
@@ -1025,7 +1025,7 @@ void App::lookAgain() {
     quietenWorker();
     _scanned[TabInstalled] = !_console;
     forgetFileScan();
-    showToast("Looking for games again");
+    showToast(uiText(TextId::m_looking_for_games_again));
 }
 
 void App::stopMeasuring() {
@@ -1116,6 +1116,67 @@ void App::confirmTicked() {
     }
 }
 
+void App::reviewUpdateHandoff(std::string token) {
+    _handoffToken = std::move(token);
+}
+
+bool App::advanceUpdateHandoff() {
+    if (_afterWork || _screen != Screen::Main)
+        return false;
+    if (!_handoffRowKey.empty()) {
+        // The ordinary confirmation was dismissed or the job finished. Don't leave the staged row on any regular list.
+        sys::Lock lock(_mutex);
+        const std::string key = std::exchange(_handoffRowKey, {});
+        _rows.erase(std::remove_if(_rows.begin(), _rows.end(), [&](const Row& row) { return row.key == key; }), _rows.end());
+        _dirty = true;
+    }
+    if (_handoffChecking) {
+        _handoffChecking = false;
+        if (!_handoffReady) {
+            showMessage(uiText(TextId::m_handoff_failed), _handoffProblem);
+            return true;
+        }
+        Row row = std::move(*_handoffReady);
+        _handoffReady.reset();
+        // A verified inbox task goes straight to the normal install decision, with the
+        // bundle details in that decision. Do not ask to continue to another question.
+        logLine("Handoff: verification complete; opening install review");
+        {
+            sys::Lock lock(_mutex);
+            _handoffRowKey = row.key;
+            _rows.push_back(std::move(row));
+            sortRowsLocked();
+        }
+        showList(TabFiles, View::Everything);
+        if (shownIndexOf(_handoffRowKey) < 0) {
+            showMessage(uiText(TextId::m_handoff_failed), uiText(TextId::m_handoff_changed));
+            return true;
+        }
+        onlyThese({_handoffRowKey}, [this] { pressInstall(); });
+        return true;
+    }
+    if (!_handoffToken || !_scanned[TabInstalled])
+        return false;
+    auto token = std::move(*_handoffToken);
+    _handoffToken.reset();
+    _handoffChecking = true;
+    _handoffProblem.clear();
+    runInBackground(JobKind::Starting, [this, token = std::move(token)]() mutable {
+        logLine("Handoff: verifying downloaded packages");
+        try {
+            _handoffReady = readUpdateHandoff(std::move(token));
+        } catch (const Cancelled&) {
+            _handoffProblem = uiText(TextId::m_handoff_stopped);
+        } catch (const std::exception& e) {
+            _handoffProblem = e.what();
+        }
+        // Also close after failures, so an incomplete open is never reused.
+        closeOpenJob();
+    });
+    showToast(uiText(TextId::m_handoff_checking));
+    return true;
+}
+
 void App::pressCompress() {
     _installNow = false;
     _keepGamesWithoutUpdates = false;
@@ -1133,17 +1194,17 @@ void App::pressQuit() {
     bool updating;
     {
         sys::Lock lock(_mutex);
-        updating = _updating && _updateState.rfind("Getting", 0) == 0;
+        updating = _updating && _downloadingUpdate;
     }
     bool analyzing = _analystRunning;
     auto dialog = std::make_unique<Dialog>();
-    dialog->title = "Quit hacBrewPackLZ?";
+    dialog->title = uiText(TextId::m_quit_hacbrewpacklz);
     if (analyzing)
-        dialog->paragraphs.push_back("It's still analyzing. What's been worked out so far is kept, and the rest gets done next time.");
+        dialog->paragraphs.push_back(uiText(TextId::m_it_s_still_analyzing_what_s_been_worked_out_so_far_is_kept_and));
     else if (updating)
-        dialog->paragraphs.push_back("It's in the middle of updating itself. That gets stopped, and tried again next time.");
-    dialog->choices.push_back({analyzing || updating ? "Keep going" : "Stay", nullptr});
-    dialog->choices.push_back({"Quit", [this] { _quit = true; }});
+        dialog->paragraphs.push_back(uiText(TextId::m_it_s_in_the_middle_of_updating_itself_that_gets_stopped_and_tr));
+    dialog->choices.push_back({analyzing || updating ? uiText(TextId::m_keep_going) : uiText(TextId::m_stay), nullptr});
+    dialog->choices.push_back({uiText(TextId::m_quit), [this] { _quit = true; }});
     dialog->cancelChoice = 0;
     // B and then A to leave, and B twice comes back to where it was.
     dialog->focus = 1;
@@ -1177,7 +1238,7 @@ void App::beginCheck() {
         return;
     std::vector<std::string> keys = tickedGames();
     if (keys.empty())
-        showMessage("Nothing is ticked", "Press A on the games you want to check, then try again.");
+        showMessage(uiText(TextId::m_nothing_is_ticked), uiText(TextId::m_press_a_on_the_games_you_want_to_check_then_try_again));
     else
         beginJob(JobKind::Checking, keys, [this, keys] { check(keys); });
 }
@@ -1187,7 +1248,7 @@ void App::beginExtract() {
         return;
     std::vector<std::string> keys = tickedGames();
     if (keys.empty())
-        showMessage("Nothing is ticked", "Press A on the games you want to extract, then try again.");
+        showMessage(uiText(TextId::m_nothing_is_ticked), uiText(TextId::m_press_a_on_the_games_you_want_to_extract_then_try_again));
     else
         beginJob(JobKind::Extracting, keys, [this, keys] { extract(keys); });
 }
@@ -1216,10 +1277,10 @@ bool App::askAboutGamesWithoutUpdates() {
 
     auto dialog = std::make_unique<Dialog>();
     bool one = names.size() == 1;
-    dialog->title = one ? "This game has no update" : format("%d games have no update", (int)names.size());
-    dialog->paragraphs.push_back(std::string("With compression off, repacking only makes a game smaller by making its update part of it. ") + (one ? "This one would come out the same size, and it would take time for nothing, so it can be unticked." : "These would come out the same size, and it would take time for nothing, so they can be unticked."));
+    dialog->title = one ? uiText(TextId::m_this_game_has_no_update) : uiFormat(TextId::m_d_games_have_no_update, {{"arg1", uiArg((int)names.size())}});
+    dialog->paragraphs.push_back(std::string(uiText(TextId::m_dialog_repack_no_compression)) + " " + (one ? uiText(TextId::m_this_one_would_come_out_the_same_size_and_it_would_take_time_f) : uiText(TextId::m_these_would_come_out_the_same_size_and_it_would_take_time_for)));
     dialog->paragraphs.push_back(someNames(names, 3) + ".");
-    dialog->choices.push_back({one ? "Untick it" : "Untick them", [this, sameSize] {
+    dialog->choices.push_back({one ? uiText(TextId::m_untick_it) : uiText(TextId::m_untick_them), [this, sameSize] {
         bool anyLeft = false;
         {
             sys::Lock lock(_mutex);
@@ -1237,13 +1298,13 @@ bool App::askAboutGamesWithoutUpdates() {
         if (anyLeft)
             askToCompress();
         else
-            showMessage("Nothing left to repack", "None of the games that were ticked has an update to make part of it.");
+            showMessage(uiText(TextId::m_nothing_left_to_repack), uiText(TextId::m_none_of_the_games_that_were_ticked_has_an_update_to_make_part));
     }});
-    dialog->choices.push_back({one ? "Repack it too" : "Repack them too", [this] {
+    dialog->choices.push_back({one ? uiText(TextId::m_repack_it_too) : uiText(TextId::m_repack_them_too), [this] {
         _keepGamesWithoutUpdates = true;
         askToCompress();
     }});
-    dialog->choices.push_back({"Cancel", nullptr});
+    dialog->choices.push_back({uiText(TextId::m_cancel), nullptr});
     dialog->cancelChoice = 2;
     _dialog = std::move(dialog);
     _dirty = true;
@@ -1288,7 +1349,7 @@ bool App::unmeasuredLocked(const Row& row) {
 std::string App::nothingToGainReason(const Row& row, const SizeEstimate& estimate) {
     if (row.tab != TabInstalled || !estimate.alreadyCompressed)
         return "";
-    return estimate.freedBytes > 0 ? "Already compressed: nothing to gain" : "Nothing to gain: no game data to compress";
+    return estimate.freedBytes > 0 ? uiText(TextId::m_already_compressed_nothing_to_gain) : uiText(TextId::m_nothing_to_gain_no_game_data_to_compress);
 }
 
 /// What's compressed already by this version, or has no game data to compress, has nothing to gain whoever ticked it. One ticked by itself
@@ -1360,18 +1421,14 @@ void App::explainMeasuring(int tab) {
     }
     auto dialog = std::make_unique<Dialog>();
     if (_settings.thorough) {
-        dialog->title = "Measuring for exact figures";
-        dialog->paragraphs.push_back("A first look at each game is quick, but only reading all of it says what it saves: to the byte for a game under 1 GB, and "
-                                     "within a fraction of a percent for a bigger one. That goes on by itself while the app is open, the games it could change the "
-                                     "answer for first, ticking the ones worth it until you tick or untick a game yourself, and gives way to anything you start. Nothing is written "
-                                     "but what it finds.");
+        dialog->title = uiText(TextId::m_measuring_for_exact_figures);
+        dialog->paragraphs.push_back(uiText(TextId::m_analysis_thorough_explanation));
         if (left > 0)
-            dialog->paragraphs.push_back(format("%d %s left on this list, %s of game data, which takes %s at the speed it's reading.", left,
-                                                left == 1 ? "game is" : "games are", formatSize(bytes).c_str(), time.c_str()));
-        dialog->paragraphs.push_back("Turned off, games a first look can't vouch for stay unticked, and are left as they are unless you tick them. Analysis, in "
-                                     "Settings, turns it back on.");
-        dialog->choices.push_back({"Keep measuring", nullptr});
-        dialog->choices.push_back({"Turn it off", [this] {
+            dialog->paragraphs.push_back(uiFormat(uiCountForm(left, TextId::m_analysis_left_one, TextId::m_analysis_left_other),
+                                                {{"count", uiArg(left)}, {"size", uiArg(formatSize(bytes))}, {"time", uiArg(time)}}));
+        dialog->paragraphs.push_back(uiText(TextId::m_analysis_disabled_explanation));
+        dialog->choices.push_back({uiText(TextId::m_keep_measuring), nullptr});
+        dialog->choices.push_back({uiText(TextId::m_turn_it_off), [this] {
             _settings.thorough = false;
             saveSettings();
             if (_analystRunning && _analystStartedMeasuring)
@@ -1381,14 +1438,10 @@ void App::explainMeasuring(int tab) {
         dialog->cancelChoice = 0;
     } else {
         bool one = doubtful == 1;
-        dialog->title = one ? "A game may save more" : "Games that may save more";
-        dialog->paragraphs.push_back(one ? "A first look can't tell what this game saves, so it isn't ticked, and compressing leaves it as it is. Ticked by hand, it's "
-                                           "compressed whatever it saves."
-                                         : "A first look can't tell what these games save, so they aren't ticked, and compressing leaves them as they are. Ticked by "
-                                           "hand, one is compressed whatever it saves.");
-        dialog->paragraphs.push_back("Thorough analysis reads every game in full by itself while the app is open, writing nothing, and ticks the ones worth it, "
-                                     "until you tick or untick a game yourself. It's Analysis, in Settings.");
-        dialog->choices.push_back({"Turn it on", [this] {
+        dialog->title = one ? uiText(TextId::m_a_game_may_save_more) : uiText(TextId::m_games_that_may_save_more);
+        dialog->paragraphs.push_back(uiText(one ? TextId::m_analysis_unticked_one : TextId::m_analysis_unticked_other));
+        dialog->paragraphs.push_back(uiText(TextId::m_analysis_enable_explanation));
+        dialog->choices.push_back({uiText(TextId::m_visible_turn_it_on), [this] {
             _settings.thorough = true;
             saveSettings();
             _dirty = true;
@@ -1467,22 +1520,20 @@ void App::askToCompress(bool toConsole) {
     }
     bool replacing = _tab == TabInstalled && replacesInstalled();
     bool installing = _tab != TabInstalled && onConsole > 0;
-    std::string word = installing ? "Install" : verb();
-    std::string lower = word;
-    lower[0] = (char)tolower((u8)lower[0]);
+    std::string word = installing ? uiText(TextId::m_install) : verb();
     std::string leftSaid = leftNames.empty() ? ""
-                         : leftNames.size() == 1 ? format("%s is left as it is. %s.", leftNames[0].c_str(), leftWhy.c_str())
+                         : leftNames.size() == 1 ? uiFormat(TextId::m_s_is_left_as_it_is_s, {{"arg1", uiArg(leftNames[0].c_str())} , {"arg2", uiArg(leftWhy.c_str())}})
                          : someNames(leftNames, 3) + (nothingToGain ? " are left as they are: they have nothing to gain." : " are left as they are, as each says on the list.");
     if (count == 0) {
         if (!leftNames.empty())
-            showMessage("Nothing to " + lower, leftSaid);
+            showMessage(uiText(TextId::m_nothing_to_do_with_selection), leftSaid);
         else
-            showMessage("Nothing is ticked", "Press A on the games you want to " + lower + ", then try again.");
+            showMessage(uiText(TextId::m_nothing_is_ticked), uiText(TextId::m_press_a_select_then_retry));
         return;
     }
 
     if (onConsole > 0 && _settings.compress && !_platform.firmwareReadsCompression()) {
-        showMessage("This system version is too old", "Compressed games need system version 12.0.0 or newer. Saving an NSP still works: you can choose that in the settings.");
+        showMessage(uiText(TextId::m_this_system_version_is_too_old), uiText(TextId::m_compressed_games_need_system_version_12_0_0_or_newer_saving_an));
         return;
     }
 
@@ -1491,7 +1542,7 @@ void App::askToCompress(bool toConsole) {
     if (toFile > 0) {
         sys::makeDirectories(folder);
         if (!sys::isDirectory(folder)) {
-            showMessage("That folder can't be reached", "NSPs are set to go in " + folder + ", which isn't there. If it's on a USB drive, plug it in. You can choose another folder in the settings.");
+            showMessage(uiText(TextId::m_that_folder_can_t_be_reached), uiFormat(TextId::m_dialog_nsp_unreachable, {{"folder", uiArg(folder)}}));
             return;
         }
     }
@@ -1503,20 +1554,20 @@ void App::askToCompress(bool toConsole) {
     _consoleOnce = false;
     keepingTheLeast = false;
     // The SD card hasn't room for some of them, and the console has: they can go there instead, this time.
-    if (installing && !toConsole && !_settings.installToConsole && !plan.wontFit.empty() && plan.reason == "the SD card") {
+    if (installing && !toConsole && !_settings.installToConsole && !plan.wontFit.empty() && plan.limit == RoomPlan::Limit::Sd) {
         _consoleOnce = true;
         RoomPlan there = planRoom();
         _consoleOnce = false;
         if (there.wontFit.size() < plan.wontFit.size()) {
             auto offer = std::make_unique<Dialog>();
-            offer->title = "Install to the console instead?";
+            offer->title = uiText(TextId::m_install_to_the_console_instead);
             offer->paragraphs.push_back(format("%s: %s more needs to be free on the SD card, and the console has room.%s%s", someNames(plan.wontFit, 3).c_str(),
                                                formatSize(plan.mostNeeded).c_str(),
                                                guessSaid(plan.guessed, plan.guessedName, plan.wontFit.size() == 1, false).c_str(),
                                                keptToo(plan.kept, plan.keptTotal, false).c_str()));
-            offer->paragraphs.push_back("This is for now. Where games go is Install games to, in Settings.");
-            offer->choices.push_back({"Install to the console", [this] { askToCompress(true); }});
-            offer->choices.push_back({"Not now", nullptr});
+            offer->paragraphs.push_back(uiText(TextId::m_this_is_for_now_where_games_go_is_install_games_to_in_settings));
+            offer->choices.push_back({uiText(TextId::m_install_to_the_console), [this] { askToCompress(true); }});
+            offer->choices.push_back({uiText(TextId::m_not_now), nullptr});
             offer->cancelChoice = 1;
             _dialog = std::move(offer);
             _dirty = true;
@@ -1524,7 +1575,7 @@ void App::askToCompress(bool toConsole) {
         }
     }
     std::string notFitting = someNames(plan.wontFit, 3);
-    bool tooLarge = plan.reason.find("can't hold") != std::string::npos;
+    bool tooLarge = plan.limit == RoomPlan::Limit::FileSize;
     // What's left out only for the 2% that stays free would fit keeping RoomToKeep: going on is the person's call, said plainly first.
     if (!anyway && !tooLarge && !plan.wontFit.empty() && plan.kept > RoomToKeep) {
         keepingTheLeast = true;
@@ -1538,15 +1589,15 @@ void App::askToCompress(bool toConsole) {
                 if (std::find(loose.wontFit.begin(), loose.wontFit.end(), name) == loose.wontFit.end())
                     only.push_back(name);
             }
-            bool card = plan.reason == "the SD card";
+            bool card = plan.limit == RoomPlan::Limit::Sd;
             auto warning = std::make_unique<Dialog>();
             warning->title = card ? "The SD card is nearly full" : "The console's memory is nearly full";
             warning->paragraphs.push_back(format("%s: less than %s would be left free on %s. %s Free up room first if you can.", someNames(only, 3).c_str(),
                                                  keptFree(plan.kept, plan.keptTotal).c_str(), plan.reason.c_str(),
                                                  card ? "A big job on a card this full is hard on it, most of all with emuMMC." : "A big job on storage this full is hard on it."));
-            warning->paragraphs.push_back(format("Going on still keeps %s free this time.", formatSize(RoomToKeep).c_str()));
-            warning->choices.push_back({"Not now", nullptr});
-            warning->choices.push_back({"Go on anyway", [this, toConsole] {
+            warning->paragraphs.push_back(uiFormat(TextId::m_dialog_kept_free, {{"size", uiArg(formatSize(RoomToKeep))}}));
+            warning->choices.push_back({uiText(TextId::m_not_now), nullptr});
+            warning->choices.push_back({uiText(TextId::m_visible_go_on_anyway), [this, toConsole] {
                 _goOnAnyway = true;
                 askToCompress(toConsole);
             }});
@@ -1559,9 +1610,9 @@ void App::askToCompress(bool toConsole) {
     int going = (int)plan.order.size();
     if (going == 0) {
         if (tooLarge)
-            showMessage("That won't fit", notFitting + ": " + plan.reason + ". FAT32 stops at 4 GB, so exFAT or NTFS is what it takes.");
+            showMessage(uiText(TextId::m_that_won_t_fit), notFitting + ": " + plan.reason + uiText(TextId::m_fat32_stops_at_4_gb_so_exfat_or_ntfs_is_what_it_takes));
         else
-            showMessage("There isn't enough room", format("%s: %s more needs to be free on %s.%s%s%s", notFitting.c_str(), formatSize(plan.mostNeeded).c_str(), plan.reason.c_str(),
+            showMessage(uiText(TextId::m_there_isn_t_enough_room), format("%s: %s more needs to be free on %s.%s%s%s", notFitting.c_str(), formatSize(plan.mostNeeded).c_str(), plan.reason.c_str(),
                                                           plan.countsCopy ? CopyCounted : "",
                                                           guessSaid(plan.guessed, plan.guessedName, plan.wontFit.size() == 1, true).c_str(),
                                                           keptToo(plan.kept, plan.keptTotal, replacing).c_str()));
@@ -1569,29 +1620,30 @@ void App::askToCompress(bool toConsole) {
     }
 
     auto dialog = std::make_unique<Dialog>();
-    dialog->title = going == 1 ? word + " this game?" : format("%s these %d games?", word.c_str(), going);
+    dialog->title = going == 1 ? uiFormat(TextId::m_action_confirm_one, {{"action", uiArg(word)}}) : uiFormat(TextId::m_s_these_d_games, {{"arg1", uiArg(word.c_str())} , {"arg2", uiArg(going)}});
     auto say = [&](const std::string& paragraph) { dialog->paragraphs.push_back(paragraph); };
     if (saved > 0 && replacing)
-        say(format(unknown > 0 ? "This frees %s%s, and whatever the ones not analyzed yet gain." : "This frees %s%s.", atLeast ? "at least " : "", formatSize(saved).c_str()));
+        say(uiFormat(atLeast || unknown > 0 ? TextId::m_dialog_frees_min : TextId::m_dialog_frees, {{"size", uiArg(formatSize(saved))}}));
     if (replacing) {
         // What happens to each, and what to know about what it becomes: two short paragraphs rather than a page.
-        say(format("Each is replaced by a %s copy, only once the copy is written and checked. Save data isn't touched.", _settings.compress ? "compressed" : "repacked"));
-        say("They'll need sigpatches to start, and updates need making part of them here.");
+        say(uiFormat(TextId::m_each_is_replaced_by_a_s_copy_only_once_the_copy_is_written_and, {{"arg1", uiArg(_settings.compress ? "compressed" : uiText(TextId::m_repacked_ebf489b))}}));
+        say(uiText(TextId::m_they_ll_need_sigpatches_to_start_and_updates_need_making_part));
         if (!_settings.warned)
-            say("First time on this console? Try one small game first.");
+            say(uiText(TextId::m_first_time_on_this_console_try_one_small_game_first));
     } else if (_tab == TabInstalled) {
-        say("The installed games stay as they are, and no space is freed. An NSP of each is saved in " + folder + ".");
+        say(uiFormat(TextId::m_dialog_nsp_installed, {{"folder", uiArg(folder)}}));
     } else if (installing) {
-        std::string then = _settings.deleteInstalled ? "Once it's in, the file is deleted." : "The file itself isn't changed.";
-        std::string where = toConsole || _settings.installToConsole ? "on the console" : "on the SD card";
-        say((_settings.compress ? "Each one is compressed, unless it already is, and installed " + where : "Each one is installed " + where + " as it is") + ", taking the place of any older copy of the game. " + then + " Games stored this way need sigpatches to start.");
+        std::string then = _settings.deleteInstalled ? uiText(TextId::m_once_it_s_in_the_file_is_deleted) : uiText(TextId::m_the_file_itself_isn_t_changed_39f9f95);
+        std::string where = toConsole || _settings.installToConsole ? uiText(TextId::m_overview_on_console) : uiText(TextId::m_overview_on_sd);
+        say(uiFormat(_settings.compress ? TextId::m_dialog_install_compress : TextId::m_dialog_install_copy,
+                     {{"place", uiArg(where)}, {"files", uiArg(then)}}));
     } else if (extracted < count) {
-        say(std::string(_settings.compress ? "A compressed NSP" : "An NSP") + " of each is saved in " + folder + ". The file itself isn't changed.");
+        say(uiFormat(TextId::m_dialog_nsp_each, {{"kind", uiArg(uiText(_settings.compress ? TextId::m_a_compressed_nsp : TextId::m_an_nsp))}, {"folder", uiArg(folder)}}));
     }
     if (extracted > 0 && !installing)
-        say(std::string(extracted == 1 ? "An NSP of the extracted game" : "An NSP of each extracted game") + " is saved in " + folder + ", and the folders aren't changed.");
+        say(uiFormat(TextId::m_dialog_nsp_extracted, {{"folder", uiArg(folder)}}));
     if (!notFitting.empty())
-        say(notFitting + (tooLarge ? ": " + plan.reason + ", so left out."
+        say(notFitting + (tooLarge ? ": " + plan.reason + uiText(TextId::m_so_left_out)
                                    : format(": left out, as %s more would have to be free on %s.%s%s%s", formatSize(plan.mostNeeded).c_str(), plan.reason.c_str(),
                                             plan.countsCopy ? CopyCounted : "",
                                             guessSaid(plan.guessed, plan.guessedName, plan.wontFit.size() == 1, true).c_str(),
@@ -1606,11 +1658,22 @@ void App::askToCompress(bool toConsole) {
     // so that's said first. Then an update file by itself, installed over its game, replaces the installed original, as Installed games does.
     // A game on Installed games has no file, so there nothing is deleted.
     int merged = 0;
+    bool handoffReview = false;
     bool overInstalled = false, originalDeleted = false;
     {
         sys::Lock lock(_mutex);
         for (auto& key : plan.order) {
             const Row* row = findLocked(key);
+            if (row && row->isHandoff()) {
+                handoffReview = true;
+                say(uiFormat(TextId::m_handoff_details, {{"name", uiArg(row->name)}, {"id", uiArg(format("%016llx", (unsigned long long)row->application))}, {"version", uiArg(row->gameVersion)}}));
+                if (row->handoffBundle) {
+                    say(uiFormat(TextId::m_handoff_bundle_summary, {
+                        {"files", uiArg(row->handoffBundle->entries.size())},
+                        {"dlc", uiArg(row->handoffDlc.size())}
+                    }));
+                }
+            }
             i64 copy = row ? temporaryCopy(*row) : 0;
             if (copy > 0) {
                 copyNames.push_back(row->name);
@@ -1625,13 +1688,11 @@ void App::askToCompress(bool toConsole) {
         }
     }
     if (copyNames.size() == 1)
-        say(format("%s is packed solid, so it can need a temporary copy of up to %s on the SD card while it's worked on. The copy is deleted afterwards.", copyNames[0].c_str(),
-                   formatSize(mostCopy).c_str()));
+        say(uiFormat(TextId::m_s_is_packed_solid_so_it_can_need_a_temporary_copy_of_up_to_s_o, {{"arg1", uiArg(copyNames[0].c_str())} , {"arg2", uiArg(formatSize(mostCopy).c_str())}}));
     else if (copyNames.size() > 1)
-        say(format("%s are packed solid, so each can need a temporary copy on the SD card while it's worked on, up to %s. Each copy is deleted afterwards.",
-                   someNames(copyNames, 3).c_str(), formatSize(mostCopy).c_str()));
+        say(uiFormat(TextId::m_s_are_packed_solid_so_each_can_need_a_temporary_copy_on_the_sd, {{"arg1", uiArg(someNames(copyNames, 3).c_str())} , {"arg2", uiArg(formatSize(mostCopy).c_str())}}));
     // An official update patches the bytes its developer stored, which compressing again here doesn't keep, and which can't be made again.
-    const char* again = _settings.compress ? "compressed again" : "repacked";
+    const char* again = _settings.compress ? uiText(TextId::m_compressed_again) : uiText(TextId::m_repacked_ebf489b);
     if (developer == 1)
         say(developerName + format(": once it's %s here, its updates need the original game file.", again));
     else if (developer > 1)
@@ -1640,7 +1701,7 @@ void App::askToCompress(bool toConsole) {
         say(originalDeleted ? "A later update may need the original game, and its file is deleted once it's in. Copy it to a PC first, or change Once a file "
                               "is installed, in Settings."
             : replacing || overInstalled ? "A later update may need the original game, which this replaces. Keep its file if you have one."
-                                         : "A later update may need the original game: keep its file.");
+                                         : uiText(TextId::m_keep_original_for_later_updates));
     // Only what's ticked is done. Thorough, the games a first look can't vouch for that are still to be read in full may be ticked afterwards,
     // which is worth knowing before pressing it, unless their ticks are the person's. Not when what's ticked is to be installed as it is.
     int toMeasure = 0;
@@ -1650,23 +1711,32 @@ void App::askToCompress(bool toConsole) {
             toMeasure += row.tab == _tab && row.notSure && !row.ticked && !row.chosen() && unmeasuredLocked(row) ? 1 : 0;
     }
     if (toMeasure == 1)
-        say("Another game may save more, and is still to be measured: it's ticked if it's worth it.");
+        say(uiText(TextId::m_another_game_may_save_more_and_is_still_to_be_measured_it_s_ti));
     else if (toMeasure > 1)
-        say(format("%d other games may save more, and are still to be measured: those worth it get ticked.", toMeasure));
+        say(uiFormat(TextId::m_d_other_games_may_save_more_and_are_still_to_be_measured_those, {{"arg1", uiArg(toMeasure)}}));
     if (_memoryLimited)
-        say("This was opened from the album, which leaves little memory to work with. For big games, hold R while starting a game to open it instead.");
+        say(uiText(TextId::m_this_was_opened_from_the_album_which_leaves_little_memory_to_w));
     int battery = _platform.batteryPercent();
     if (battery >= 0 && battery < 30 && !_platform.isCharging())
-        say(format("The battery is at %d%%. It's best to plug the console in: this can take a while.", battery));
+        say(format(uiText(TextId::m_the_battery_is_at_d_it_s_best_to_plug_the_console_in_this_can), battery));
 
     std::vector<std::string> keys = plan.order;
-    dialog->choices.push_back({word, [this, keys, toConsole, anyway] {
+    dialog->choices.push_back({word, [this, keys, toConsole, anyway, handoffReview] {
+        if (handoffReview)
+            logLine("Handoff: installation approved");
         _consoleOnce = toConsole;
         _goOnAnywayJob = anyway;
         beginCompress(keys);
     }});
-    dialog->choices.push_back({"Not now", nullptr});
+    dialog->choices.push_back({uiText(TextId::m_not_now), [this, handoffReview] {
+        if (handoffReview)
+            logLine("Handoff: installation cancelled at review");
+    }});
+    if (handoffReview)
+        logLine("Handoff: install review displayed; no changes to installed titles yet");
     dialog->cancelChoice = 1;
+    if (handoffReview)
+        dialog->focus = dialog->cancelChoice;
     _dialog = std::move(dialog);
     _dirty = true;
 }
@@ -1676,30 +1746,28 @@ void App::askToCompress(bool toConsole) {
 void App::askToCheckCard() {
     _menu.reset();
     if (_workerRunning && _jobKind != JobKind::Scanning) {
-        showMessage("After the work", "The SD card can be checked once the work going on now is done.");
+        showMessage(uiText(TextId::m_card_check_after_work), uiText(TextId::m_card_check_wait));
         return;
     }
     i64 free = cardCheckFree(), total = cardCheckTotal();
     CardCheckSizes sizes = cardCheckSizes();
     CardCheckPlan plan = planCardCheck(free, sizes);
     if (free < 0) {
-        showMessage("The SD card won't say how much is free", "Nothing was written. Try again in a moment.");
+        showMessage(uiText(TextId::m_card_check_free_unknown), uiText(TextId::m_card_check_no_write_retry));
         return;
     }
     if (plan.files == 0) {
-        showMessage("Not enough free space to check", format("The check needs %s free on the SD card, and there's %s. Free some space, then try again.",
-                                                             formatSize(sizes.file + sizes.keep).c_str(), formatSize(free).c_str()));
+        showMessage(uiText(TextId::m_card_check_no_space), uiFormat(TextId::m_dialog_card_space, {{"required", uiArg(formatSize(sizes.file + sizes.keep))}, {"available", uiArg(formatSize(free))}}));
         return;
     }
     auto dialog = std::make_unique<Dialog>();
-    dialog->title = "Check the SD card";
-    dialog->paragraphs.push_back("This writes test files into the free space, reads them back and deletes them. It finds a fake card, which says it holds more "
-                                 "than it does, and parts that fail. It also measures how fast the card really is.");
-    dialog->paragraphs.push_back(format("About %s. It writes about %s.", aboutHowLong(plan.seconds).c_str(), formatSize(plan.written).c_str()));
-    dialog->paragraphs.push_back("On a fake card, this can leave the card unreadable, as filling it would. Back it up on a PC first if you can.");
+    dialog->title = uiText(TextId::m_card_check_heading);
+    dialog->paragraphs.push_back(uiText(TextId::m_card_check_explainer));
+    dialog->paragraphs.push_back(uiFormat(TextId::m_card_check_estimate, {{"time", uiArg(aboutHowLong(plan.seconds))}, {"size", uiArg(formatSize(plan.written))}}));
+    dialog->paragraphs.push_back(uiText(TextId::m_card_check_fake_risk));
     dialog->picture = Dialog::Picture::CardCheck;
-    dialog->choices.push_back({"Start", [this, free, total] { startCardCheck(free, total); }});
-    dialog->choices.push_back({"Not now", nullptr});
+    dialog->choices.push_back({uiText(TextId::m_start), [this, free, total] { startCardCheck(free, total); }});
+    dialog->choices.push_back({uiText(TextId::m_not_now), nullptr});
     dialog->cancelChoice = 1;
     _dialog = std::move(dialog);
     _dirty = true;
@@ -1713,21 +1781,21 @@ void App::askToStop() {
     }
     auto dialog = std::make_unique<Dialog>();
     if (_jobKind == JobKind::CardCheck) {
-        dialog->title = "Stop checking?";
-        dialog->paragraphs = {"Its test files are deleted. Nothing else on the card is touched."};
-        dialog->choices.push_back({"Keep going", nullptr});
-        dialog->choices.push_back({"Stop now", [this] { _sink->stop = true; }});
+        dialog->title = uiText(TextId::m_card_check_stop_question);
+        dialog->paragraphs = {uiText(TextId::m_card_check_stop_cleanup)};
+        dialog->choices.push_back({uiText(TextId::m_keep_going), nullptr});
+        dialog->choices.push_back({uiText(TextId::m_stop_now), [this] { _sink->stop = true; }});
         dialog->cancelChoice = 0;
         _dialog = std::move(dialog);
         _dirty = true;
         return;
     }
-    dialog->title = "Stop?";
-    dialog->paragraphs = {"The game being worked on stays exactly as it was. Games already finished stay as they are now."};
-    dialog->choices.push_back({"Keep going", nullptr});
+    dialog->title = uiText(TextId::m_stop_e01fddf);
+    dialog->paragraphs = {uiText(TextId::m_the_game_being_worked_on_stays_exactly_as_it_was_games_already)};
+    dialog->choices.push_back({uiText(TextId::m_keep_going), nullptr});
     if (left > 0 && !_stopAfterGame)
-        dialog->choices.push_back({"After this game", [this] { _stopAfterGame = true; }});
-    dialog->choices.push_back({"Stop now", [this] { _sink->stop = true; }});
+        dialog->choices.push_back({uiText(TextId::m_after_this_game), [this] { _stopAfterGame = true; }});
+    dialog->choices.push_back({uiText(TextId::m_stop_now), [this] { _sink->stop = true; }});
     dialog->cancelChoice = 0;
     _dialog = std::move(dialog);
     _dirty = true;
@@ -1787,18 +1855,17 @@ void App::askToRemove(bool allTicked) {
     if (keys.empty())
         return;
     bool one = keys.size() == 1;
-    std::string what = installed ? "Uninstall" : "Delete";
-    std::string things = installed ? (one ? "game" : "games") : anyFolder && anyFile ? "items" : anyFolder ? (one ? "folder" : "folders") : (one ? "file" : "files");
+    std::string what = installed ? uiText(TextId::m_uninstall) : uiText(TextId::m_delete);
     auto dialog = std::make_unique<Dialog>();
-    dialog->title = one ? what + " " + names[0] + "?" : format("%s %d %s?", what.c_str(), (int)keys.size(), things.c_str());
+    const TextId many = installed ? TextId::m_remove_confirm_many_games : anyFolder && anyFile ? TextId::m_remove_confirm_many_items : anyFolder ? TextId::m_remove_confirm_many_folders : TextId::m_remove_confirm_many_files;
+    dialog->title = one ? uiFormat(TextId::m_remove_confirm_named, {{"action", uiArg(what)}, {"item", uiArg(names[0])}}) : uiFormat(many, {{"action", uiArg(what)}, {"count", uiArg(keys.size())}});
     // Most of a list can be ticked without anyone having ticked it, so it says exactly what's about to go.
     if (!one)
         dialog->paragraphs.push_back(someNames(names, 6) + ".");
     if (!others.empty())
-        dialog->paragraphs.push_back(std::string(one && !anyFolder ? "Its file holds " : "Their files hold ") + someNames(others, 6) + " as well, which " +
-                                     (others.size() == 1 ? "goes" : "go") + (one && !anyFolder ? " with it." : " with them."));
-    dialog->paragraphs.push_back(installed ? format("This takes %s off the console, with updates and DLC. Save data stays.", formatSize(bytes).c_str()) : format("This deletes %s. It can't be undone.", formatSize(bytes).c_str()));
-    dialog->choices.push_back({one ? "Keep it" : "Keep them", nullptr});
+        dialog->paragraphs.push_back(uiFormat(TextId::m_dialog_delete_extra, {{"items", uiArg(someNames(others, 6))}}));
+    dialog->paragraphs.push_back(installed ? uiFormat(TextId::m_this_takes_s_off_the_console_with_updates_and_dlc_save_data_st, {{"arg1", uiArg(formatSize(bytes).c_str())}}) : uiFormat(TextId::m_this_deletes_s_it_can_t_be_undone, {{"arg1", uiArg(formatSize(bytes).c_str())}}));
+    dialog->choices.push_back({one ? uiText(TextId::m_keep_it) : uiText(TextId::m_keep_them), nullptr});
     dialog->choices.push_back({what, [this, keys] {
         doWhenFree([this, keys] {
             beginJob(JobKind::Removing, keys, [this, keys] { remove(keys); });
@@ -1836,11 +1903,11 @@ void App::askToRename(bool allTicked) {
         return;
     bool one = plan.size() == 1;
     auto dialog = std::make_unique<Dialog>();
-    dialog->title = one ? std::string("Rename this file?") : format("Rename %d files?", (int)plan.size());
+    dialog->title = one ? std::string(uiText(TextId::m_extra_rename_this_file)) : uiFormat(TextId::m_rename_confirm_many, {{"count", uiArg(plan.size())}});
     dialog->paragraphs.push_back(fileNameOf(plan[0].first));
     dialog->paragraphs.push_back("\xE2\x86\x92 " + fileNameOf(plan[0].second));
-    dialog->choices.push_back({one ? "Keep the name" : "Keep the names", nullptr});
-    dialog->choices.push_back({"Rename", [this, renaming] {
+    dialog->choices.push_back({one ? uiText(TextId::m_visible_keep_the_name) : uiText(TextId::m_visible_keep_the_names), nullptr});
+    dialog->choices.push_back({uiText(TextId::m_visible_rename_the_file), [this, renaming] {
         doWhenFree([this, renaming] { beginJob(JobKind::Renaming, renaming, [this, renaming] { rename(renaming); }); });
     }});
     dialog->cancelChoice = 0;
@@ -1872,38 +1939,24 @@ void App::askToFixMarks() {
     bool one = keys.size() == 1;
     int marked = (int)keys.size() - asksSystem;
     auto dialog = std::make_unique<Dialog>();
-    dialog->title = one ? names[0] + " won't start as it is" : format("%d games won't start as they are", (int)keys.size());
+    dialog->title = one ? uiFormat(TextId::m_repair_one_not_starting, {{"game", uiArg(names[0])}}) : uiFormat(TextId::m_d_games_won_t_start_as_they_are, {{"arg1", uiArg((int)keys.size())}});
     std::string console = versionName(_platform.systemVersion());
     if (asksSystem > 0) {
-        // Said for one, and for several each say what they ask for in their own row, so it's the newest the dialog names.
-        dialog->paragraphs.push_back(
-            one ? format("This copy asks for system version %s, and this console has %s, so the console asks for a system update and won't start it. The "
-                         "game started on this console before, but the copy asks for the version in the game's files.",
-                         versionName(asked).c_str(), console.c_str())
-                : asksSystem == (int)keys.size()
-                ? format("These copies ask for a newer system version than this console's %s, up to %s, so the console asks for a system update and won't "
-                         "start them. The games started on this console before, but each copy asks for the version in the "
-                         "game's files.", console.c_str(), versionName(asked).c_str())
-                : format("%d of these copies ask for a newer system version than this console's %s, up to %s, so the console asks for a system update. "
-                         "The games started on this console before, but each copy asks for the version in the game's files.",
-                         asksSystem, console.c_str(), versionName(asked).c_str()));
+        dialog->paragraphs.push_back(one ? uiFormat(TextId::m_repair_system_one, {{"current", uiArg(console)}, {"required", uiArg(versionName(asked))}})
+            : asksSystem == (int)keys.size() ? uiFormat(TextId::m_repair_system_all, {{"current", uiArg(console)}, {"required", uiArg(versionName(asked))}})
+            : uiFormat(TextId::m_repair_system_some, {{"current", uiArg(console)}, {"required", uiArg(versionName(asked))}, {"count", uiArg(asksSystem)}}));
     }
     if (marked > 0) {
-        dialog->paragraphs.push_back(
-            one ? std::string("This copy was made from a game that's only whole with its update, and it still says so. The copy is whole, but "
-                              "the console goes by what it says: it asks for an update and won't start it.")
-                : marked == (int)keys.size()
-                ? std::string("These copies were made from games that are only whole with their update, and they still say so. The copies "
-                              "are whole, but the console goes by what they say: it asks for an update and won't start them.")
-                : format("%d of them were made from games that are only whole with their update, and still say so: the console "
-                         "asks for an update and won't start them.", marked));
+        dialog->paragraphs.push_back(one ? std::string(uiText(TextId::m_repair_update_one))
+            : marked == (int)keys.size() ? std::string(uiText(TextId::m_repair_update_all))
+            : uiFormat(TextId::m_repair_update_some, {{"count", uiArg(marked)}}));
     }
     if (!one)
         dialog->paragraphs.push_back(someNames(names, 6) + ".");
-    dialog->paragraphs.push_back(one ? "Fixing it puts that right on the console's record of the game, in a moment. Nothing else changes."
-                                     : "Fixing them puts that right on the console's record of each game, in a moment. Nothing else changes.");
-    dialog->choices.push_back({"Not now", nullptr});
-    dialog->choices.push_back({one ? "Fix it" : "Fix them", [this, keys] {
+    dialog->paragraphs.push_back(one ? uiText(TextId::m_fixing_it_puts_that_right_on_the_console_s_record_of_the_game)
+                                     : uiText(TextId::m_fixing_them_puts_that_right_on_the_console_s_record_of_each_ga));
+    dialog->choices.push_back({uiText(TextId::m_not_now), nullptr});
+    dialog->choices.push_back({one ? uiText(TextId::m_visible_fix_it) : uiText(TextId::m_visible_fix_them), [this, keys] {
         // As with what the overview's buttons do, the list it's done on is the one behind it.
         {
             sys::Lock lock(_mutex);
@@ -1931,13 +1984,13 @@ void App::askToBringBack() {
         return;
     bool one = count == 1;
     auto dialog = std::make_unique<Dialog>();
-    dialog->title = one ? std::string("Missing from the home menu") : std::string("Games missing from the home menu");
-    dialog->paragraphs.push_back(one ? std::string("A game is installed, but the home menu doesn't show it.")
-                                     : format("%d games are installed, but the home menu doesn't show them.", count));
-    dialog->paragraphs.push_back(one ? "Bringing it back puts it on the home menu again, with its update and DLC. Its files stay as they are."
-                                     : "Bringing them back puts each one on the home menu again, with its update and DLC. Their files stay as they are.");
-    dialog->choices.push_back({"Not now", nullptr});
-    dialog->choices.push_back({one ? "Bring it back" : "Bring them back", [this] {
+    dialog->title = one ? std::string(uiText(TextId::m_extra_missing_from_the_home_menu)) : std::string(uiText(TextId::m_extra_games_missing_from_the_home_menu));
+    dialog->paragraphs.push_back(one ? std::string(uiText(TextId::m_extra_a_game_is_installed_but_the_home_menu_doesn_t_show_it))
+                                     : uiFormat(TextId::m_restore_missing_game_count, {{"count", uiArg(count)}}));
+    dialog->paragraphs.push_back(one ? uiText(TextId::m_extra_bringing_it_back_puts_it_on_the_home_menu_again_with_its)
+                                     : uiText(TextId::m_extra_bringing_them_back_puts_each_one_on_the_home_menu_again_));
+    dialog->choices.push_back({uiText(TextId::m_not_now), nullptr});
+    dialog->choices.push_back({one ? uiText(TextId::m_visible_bring_it_back) : uiText(TextId::m_visible_bring_them_back), [this] {
         doWhenFree([this] {
             std::vector<MissingGame> games;
             {
@@ -1949,7 +2002,7 @@ void App::askToBringBack() {
                 _jobIndex = 0;
                 _jobSteps.clear();
                 _jobStep = -1;
-                _jobTitle = "Bringing games back";
+                _jobTitle = uiText(TextId::m_visible_bringing_games_back);
                 _jobDetail.clear();
                 _jobIcon = nullptr;
                 _jobTile = Color{};
@@ -2014,23 +2067,23 @@ App::MenuFacts App::menuFacts() {
         facts.about = focused.notes;
         // What stops it comes first, said in full, as the list only has room for the start of it.
         if (!focused.blocked.empty())
-            facts.about.insert(facts.about.begin(), focused.blocked);
+            facts.about.insert(facts.about.begin(), focused.blocked == UpdateNoNewer ? uiText(TextId::m_list_update_no_newer) : focused.blocked);
         else if (focused.state == RowState::Failed && !focused.message.empty())
             facts.about.insert(facts.about.begin(), focused.message);
         else if (focused.updateOverCopy && focused.state != RowState::Done)
-            facts.about.insert(facts.about.begin(), UpdateToMakePartAbout);
+            facts.about.insert(facts.about.begin(), uiText(TextId::m_detail_update_must_merge));
         facts.aboutName = focused.name;
         facts.focusedKey = focused.key;
         facts.canLook = canLookInside(focused);
         if (focused.state != RowState::Working)
-            facts.removeThis = focused.tab == TabInstalled ? (_console ? "Uninstall this game" : "") : !focused.extracted.empty() ? "Delete this folder" : "Delete this file";
+            facts.removeThis = focused.tab == TabInstalled ? (_console ? uiText(TextId::m_uninstall_this_game) : "") : !focused.extracted.empty() ? uiText(TextId::m_delete_this_folder) : uiText(TextId::m_delete_this_file);
         facts.renameThis = focused.state != RowState::Working && !renamePlanLocked({focused.key}).empty();
     }
     facts.renameTicked = !renamePlanLocked(tickedKeys).empty();
     if (_tab == TabInstalled)
-        facts.removeTicked = _console ? "Uninstall the ticked games" : "";
+        facts.removeTicked = _console ? uiText(TextId::m_uninstall_the_ticked_games) : "";
     else
-        facts.removeTicked = tickedFolder && tickedFile ? "Delete the ticked files and folders" : tickedFolder ? "Delete the ticked folders" : "Delete the ticked files";
+        facts.removeTicked = tickedFolder && tickedFile ? uiText(TextId::m_delete_the_ticked_files_and_folders) : tickedFolder ? uiText(TextId::m_delete_the_ticked_folders) : uiText(TextId::m_delete_the_ticked_files);
     return facts;
 }
 
@@ -2057,28 +2110,24 @@ void App::openMenu(int page, int root) {
     switch (page) {
         case MenuSources: {
             auto source = [&](const std::string& label, bool Settings::*flag) {
-                addSetting(label, [this, flag]() -> std::string { return _settings.*flag ? "Shown" : "Not shown"; }, [this, flag](int) { toggleSource(_settings.*flag); });
+                addSetting(label, [this, flag]() -> std::string { return _settings.*flag ? "Shown" : uiText(TextId::m_not_shown); }, [this, flag](int) { toggleSource(_settings.*flag); });
             };
-            source("The SD card", &Settings::fromSd);
-            source("USB drives", &Settings::fromUsb);
-            source("PCs on the network", &Settings::fromPcNetwork);
-            source("A PC on the USB cable", &Settings::fromPcCable);
+            source(uiText(TextId::m_the_sd_card), &Settings::fromSd);
+            source(uiText(TextId::m_usb_drives), &Settings::fromUsb);
+            source(uiText(TextId::m_pcs_on_the_network), &Settings::fromPcNetwork);
+            source(uiText(TextId::m_a_pc_on_the_usb_cable), &Settings::fromPcCable);
             if (_console)
-                source("The game card", &Settings::fromGameCard);
+                source(uiText(TextId::m_the_game_card), &Settings::fromGameCard);
             // Only worth asking while both are looked in: a PC on both is then only listed once, the way this says.
             if (_settings.fromPcNetwork && _settings.fromPcCable)
-                addSetting("A PC on both", [this]() -> std::string { return _settings.wifiFirst ? "Wi-Fi first" : "USB cable first"; }, [this](int) { toggleWifiFirst(); });
-            add(_settings.filesFolder.empty() ? "Only look in one folder" : "Look in one folder: " + _settings.filesFolder, [this] { chooseFilesFolder(); });
+                addSetting(uiText(TextId::m_a_pc_on_both), [this]() -> std::string { return _settings.wifiFirst ? uiText(TextId::m_wi_fi_first) : uiText(TextId::m_usb_cable_first); }, [this](int) { toggleWifiFirst(); });
+            add(_settings.filesFolder.empty() ? uiText(TextId::m_only_look_in_one_folder) : "Look in one folder: " + _settings.filesFolder, [this] { chooseFilesFolder(); });
             // Looking everywhere leaves some folders out, to be quick and easy on the SD card, and a game kept in one would otherwise just
             // never show up, with nothing to say why.
             if (_settings.filesFolder.empty()) {
-                add("What's left out", [this] {
+                add(uiText(TextId::m_what_s_left_out), [this] {
                     _menu.reset();
-                    showMessage("What's left out", "Looking everywhere leaves out the folders of the system and of custom firmware (Nintendo, emuMMC, "
-                                                   "atmosphere and bootloader), config, SaltySD and hidden folders, as games aren't kept there. In switch, each "
-                                                   "app's folder and the folders straight inside it are looked in, but not the app's own things deeper down.\n\n"
-                                                   "To look in one of those, choose it with Only look in one folder: a folder you choose is looked through all "
-                                                   "the way down.");
+                    showMessage(uiText(TextId::m_what_s_left_out), uiText(TextId::m_dialog_scan_exclusions));
                 });
             }
             break;
@@ -2087,36 +2136,36 @@ void App::openMenu(int page, int root) {
             // Details, whatever the game: its own page where it can be opened, and what's noted about it where it can't (an extracted game,
             // which is a folder already, and an update file over an installed game), so "its details" always means the same place.
             if (facts.canLook) {
-                add("Details", [this] { openInside(true); });
-                add("Look inside", [this] { openInside(false); });
+                add(uiText(TextId::m_details), [this] { openInside(true); });
+                add(uiText(TextId::m_look_inside), [this] { openInside(false); });
             } else if (!facts.about.empty()) {
-                add("Details", [this, about = facts.about, name = facts.aboutName] {
+                add(uiText(TextId::m_details), [this, about = facts.about, name = facts.aboutName] {
                     _menu.reset();
                     showMessage(name, joined(about, "\n\n"));
                 });
             }
             if (_tab != TabInstalled && _console)
-                add("Install this game", [this, key = facts.focusedKey] { onlyThis(key, [this] { pressInstall(); }); });
+                add(uiText(TextId::m_install_this_game), [this, key = facts.focusedKey] { onlyThis(key, [this] { pressInstall(); }); });
             if (facts.anyFile) {
-                add("Extract this game", [this, key = facts.focusedKey] { onlyThis(key, [this] { doWhenFree([this] { beginExtract(); }); }); });
-                add("Check this game for damage", [this, key = facts.focusedKey] { onlyThis(key, [this] { doWhenFree([this] { beginCheck(); }); }); });
+                add(uiText(TextId::m_extract_this_game), [this, key = facts.focusedKey] { onlyThis(key, [this] { doWhenFree([this] { beginExtract(); }); }); });
+                add(uiText(TextId::m_check_this_game_for_damage), [this, key = facts.focusedKey] { onlyThis(key, [this] { doWhenFree([this] { beginCheck(); }); }); });
             }
-            add("Analyze this game again", [this, key = facts.focusedKey] { onlyThis(key, [this] { analyzeAgain(); }); });
-            add("Hide this game from the list", [this] { hideFocused(); });
+            add(uiText(TextId::m_analyze_this_game_again), [this, key = facts.focusedKey] { onlyThis(key, [this] { analyzeAgain(); }); });
+            add(uiText(TextId::m_hide_this_game_from_the_list), [this] { hideFocused(); });
             // Only for a copy made here whose name isn't the one File names gives it.
             if (facts.renameThis)
-                add("Rename the file", [this] { askToRename(false); });
+                add(uiText(TextId::m_visible_rename_the_file), [this] { askToRename(false); });
             if (!facts.removeThis.empty())
                 add(facts.removeThis, [this] { askToRemove(false); });
             break;
         case MenuTicked:
             if (facts.anyFile) {
-                add("Extract the ticked games", [this] { doWhenFree([this] { beginExtract(); }); });
-                add("Check the ticked games for damage", [this] { doWhenFree([this] { beginCheck(); }); });
+                add(uiText(TextId::m_extract_the_ticked_games), [this] { doWhenFree([this] { beginExtract(); }); });
+                add(uiText(TextId::m_check_the_ticked_games_for_damage), [this] { doWhenFree([this] { beginCheck(); }); });
             }
-            add("Analyze the ticked games again", [this] { analyzeAgain(); });
+            add(uiText(TextId::m_analyze_the_ticked_games_again), [this] { analyzeAgain(); });
             if (facts.renameTicked)
-                add("Rename ticked", [this] { askToRename(true); });
+                add(uiText(TextId::m_visible_rename_ticked), [this] { askToRename(true); });
             if (!facts.removeTicked.empty())
                 add(format("%s (%d)", facts.removeTicked.c_str(), facts.ticked), [this] { askToRemove(true); });
             break;
@@ -2137,7 +2186,7 @@ void App::openMenu(int page, int root) {
             }
             if (_screen == Screen::Details) {
                 if (opened)
-                    add("Look inside", [this] { goInside(); });
+                    add(uiText(TextId::m_look_inside), [this] { goInside(); });
                 if (!action.empty()) {
                     add(action + " this game", [this, key] {
                         closeInside();
@@ -2146,38 +2195,38 @@ void App::openMenu(int page, int root) {
                 }
                 // Extracting and checking it, as This game has them, so a game's own page has all that can be done to it, as in every version.
                 if (facts.anyFile) {
-                    add("Extract this game", [this, key] {
+                    add(uiText(TextId::m_extract_this_game), [this, key] {
                         closeInside();
                         onlyThis(key, [this] { doWhenFree([this] { beginExtract(); }); });
                     });
-                    add("Check this game for damage", [this, key] {
+                    add(uiText(TextId::m_check_this_game_for_damage), [this, key] {
                         closeInside();
                         onlyThis(key, [this] { doWhenFree([this] { beginCheck(); }); });
                     });
                 }
                 if (facts.renameThis) {
-                    add("Rename the file", [this] {
+                    add(uiText(TextId::m_visible_rename_the_file), [this] {
                         closeInside();
                         askToRename(false);
                     });
                 }
             } else if (opened && !saving) {
-                add("Save it to the SD card", [this] {
+                add(uiText(TextId::m_save_it_to_the_sd_card), [this] {
                     sys::Lock lock(_mutex);
                     saveInsideFocusedLocked();
                 });
-                add("Find a file by name", [this] { findInside(); });
-                add(asBytes ? "Show files as what they are" : "Show files as bytes", [this] {
+                add(uiText(TextId::m_find_a_file_by_name), [this] { findInside(); });
+                add(asBytes ? uiText(TextId::m_show_files_as_what_they_are) : uiText(TextId::m_show_files_as_bytes), [this] {
                     sys::Lock lock(_mutex);
                     toggleInsideBytesLocked();
                 });
                 if (deeper) {
-                    add("Back to the top", [this] {
+                    add(uiText(TextId::m_back_to_the_top), [this] {
                         sys::Lock lock(_mutex);
                         insideToTopLocked();
                     });
                 }
-                add("Details", [this] {
+                add(uiText(TextId::m_details), [this] {
                     sys::Lock lock(_mutex);
                     if (_inside) {
                         _inside->fromDetails = true;
@@ -2186,83 +2235,89 @@ void App::openMenu(int page, int root) {
                     }
                 });
             }
-            addPage("Help", MenuHelp);
+            addPage(uiText(TextId::m_help), MenuHelp);
             break;
         }
         case MenuResults:
             // What's worth doing about what just happened: telling about it when something went wrong, and the help.
-            add("Report a problem", [this] { reportProblem(); });
-            addPage("Help", MenuHelp);
+            add(uiText(TextId::m_report_a_problem), [this] { reportProblem(); });
+            addPage(uiText(TextId::m_help), MenuHelp);
             break;
         case MenuHelp:
-            add("Report a problem", [this] { reportProblem(); });
+            add(uiText(TextId::m_report_a_problem), [this] { reportProblem(); });
             if (_console)
-                add("Check the SD card", [this] { askToCheckCard(); });
+                add(uiText(TextId::m_card_check_heading), [this] { askToCheckCard(); });
             // What there is to know about this app, and getting its newest version, are here, where people look for them.
-            add("Check for a new version", [this] {
+            add(uiText(TextId::m_check_for_a_new_version), [this] {
                 _menu.reset();
                 startUpdateCheck(true);
             });
-            add(format("About hacBrewPackLZ %s", AppVersion), [this] {
+            add(uiFormat(TextId::m_about_hacbrewpacklz_s, {{"arg1", uiArg(AppVersion)}}), [this] {
                 _menu.reset();
                 showAbout();
             });
             for (size_t i = 0; i < HelpTopicCount; i++)
-                add(HelpTopics[i].title, [this, i] { showHelpTopic(i); });
+                add(HelpTopics[i].title.c_str(), [this, i] { showHelpTopic(i); });
             break;
         case MenuList: {
-            add("Refresh the list", [this] { refreshList(); });
+            add(uiText(TextId::m_refresh_the_list), [this] { refreshList(); });
             if (facts.rows > 0 && facts.ticked == 0)
-                add("Analyze every game again", [this] { analyzeAgain(); });
+                add(uiText(TextId::m_analyze_every_game_again), [this] { analyzeAgain(); });
             if (facts.hidden > 0)
-                add(format("Show the hidden games again (%d)", (int)facts.hidden), [this] { showHidden(); });
+                add(uiFormat(TextId::m_show_the_hidden_games_again_d, {{"arg1", uiArg((int)facts.hidden)}}), [this] { showHidden(); });
             break;
         }
         default:
             // The overview isn't a list, so all there is to choose from it is what applies everywhere: where games are looked for, looking
             // again for what's been plugged in or shared since, the measuring that goes on by itself, help and the settings.
             if (_overview) {
-                addPage("Where to look", MenuSources);
-                add("Look again", [this] {
+                if (_console && sys::isDirectory(handoff::Inbox)) {
+                    add(uiText(TextId::m_handoff_review), [this] {
+                        _menu.reset();
+                        reviewUpdateHandoff("");
+                    });
+                }
+                addPage(uiText(TextId::m_where_to_look), MenuSources);
+                add(uiText(TextId::m_look_again), [this] {
                     _menu.reset();
                     lookAgain();
                 });
                 bool measuring = _analystRunning && _analystMeasuring;
                 bool stopped = _settings.thorough && _settings.compress && !_autoAnalyze[TabInstalled] && !_autoAnalyze[TabFiles];
                 if (measuring) {
-                    add("Stop measuring", [this] {
+                    add(uiText(TextId::m_stop_measuring), [this] {
                         _menu.reset();
                         stopMeasuring();
                     });
                 } else if (stopped) {
-                    add("Go on measuring", [this] {
+                    add(uiText(TextId::m_go_on_measuring), [this] {
                         _menu.reset();
                         goOnMeasuring();
                     });
                 }
-                addPage("Help", MenuHelp);
-                add("Settings ...", [this] { openSettings(); });
+                addPage(uiText(TextId::m_help), MenuHelp);
+                add(uiText(TextId::m_settings), [this] { openSettings(); });
                 break;
             }
-            addSetting("Sort by", [this]() -> std::string {
-                static const char* const names[] = {"Best saving", "Size", "Name"};
+            addSetting(uiText(TextId::m_sort_by), [this]() -> std::string {
+                const char* const names[] = {uiText(TextId::m_best_saving), uiText(TextId::m_size), uiText(TextId::m_name)};
                 return names[_settings.sort];
             }, [this](int direction) { changeSort(direction); });
             if (facts.ticked > 0 && _tab != TabInstalled && _console)
-                add("Install the ticked games", [this] { pressInstall(); });
+                add(uiText(TextId::m_install_the_ticked_games), [this] { pressInstall(); });
             if (_analystRunning && _analyzingTab == _tab)
-                add(_analystMeasuring ? "Stop measuring" : "Stop analyzing", [this] { stopAnalyzing(); });
+                add(_analystMeasuring ? uiText(TextId::m_stop_measuring) : uiText(TextId::m_stop_analyzing), [this] { stopAnalyzing(); });
             else if (!_autoAnalyze[_tab] && facts.toAnalyze > 0)
-                add(format("Go on analyzing (%d left)", (int)facts.toAnalyze), [this] { _autoAnalyze[_tab] = true; });
+                add(uiFormat(TextId::m_go_on_analyzing_d_left, {{"arg1", uiArg((int)facts.toAnalyze)}}), [this] { _autoAnalyze[_tab] = true; });
             if (_tab != TabInstalled)
-                addPage("Where to look", MenuSources);
+                addPage(uiText(TextId::m_where_to_look), MenuSources);
             if (facts.rows > 0)
-                addPage("This game", MenuThisGame);
+                addPage(uiText(TextId::m_this_game), MenuThisGame);
             if (facts.ticked > 0)
-                addPage(format("Ticked games (%d)", facts.ticked), MenuTicked);
-            addPage("The list", MenuList);
-            addPage("Help", MenuHelp);
-            add("Settings ...", [this] { openSettings(); });
+                addPage(uiFormat(TextId::m_ticked_games_d, {{"arg1", uiArg(facts.ticked)}}), MenuTicked);
+            addPage(uiText(TextId::m_the_list), MenuList);
+            addPage(uiText(TextId::m_help), MenuHelp);
+            add(uiText(TextId::m_settings), [this] { openSettings(); });
             break;
     }
     menu->page = page;
@@ -2328,7 +2383,7 @@ void App::browseTo(std::string path) {
             continue;
         std::string note;
         try {
-            note = names.size() <= MostToLookInto && ExtractedGame::isOne(full) ? "Extracted game" : "";
+            note = names.size() <= MostToLookInto && ExtractedGame::isOne(full) ? uiText(TextId::m_extracted_game) : "";
         } catch (const ToolError&) {
         }
         browser.entries.push_back(Browser::Entry{name, full, note});
@@ -2411,12 +2466,12 @@ std::string App::shownFolder(const std::string& path, const char* otherwise) {
 }
 
 static std::function<std::string()> onOff(const bool& setting) {
-    return [&setting] { return setting ? std::string("On") : std::string("Off"); };
+    return [&setting] { return setting ? std::string(uiText(TextId::m_on)) : std::string(uiText(TextId::m_off)); };
 }
 
 App::OptionItem App::installedGamesOption(const char* section) {
-    return OptionItem{section, "Installed games", "Replacing frees the space, once the new copy has been written. Saving an NSP leaves the game as it is and frees nothing.",
-                      [this] { return replacesInstalled() ? std::string("Replace them") : std::string("Save an NSP"); },
+    return OptionItem{section, uiText(TextId::m_installed_games), uiText(TextId::m_replacing_frees_the_space_once_the_new_copy_has_been_written_s),
+                      [this] { return replacesInstalled() ? std::string(uiText(TextId::m_replace_them)) : std::string(uiText(TextId::m_save_an_nsp)); },
                       [this](int) {
                           _settings.replaceInstalled = !_settings.replaceInstalled;
                           saveSettings();
@@ -2424,8 +2479,8 @@ App::OptionItem App::installedGamesOption(const char* section) {
 }
 
 App::OptionItem App::gameFilesOption(const char* section, const char* help) {
-    return OptionItem{section, "Game files and folders", help,
-                      [this] { return _settings.installFiles ? std::string("Install them") : std::string("Save an NSP"); },
+    return OptionItem{section, uiText(TextId::m_game_files_and_folders), help,
+                      [this] { return _settings.installFiles ? std::string(uiText(TextId::m_install_them)) : std::string(uiText(TextId::m_save_an_nsp)); },
                       [this](int) {
                           _settings.installFiles = !_settings.installFiles;
                           saveSettings();
@@ -2439,10 +2494,10 @@ App::OptionItem App::gameFilesOption(const char* section, const char* help) {
 }
 
 App::OptionItem App::nspFolderOption(const char* section) {
-    return OptionItem{section, "NSP files go in", "Press A to choose a folder, on the SD card or a USB drive.",
+    return OptionItem{section, uiText(TextId::m_nsp_files_go_in), uiText(TextId::m_press_a_to_choose_a_folder_on_the_sd_card_or_a_usb_drive),
                       [this] { return shownFolder(nspFolder(), ""); },
                       [this](int) {
-                          browse("Where NSP files go", nspFolder(), "Use the usual folder", [this](const std::string& path) {
+                          browse(uiText(TextId::m_where_nsp_files_go), nspFolder(), uiText(TextId::m_use_the_usual_folder), [this](const std::string& path) {
                               _settings.nspFolder = path;
                               saveSettings();
                           });
@@ -2451,8 +2506,8 @@ App::OptionItem App::nspFolderOption(const char* section) {
 }
 
 App::OptionItem App::minimumSavingOption(const char* section) {
-    return OptionItem{section, "Minimum saving", "Games measured to save less than this go under Done, so the time goes where it gains the most. You can still tick them yourself.",
-                      [this] { return _settings.minSaving == 0 ? std::string("Off") : format("%d%%", _settings.minSaving); },
+    return OptionItem{section, uiText(TextId::m_minimum_saving), uiText(TextId::m_games_measured_to_save_less_than_this_go_under_done_so_the_tim),
+                      [this] { return _settings.minSaving == 0 ? std::string(uiText(TextId::m_off)) : format("%d%%", _settings.minSaving); },
                       [this](int direction) {
                           _settings.minSaving = nextChoice(MinSavingChoices, _settings.minSaving, direction);
                           saveSettings();
@@ -2463,7 +2518,7 @@ App::OptionItem App::minimumSavingOption(const char* section) {
 }
 
 App::OptionItem App::autoUpdateOption(const char* section) {
-    return OptionItem{section, "Keep this app up to date", "Each time it opens, it looks for a newer version and installs it, if the console is online. Whatever it gets has to carry the right signature.", onOff(_settings.autoUpdate),
+    return OptionItem{section, uiText(TextId::m_keep_this_app_up_to_date), uiText(TextId::m_each_time_it_opens_it_looks_for_a_newer_version_and_installs_i), onOff(_settings.autoUpdate),
                       [this](int) {
                           _settings.autoUpdate = !_settings.autoUpdate;
                           saveSettings();
@@ -2498,8 +2553,8 @@ void App::compressionChanged() {
 
 void App::buildOptions() {
     _options.clear();
-    auto add = [this](const char* section, const char* label, const char* help, std::function<std::string()> value, std::function<void(int)> change, bool action = false) {
-        _options.push_back(OptionItem{section, label, help, std::move(value), std::move(change), action});
+    auto add = [this](const char* section, TextId label, const char* help, std::function<std::string()> value, std::function<void(int)> change, bool action = false) {
+        _options.push_back(OptionItem{section, uiText(label), help, std::move(value), std::move(change), action, false, label});
     };
     auto toggle = [this](bool& setting) {
         return [this, &setting](int) {
@@ -2508,10 +2563,19 @@ void App::buildOptions() {
         };
     };
 
-    const char* section = "Which games are worth it";
+    add("", TextId::m_interface_language,
+        uiText(TextId::m_use_the_console_language_or_choose_english_or_simplified_chine),
+        [this] { return std::string(uiLanguageLabel(_settings.uiLanguage)); },
+        [this](int direction) {
+            _settings.uiLanguage = nextUiLanguage(_settings.uiLanguage, direction);
+            saveSettings();
+        });
+
+    const char* section = uiText(TextId::m_which_games_are_worth_it);
     _options.push_back(minimumSavingOption(section));
-    add(section, "Analysis", "Thorough goes on after its quick first look at each game to read every game in full while the app is open, the games it could change the answer for first, so every figure is exact and the ones worth it are ticked, until you tick or untick a game yourself. It gives way to anything you start, and writes nothing but what it finds. Quick stops at the first look, and games it can't vouch for stay unticked.",
-        [this] { return _settings.thorough ? std::string("Thorough") : std::string("Quick"); }, [this](int) {
+    _options.back().id = TextId::m_minimum_saving;
+    add(section, TextId::m_analysis, uiText(TextId::m_thorough_goes_on_after_its_quick_first_look_at_each_game_to_re),
+        [this] { return _settings.thorough ? std::string(uiText(TextId::m_thorough)) : std::string(uiText(TextId::m_quick)); }, [this](int) {
             _settings.thorough = !_settings.thorough;
             saveSettings();
             // Back to quick, measuring that was going on by itself stops, even beside a list being looked through, which picks up again, and
@@ -2521,31 +2585,33 @@ void App::buildOptions() {
             sys::Lock lock(_mutex);
             _dirty = true;
         });
-    add(section, "Hide games under 1 MB", "Leaves out games that small with no update or DLC, like shortcuts to homebrew apps on the HOME Menu.", onOff(_settings.hideSmall), [this](int) {
+    add(section, TextId::m_hide_games_under_1_mb, uiText(TextId::m_leaves_out_games_that_small_with_no_update_or_dlc_like_shortcu), onOff(_settings.hideSmall), [this](int) {
         _settings.hideSmall = !_settings.hideSmall;
         saveSettings();
         sys::Lock lock(_mutex);
         _dirty = true;
     });
 
-    section = "Compression";
-    add(section, "Compression", "Off, games are repacked just as they are, with an update made part of the game. That's quicker, and a game only comes out smaller if it had an update.", onOff(_settings.compress), [this](int) {
+    section = uiText(TextId::m_compression);
+    add(section, TextId::m_compression, uiText(TextId::m_off_games_are_repacked_just_as_they_are_with_an_update_made_pa), onOff(_settings.compress), [this](int) {
         _settings.compress = !_settings.compress;
         compressionChanged();
         // What only goes with compressing comes and goes with it.
         _rebuildOptions = true;
     });
-    add(section, "Compression level", "1 and 2 are LZ4, the fastest. 3 to 12 are LZ4 HC, smaller and slower to pack. 9 is a good balance. Each level has "
+    add(section, TextId::m_compression_level, "1 and 2 are LZ4, the fastest. 3 to 12 are LZ4 HC, smaller and slower to pack. 9 is a good balance. Each level has "
         "to be analyzed on its own.", [this] { return format("%d", _settings.level); }, [this](int direction) {
         _settings.level = std::max(1, std::min(12, _settings.level + direction));
         compressionChanged();
     });
     _options.back().repeats = true;
 
-    section = "What to do with them";
+    section = uiText(TextId::m_what_to_do_with_them);
     _options.push_back(installedGamesOption(section));
-    _options.push_back(gameFilesOption(section, "Saving leaves an NSP in the NSP folder. Installing puts the game where Install games to says, ready to play. The + menu can also install what's ticked, whatever this says."));
-    add(section, "Game and DLC in one file", "When saving an NSP: on, the game's file holds its DLC too, so emulators find it without installing it, and DLC without their game go together in one file. Off, each DLC gets a file of its own. Installed games keep their DLC apart, as the console does.",
+    _options.back().id = TextId::m_installed_games;
+    _options.push_back(gameFilesOption(section, uiText(TextId::m_saving_leaves_an_nsp_in_the_nsp_folder_installing_puts_the_gam)));
+    _options.back().id = TextId::m_game_files;
+    add(section, TextId::m_game_and_dlc_in_one_file, uiText(TextId::m_when_saving_an_nsp_on_the_game_s_file_holds_its_dlc_too_so_emu),
         onOff(_settings.dlcInGameFile), [this](int) {
             _settings.dlcInGameFile = !_settings.dlcInGameFile;
             saveSettings();
@@ -2574,16 +2640,16 @@ void App::buildOptions() {
             if (_scanned[TabFiles])
                 showIndexRowsLocked(_listedPaths, true);
         });
-    add(section, "Install games to", "Where a game from a file or folder goes. A game that's already installed stays where it is when it's replaced.",
-        [this] { return _settings.installToConsole ? std::string("Console") : std::string("SD card"); }, toggle(_settings.installToConsole));
-    add(section, "Once a file is installed", "Deleting frees the room the file took up, and only happens once the game has been installed and checked. Nothing else ever touches a file.",
-        [this] { return _settings.deleteInstalled ? std::string("Delete it") : std::string("Keep it"); }, toggle(_settings.deleteInstalled));
-    add(section, "Run the processor faster", "Takes less time and uses more battery while it works, the way the console does while loading a game.", onOff(_settings.boost), toggle(_settings.boost));
+    add(section, TextId::m_install_games_to, uiText(TextId::m_where_a_game_from_a_file_or_folder_goes_a_game_that_s_already),
+        [this] { return _settings.installToConsole ? std::string(uiText(TextId::m_console)) : std::string(uiText(TextId::m_sd_card)); }, toggle(_settings.installToConsole));
+    add(section, TextId::m_once_a_file_is_installed, uiText(TextId::m_deleting_frees_the_room_the_file_took_up_and_only_happens_once),
+        [this] { return _settings.deleteInstalled ? std::string(uiText(TextId::m_delete_it)) : std::string(uiText(TextId::m_keep_it)); }, toggle(_settings.deleteInstalled));
+    add(section, TextId::m_run_the_processor_faster, uiText(TextId::m_takes_less_time_and_uses_more_battery_while_it_works_the_way_t), onOff(_settings.boost), toggle(_settings.boost));
 
-    section = "Folders";
+    section = uiText(TextId::m_folders);
     _options.push_back(nspFolderOption(section));
-    add(section, "Extracted games go in", "Press A to choose a folder, on the SD card or a USB drive. They're on the list of game files from there.", [this] { return shownFolder(extractFolder(), ""); }, [this](int) {
-        browse("Where extracted games go", extractFolder(), "Use the usual folder", [this](const std::string& path) {
+    add(section, TextId::m_extracted_games_go_in, uiText(TextId::m_press_a_to_choose_a_folder_on_the_sd_card_or_a_usb_drive_they), [this] { return shownFolder(extractFolder(), ""); }, [this](int) {
+        browse(uiText(TextId::m_where_extracted_games_go), extractFolder(), uiText(TextId::m_use_the_usual_folder), [this](const std::string& path) {
             quietenWorker();
             _settings.extractFolder = path;
             saveSettings();
@@ -2593,7 +2659,7 @@ void App::buildOptions() {
 
     // Each part of a game's file name, with what a name is like as they're ticked now, which changes as one is. The example is the one 1.6.0
     // shows, with its real values, as on the PC.
-    section = "File names";
+    section = uiText(TextId::m_visible_file_names);
     std::string example = fileNameForGame("DAVE THE DIVER", 0x010097F018538000ULL, 3080192, 6, true,
                                           NameParts{_settings.nameId, _settings.nameVersion, _settings.nameDlc, _settings.nameLz4, _settings.nameReadable}, "1.0.6.1267");
     std::string nameHelp = "Whether new and renamed files' names have it.\nLike: " + example;
@@ -2605,8 +2671,8 @@ void App::buildOptions() {
             _rebuildOptions = true;
         };
     };
-    add(section, "Title ID", nameHelp.c_str(), onOff(_settings.nameId), namePart(_settings.nameId));
-    add(section, "Version", versionHelp.c_str(), [this] { return std::string(!_settings.nameVersion ? "Off" : _settings.nameReadable ? "Readable" : "Number"); },
+    add(section, TextId::m_file_title_id, nameHelp.c_str(), onOff(_settings.nameId), namePart(_settings.nameId));
+    add(section, TextId::m_options_version, versionHelp.c_str(), [this] { return std::string(!_settings.nameVersion ? uiText(TextId::m_off) : _settings.nameReadable ? "Readable" : "Number"); },
         [this](int direction) {
             // Readable, Number and Off, in turn either way, as the PC's choice goes.
             int at = !_settings.nameVersion ? 2 : _settings.nameReadable ? 0 : 1;
@@ -2616,13 +2682,15 @@ void App::buildOptions() {
             saveSettings();
             _rebuildOptions = true;
         });
-    add(section, "How many DLC", nameHelp.c_str(), onOff(_settings.nameDlc), namePart(_settings.nameDlc));
-    add(section, "[LZ4]", nameHelp.c_str(), onOff(_settings.nameLz4), namePart(_settings.nameLz4));
+    add(section, TextId::m_options_dlc_count, nameHelp.c_str(), onOff(_settings.nameDlc), namePart(_settings.nameDlc));
+    add(section, TextId::m_options_lz4, nameHelp.c_str(), onOff(_settings.nameLz4), namePart(_settings.nameLz4));
 
-    section = "This app";
+    section = uiText(TextId::m_this_app);
     _options.push_back(autoUpdateOption(section));
+    _options.back().id = TextId::m_keep_this_app_up_to_date;
     _options.push_back(sendProblemsOption(section));
-    add(section, "Keep a log", "Writes what the app does to a file on the SD card, which is what to look at or send if something goes wrong. It takes a little more writing to the card.", onOff(_settings.writeLog), [this](int) {
+    _options.back().id = TextId::m_send_problem_reports;
+    add(section, TextId::m_keep_a_log, uiText(TextId::m_writes_what_the_app_does_to_a_file_on_the_sd_card_which_is_wha), onOff(_settings.writeLog), [this](int) {
         _settings.writeLog = !_settings.writeLog;
         saveSettings();
         {
@@ -2636,50 +2704,50 @@ void App::buildOptions() {
             openLog();
         }
     });
-    add(section, "Check for a new version", "Looks for a newer version on GitLab, and installs it if there is one.", [this] {
+    add(section, TextId::m_check_for_a_new_version, uiText(TextId::m_looks_for_a_newer_version_on_gitlab_and_installs_it_if_there_i), [this] {
         sys::Lock lock(_mutex);
         return _updateState;
     }, [this](int) { startUpdateCheck(true); }, true);
-    add(section, "Welcome screen", "Shows what came up the first time this was opened, with the most important settings all in one place.", [] { return std::string(); }, [this](int) {
+    add(section, TextId::m_welcome_screen, uiText(TextId::m_shows_what_came_up_the_first_time_this_was_opened_with_the_mos), [] { return std::string(); }, [this](int) {
         _welcomeFocus = 0;
         _welcomeFromSettings = true;
         _screen = Screen::Welcome;
         _dirty = true;
     }, true);
-    add(section, "About", "The version, where the keys came from, and where the log is.", [] { return std::string(); }, [this](int) { showAbout(); }, true);
+    add(section, TextId::m_about, uiText(TextId::m_the_version_where_the_keys_came_from_and_where_the_log_is), [] { return std::string(); }, [this](int) { showAbout(); }, true);
 
     // What most people will never need to change is out of the way until it's asked for.
-    static const char* const Rarely[] = {"Keep a log", "Hide games under 1 MB", "Compression", "Compression level", "Game and DLC in one file", "Title ID", "Version", "How many DLC", "[LZ4]", "Once a file is installed", "Run the processor faster", "Keep this app up to date", "Send problem reports", "Check for a new version", "Welcome screen", "About"};
+    static constexpr TextId Rarely[] = {TextId::m_keep_a_log, TextId::m_hide_games_under_1_mb, TextId::m_compression, TextId::m_compression_level, TextId::m_game_and_dlc_in_one_file, TextId::m_file_title_id, TextId::m_options_version, TextId::m_options_dlc_count, TextId::m_options_lz4, TextId::m_once_a_file_is_installed, TextId::m_run_the_processor_faster, TextId::m_keep_this_app_up_to_date, TextId::m_send_problem_reports, TextId::m_check_for_a_new_version, TextId::m_welcome_screen, TextId::m_about};
     if (!_settings.moreSettings) {
-        _options.erase(std::remove_if(_options.begin(), _options.end(), [](const OptionItem& item) {
-            return std::any_of(std::begin(Rarely), std::end(Rarely), [&](const char* label) { return item.label == label; });
+        _options.erase(std::remove_if(_options.begin(), _options.end(), [&](const OptionItem& item) {
+            return std::any_of(std::begin(Rarely), std::end(Rarely), [&](TextId id) { return item.id == id; });
         }), _options.end());
     }
     // With compression off, nothing gets compressed or saves anything to go by, so these have nothing to say.
-    static const char* const OnlyWhenCompressing[] = {"Minimum saving", "Analysis", "Compression level"};
+    static constexpr TextId OnlyWhenCompressing[] = {TextId::m_minimum_saving, TextId::m_analysis, TextId::m_compression_level};
     if (!_settings.compress) {
-        _options.erase(std::remove_if(_options.begin(), _options.end(), [](const OptionItem& item) {
-            return std::any_of(std::begin(OnlyWhenCompressing), std::end(OnlyWhenCompressing), [&](const char* label) { return item.label == label; });
+        _options.erase(std::remove_if(_options.begin(), _options.end(), [&](const OptionItem& item) {
+            return std::any_of(std::begin(OnlyWhenCompressing), std::end(OnlyWhenCompressing), [&](TextId id) { return item.id == id; });
         }), _options.end());
     }
-    _options.push_back(OptionItem{"", _settings.moreSettings ? "Fewer settings" : "More settings", "Compression level, keeping this app up to date and the rest of what rarely needs changing.", [] { return std::string(); }, [this](int) {
+    _options.push_back(OptionItem{"", _settings.moreSettings ? uiText(TextId::m_fewer_settings) : uiText(TextId::m_more_settings), uiText(TextId::m_compression_level_keeping_this_app_up_to_date_and_the_rest_of), [] { return std::string(); }, [this](int) {
         _settings.moreSettings = !_settings.moreSettings;
         saveSettings();
         _rebuildOptions = true;
-    }, true});
+    }, true, false, TextId::m_more_settings});
 }
 
 /// What most people will want a say in, all in one place, the first time this opens. All of it can be changed later in Settings, from the + menu.
 void App::buildWelcome() {
     _welcome.clear();
-    const char* section = "When compressing";
+    const char* section = uiText(TextId::m_when_compressing);
     _welcome.push_back(installedGamesOption(section));
-    _welcome.push_back(gameFilesOption(section, "Installing puts the game on the console, ready to play, compressed as it's installed. Saving leaves an NSP in the NSP folder."));
+    _welcome.push_back(gameFilesOption(section, uiText(TextId::m_installing_puts_the_game_on_the_console_ready_to_play_compress)));
     _welcome.push_back(nspFolderOption(section));
-    _welcome.push_back(minimumSavingOption("Which games are worth it"));
-    _welcome.push_back(autoUpdateOption("This app"));
-    _welcome.push_back(sendProblemsOption("This app"));
-    _welcome.push_back(OptionItem{"", "Start", "All of this can be changed later in Settings, from the + menu.", [] { return std::string(); }, [this](int) { finishWelcome(); }, true});
+    _welcome.push_back(minimumSavingOption(uiText(TextId::m_which_games_are_worth_it)));
+    _welcome.push_back(autoUpdateOption(uiText(TextId::m_this_app)));
+    _welcome.push_back(sendProblemsOption(uiText(TextId::m_this_app)));
+    _welcome.push_back(OptionItem{"", uiText(TextId::m_start), uiText(TextId::m_all_of_this_can_be_changed_later_in_settings_from_the_menu), [] { return std::string(); }, [this](int) { finishWelcome(); }, true});
 }
 
 void App::finishWelcome() {

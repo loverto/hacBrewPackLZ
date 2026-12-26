@@ -1,0 +1,717 @@
+diff --git a/switch/app/app.cpp b/switch/app/app.cpp
+--- a/switch/app/app.cpp
++++ b/switch/app/app.cpp
+@@ -1,4 +1,5 @@
+ #include "ui_i18n.h"
++#include "meter_server.h"
+ // Starting up and closing down, the log, the threads the work runs on, and updating the app itself.
+ #include "app_internal.h"
+
+@@ -95,6 +96,7 @@
+             _app.firstLooksWhileMeasuring();
+             return;
+         }
++        meter_server::progress(label,done,total);
+         bool changed;
+         {
+             sys::Lock lock(_app._mutex);
+@@ -171,22 +173,27 @@
+ // -------------------------------------------------------------------------------------------------------------------
+ // The log
+
++// A fresh worker's newlib float formatter can assert on a full local heap.
++// sys::now() is a nonnegative monotonic counter, in seconds.
++static unsigned long long tenths(double seconds) { return (unsigned long long)(seconds * 10 + 0.5); }
++
+ void App::logLine(const std::string& text) {
+     sys::Lock lock(_logMutex);
+-    std::string line = format("[%7.1f] %s\n", sys::now(), text.c_str());
++    const auto t = tenths(sys::now());
++    std::string line = format("[%5llu.%u] %s\n", t / 10, unsigned(t % 10), text.c_str());
+     // Said as soon as it's known rather than at the end, which a console that goes down never gets to. What's kept in memory for a report
+     // has it too, as the card may have stopped answering by then (askCard in nx_sys.cpp).
+     sys::Refusals refused = sys::refusals();
+     if (refused.total() > _refusalsLogged) {
+         _refusalsLogged = refused.total();
+         // Which file or folder says more about why than any count.
+-        line += format("[%7.1f] The system has turned down %lld requests to the card so far, %lld as out of handles (2001-0105) and %lld for an invalid memory "
+-                       "state (2001-0106), each asked once. The last was for %s\n", sys::now(), (long long)refused.total(), (long long)refused.outOfHandles,
++        line += format("[%5llu.%u] The system has turned down %lld requests to the card so far, %lld as out of handles (2001-0105) and %lld for an invalid memory "
++                       "state (2001-0106), each asked once. The last was for %s\n", t / 10, unsigned(t % 10), (long long)refused.total(), (long long)refused.outOfHandles,
+                        (long long)refused.memoryState, refused.lastFor.c_str());
+     }
+     // Each one in detail, the first few times, for working out why it happens.
+     for (auto& detail : sys::takeRefusalDetails())
+-        line += format("[%7.1f] %s\n", sys::now(), detail.c_str());
++        line += format("[%5llu.%u] %s\n", t / 10, unsigned(t % 10), detail.c_str());
+     constexpr size_t RecentLines = 3000;
+     _recentLog.push_back(line);
+     if (_recentLog.size() > RecentLines)
+@@ -327,8 +334,9 @@
+     }
+     _logPath = usual;
+     _logNameTries = 0;
+-    std::string line = format("[%7.1f] Renamed log-other.txt to log.txt, as the system let that name be made %.1f s after turning it down\n", sys::now(),
+-                              sys::now() - _logNameTurnedDownAt);
++    const auto t = tenths(sys::now()), delay = tenths(sys::now() - _logNameTurnedDownAt);
++    std::string line = format("[%5llu.%u] Renamed log-other.txt to log.txt, as the system let that name be made %llu.%u s after turning it down\n",
++                              t / 10, unsigned(t % 10), delay / 10, unsigned(delay % 10));
+     _recentLog.push_back(line);
+     _logUnwritten += line;
+ }
+diff --git a/switch/app/app_lists.cpp b/switch/app/app_lists.cpp
+--- a/switch/app/app_lists.cpp
++++ b/switch/app/app_lists.cpp
+@@ -1,4 +1,5 @@
+ #include "ui_i18n.h"
++#include "meter_server.h"
+ // The two lists: the games installed on the console, and the games in files and folders wherever they're looked for. How each comes up,
+ // what goes on it, what's done and what's hidden, and the order it's in.
+ #include "app_internal.h"
+@@ -773,6 +774,7 @@
+         file.read(at, buffer.data(), n);
+         hash.update(buffer.data(), n);
+         at += n;
++        meter_server::hashed(n);
+     }
+     std::array<u8, 32> actual{};
+     hash.finish(actual.data());
+diff --git a/switch/core/console.cpp b/switch/core/console.cpp
+--- a/switch/core/console.cpp
++++ b/switch/core/console.cpp
+@@ -262,24 +262,32 @@
+     sys::commit(path);
+ }
+
+-void clearJournal(const std::string& folder) {
+-    sys::removeFile(journalPath(folder));
+-    sys::removeFile(journalTempPath(folder));
+-    sys::commit(journalPath(folder));
+-}
+-
+-bool loadJournalFile(const std::string& path, Journal& journal) {
+-    sys::Presence there = sys::presence(path);
+-    // Not being able to tell isn't the same as there being none: taken that way, the only record of a game left half replaced was cleared away.
+-    if (there == sys::Presence::CantTell)
+-        throw ToolError(format("Couldn't check for an unfinished replacement in '%s', as the system turned the question down or gave an error", path.c_str()));
+-    if (there == sys::Presence::Missing)
+-        return false;
++// Service only: never adopt a journal from disk. Require the exact bytes
++// of the in-memory transaction, including its checksum. A draft blocks us.
++void requireCurrent(const std::string& folder, const Journal& journal) {
++    const auto path = journalPath(folder);
++    if (sys::presence(journalTempPath(folder)) != sys::Presence::Missing ||
++        sys::presence(path) != sys::Presence::There)
++        throw ToolError("HBP run2: transaction state unavailable; review required");
++    const auto expected = journal.text();
+     sys::File file(path, sys::File::Mode::Read);
+-    std::string text((size_t)file.size(), '\0');
+-    if (!text.empty())
+-        file.read(0, &text[0], text.size());
+-    return Journal::parse(text, journal);
++    if (file.size() != (i64)expected.size())
++        throw ToolError("HBP run2: transaction size changed; review required");
++    std::string actual(expected.size(), '\0');
++    file.read(0, actual.data(), actual.size());
++    if (actual != expected)
++        throw ToolError("HBP run2: transaction changed; review required");
++}
++
++void clearJournal(const std::string& folder, const Journal& journal) {
++    requireCurrent(folder, journal);
++    const auto path = journalPath(folder);
++    if (!sys::removeFile(path))
++        throw ToolError("HBP run2: transaction cleanup incomplete; review required");
++    sys::commit(path);
++    if (sys::presence(path) != sys::Presence::Missing ||
++        sys::presence(journalTempPath(folder)) != sys::Presence::Missing)
++        throw ToolError("HBP run2: transaction cleanup unconfirmed; review required");
+ }
+
+ void undoWriting(ConsoleApi& console, const Journal& journal);
+@@ -385,6 +393,12 @@
+     }
+ }
+
++void rollbackWriting(ConsoleApi& console, const Journal& journal, const std::string& folder) {
++    requireCurrent(folder, journal);
++    undoWriting(console, journal);
++    clearJournal(folder, journal);
++}
++
+ /// The game data of an NCA, as this program's own code reads it.
+ class OwnGameData : public FirmwareView {
+ public:
+@@ -579,6 +593,8 @@
+             saveJournal(_journalFolder, _journal);
+             if (readBack)
+                 _console.deleteContent(_journal.storage, _heldId);
++            else
++                _console.deletePlaceholder(_journal.storage, _journal.placeholders.back());
+         } else {
+             InstalledContent content;
+             content.id = id;
+@@ -730,7 +746,16 @@
+
+ /// Whether the firmware may be why a copy couldn't be mounted or read through it. The card turning a request down, or not answering, is no fault
+ /// of the firmware's, goes through later on, and is said as it is: said as the firmware, the job stopped for good on what was only passing.
+-static bool firmwareMayBeWhy(const std::string& message) { return !refusedBySystem(message) && message.find("(2001-0123)") == std::string::npos; }
++static bool mountPermissionDenied(const std::string& message) {
++    return carriesCode(message, [](u32 module, u32 desc) {
++        return module == 2 && desc >= 6400 && desc <= 6449;
++    });
++}
++
++static bool firmwareMayBeWhy(const std::string& message) {
++    return !mountPermissionDenied(message) && !refusedBySystem(message) &&
++           message.find("(2001-0123)") == std::string::npos;
++}
+
+ /// The ID the test copy goes by. It has nothing to do with any game, so that no game can get in the way of it.
+ constexpr u64 TestCopyId = 0x01FFFFFFFFFFF000ull;
+@@ -893,10 +918,9 @@
+         release();
+         // A failure of its own isn't a power cut: the old copy is all there, so tidy up what was written and say what went wrong.
+         try {
+-            undoWriting(console, journal);
+-            clearJournal(journalFolder);
++            rollbackWriting(console, journal, journalFolder);
+         } catch (const ToolError&) {
+-            // It'll be finished next time the program starts.
++            // Leave the journal and commit marker for explicit review.
+         }
+         throw;
+     }
+@@ -923,7 +947,7 @@
+     saveJournal(journalFolder, journal);
+
+     SwitchOutcome outcome = finishSwitch(console, journal);
+-    clearJournal(journalFolder);
++    clearJournal(journalFolder, journal);
+     if (outcome != SwitchOutcome::Switched)
+         throw ToolError("The new copy went missing before it could be swapped in, so the game stays as it was");
+     swapping.done();
+@@ -961,33 +985,33 @@
+             } catch (const DamagedFileSystem&) {
+                 throw;
+             } catch (const ToolError& e) {
++                if (mountPermissionDenied(e.what()))
++                    throw ToolError(std::string("HBP probe: FS access denied. ") + e.what());
+                 if (!firmwareMayBeWhy(e.what()))
+                     throw;
+                 throw ToolError(FirmwareRefusal + std::string(e.what()));
+             }
+-            undoWriting(_console, journal);
+-            clearJournal(_journalFolder);
+-            return;
+         } catch (const ToolError& e) {
+             // The test copy goes either way, and something that's only passing is worth one more try. A damaged file system isn't, and
+             // trying again would only write more to it.
+             sink().message(std::string("The console check didn't work: ") + e.what());
+-            try {
+-                undoWriting(_console, journal);
+-                clearJournal(_journalFolder);
+-            } catch (const ToolError&) {
+-                // It'll be finished next time the program starts.
+-            }
+-            if (attempt >= Attempts || saysFileSystemDamaged(e))
++            // Never overwrite an unresolved probe journal on a second attempt.
++            rollbackWriting(_console, journal, _journalFolder);
++            // A permission refusal is deterministic. Keep journal recovery
++            // above, but don't write another test copy for the same request.
++            if (attempt >= Attempts || saysFileSystemDamaged(e) || mountPermissionDenied(e.what()))
+                 throw;
++            continue;
+         } catch (const Cancelled&) {
+             try {
+-                undoWriting(_console, journal);
+-                clearJournal(_journalFolder);
++                rollbackWriting(_console, journal, _journalFolder);
+             } catch (const ToolError&) {
+             }
+             throw;
+         }
++        // A cleanup failure is not a transient probe error.
++        rollbackWriting(_console, journal, _journalFolder);
++        return;
+     }
+ }
+
+@@ -1049,14 +1073,12 @@
+     return recorded;
+ }
+
+-/// A journal still there now was left by a job that failed partway and couldn't tidy up after itself, as when the card stopped answering for a
+-/// moment and came back over a new link (askCard in nx_sys.cpp). A new journal would take its place, so what it says is finished first. Only
+-/// read when there's none, and if there's no telling, recover() says so and nothing is replaced.
++/// Service-only: neither a previous job nor an unconfirmed rollback may be
++/// replayed implicitly. This guard runs again before each title in a bundle.
+ void Replacer::finishLeftOver() {
+-    if (sys::presence(journalPath(_journalFolder)) == sys::Presence::Missing && sys::presence(journalTempPath(_journalFolder)) == sys::Presence::Missing)
+-        return;
+-    for (auto& note : recover())
+-        sink().message(note);
++    if (sys::presence(journalPath(_journalFolder)) != sys::Presence::Missing ||
++        sys::presence(journalTempPath(_journalFolder)) != sys::Presence::Missing)
++        throw ToolError("HBP run2: pending journal; no implicit recovery");
+ }
+
+ ReplaceResult Replacer::run(const InstalledGame& game, const TitleJob& job, const ConvertOptions& options, const Keyset& keyset, Storage installTo) {
+@@ -1084,34 +1106,10 @@
+ }
+
+ std::vector<std::string> Replacer::recover() {
+-    std::vector<std::string> done;
+-    Journal journal;
+-    bool found = loadJournalFile(journalPath(_journalFolder), journal);
+-    if (!found) {
+-        // The power may have gone between taking the old journal away and giving the new one its name.
+-        found = loadJournalFile(journalTempPath(_journalFolder), journal);
+-    }
+-    if (!found) {
+-        clearJournal(_journalFolder);
+-        return done;
+-    }
+-
+-    if (journal.phase == Journal::Phase::Switching) {
+-        SwitchOutcome outcome = finishSwitch(_console, journal);
+-        unsigned long long id = journal.applicationId;
+-        if (outcome == SwitchOutcome::Switched)
+-            done.push_back(format("Finished replacing a game that was interrupted (%016llx)", id));
+-        else if (outcome == SwitchOutcome::NewCopyGone)
+-            done.push_back(format("Couldn't finish replacing a game that was interrupted (%016llx): its new copy had gone, so the game stays as it was", id));
+-        else
+-            done.push_back(format("Couldn't finish replacing a game that was interrupted (%016llx): both its copies are gone. Install it again", id));
+-    } else {
+-        undoWriting(_console, journal);
+-        if (journal.applicationId != 0)
+-            done.push_back(format("Cleared up after a job that was interrupted (%016llx). The game itself wasn't touched", (unsigned long long)journal.applicationId));
+-    }
+-    clearJournal(_journalFolder);
+-    return done;
++    // App::replacer and the outer exception handler both call this. Only the
++    // original in-memory rollback has authority to undo its own writes.
++    finishLeftOver();
++    return {};
+ }
+
+ std::vector<MissingGame> missingFromHomeMenu(ConsoleApi& console) {
+diff --git a/switch/core/ncaout.cpp b/switch/core/ncaout.cpp
+--- a/switch/core/ncaout.cpp
++++ b/switch/core/ncaout.cpp
+@@ -1,4 +1,6 @@
+ #include "ncaout.h"
++#include "helper_budget.h"
++#include "pipe_trace.h"
+
+ #include <algorithm>
+ #include <array>
+@@ -161,7 +163,10 @@
+ void parallelFor(int threads, int count, const std::function<void(int, int)>& work) {
+     if (count <= 0)
+         return;
+-    int workers = std::min(threads, count);
++    // Declared before pool: even if a start throws, all created helpers
++    // finish and return their stack slots before reservations are returned.
++    hbp_helpers::Budget budget;
++    int workers = budget.admit(std::min(threads, count));
+     if (workers <= 1) {
+         for (int i = 0; i < count; i++)
+             work(i, 0);
+@@ -173,9 +178,11 @@
+     // The threads that help with it give way whenever the one that asked for it would.
+     std::function<bool()> giveWay = remote::giveWay();
+     auto body = [&](int worker) {
+-        if (worker > 0)
+-            remote::setGiveWay(giveWay);
+         failure.guard([&] {
++            // Fresh helpers already have an empty callback. A throwing copy
++            // of a nonempty callback must unwind through the normal join.
++            if (worker > 0 && giveWay)
++                remote::setGiveWay(giveWay);
+             while (true) {
+                 while (sys::workerShouldWait(worker) && next.load() < count && !failure.failed())
+                     sys::sleepMs(20);
+@@ -778,6 +785,7 @@
+ int compressCapacity(int length) { return length - std::max(length / 256, MinimumSaving); }
+
+ CompressedData run(const SourcePtr& image, ByteSink& payload, int blockSize, int level, int threads, Progress& progress, const std::vector<KeptRange>* kept) {
++    pipe_trace::once(pipe_trace::Begin);
+     int blocksPerBatch = std::max(threads * 32, 64) * (0x10000 / blockSize);
+     size_t capacity = (size_t)blocksPerBatch * (size_t)blockSize;
+     Planner planner(image, blockSize, kept);
+@@ -828,11 +836,12 @@
+     }, sys::workerCore(0), 1 << 20, true);
+
+     sys::Thread writing;
+-    writing.start([&] {
++    auto writeLoop = [&] {
+         failure.guard([&] {
+             Lz4Encoder encoder;
+             std::unique_ptr<u8[]> check(new u8[Lz4Encoder::MaxBlockSize]);
+             while (Batch* batch = toWrite.take()) {
++                pipe_trace::once(pipe_trace::Take, writer.position());
+                 for (size_t i = 0; i < batch->blocks.size(); i++) {
+                     const SharedBlock& block = batch->blocks[i];
+                     size_t offset = (size_t)(block.offset - batch->virtualOffset);
+@@ -856,13 +865,23 @@
+                         pieces[(size_t)block.piece] = StoredPiece{physical, compressed, compressed > 0, true, batch->hashes[i]};
+                     }
+                 }
++                pipe_trace::once(pipe_trace::Reporting, writer.position());
+                 progress.report(batch->virtualOffset + (i64)batch->bytes, writer.position());
++                pipe_trace::once(pipe_trace::Reported, writer.position());
+                 free.add(batch);
+             }
+         });
+         if (failure.failed())
+             shutDown();
+-    }, sys::workerCore(1), 1 << 20, true);
++    };
++    try {
++        writing.start(writeLoop, sys::workerCore(1), 1 << 20, true);
++    } catch (...) {
++        // No consumer can recycle a batch. Wake the reader before its destructor joins it.
++        shutDown();
++        throw;
++    }
++    pipe_trace::once(pipe_trace::Started);
+
+     failure.guard([&] {
+         while (Batch* batch = toCompress.take()) {
+@@ -883,6 +902,7 @@
+                                                                  batch->output.get() + offset, level, block.offset);
+             });
+             toWrite.add(batch);
++            pipe_trace::once(pipe_trace::Batch);
+         }
+     });
+
+@@ -893,6 +913,7 @@
+     reading.join();
+     writing.join();
+     failure.raise();
++    pipe_trace::once(pipe_trace::Joined);
+     checkStop();
+     return writer.finish(total);
+ }
+@@ -1342,6 +1363,7 @@
+ void NcaBuilder::flush() {
+     if (_chunkUsed == 0)
+         return;
++    if (_chunkUsed == ChunkSize) pipe_trace::once(pipe_trace::Chunk, _position);
+     if (_encrypted)
+         _ctr.crypt(_chunk.get(), _chunkUsed, _position, _upperIv);
+
+@@ -1364,6 +1386,7 @@
+     _written.push_back(written);
+
+     _output.write(_chunk.get(), _chunkUsed);
++    if (_chunkUsed == ChunkSize) pipe_trace::once(pipe_trace::Flushed, _position);
+     _position += (i64)_chunkUsed;
+     _chunkUsed = 0;
+ }
+diff --git a/switch/core/title.cpp b/switch/core/title.cpp
+--- a/switch/core/title.cpp
++++ b/switch/core/title.cpp
+@@ -76,6 +76,7 @@
+         r[0x36] = list[i].type;
+         r[0x37] = list[i].idOffset;
+     }
++    sha256(c, cnmt.size() - 32, c + cnmt.size() - 32);
+     return cnmt;
+ }
+
+@@ -1486,6 +1487,7 @@
+         r[0x36] = records[i].type;
+         r[0x37] = records[i].idOffset;
+     }
++    sha256(c, cnmt.size() - 32, c + cnmt.size() - 32);
+
+     NcaSections sections(1);
+     sections[0] = Sections::pfs0(buildPfs0({{Cnmt::fileName(titleId, Cnmt::MetaApplication), bytesSource(cnmt)}}), Sections::MetaHashBlockSize, true);
+diff --git a/switch/nx/nx_console.cpp b/switch/nx/nx_console.cpp
+--- a/switch/nx/nx_console.cpp
++++ b/switch/nx/nx_console.cpp
+@@ -1,5 +1,7 @@
+ // The real console: what's installed and how to read it (ns, ncm), its tickets (es), and the firmware's own way of mounting a game (fs).
+ #include "nx_console.h"
++#include "meter_server.h"
++#include "pipe_trace.h"
+
+ #include <switch.h>
+
+@@ -8,6 +10,10 @@
+
+ #include "nx_ipc.h"
+ #include "nx_path.h"
++#ifdef HBP_COMPARE_PROBE
++#include "probe_note.h"
++extern "C" void observeProbeDenial(const uint8_t*);
++#endif
+
+ namespace hbp {
+
+@@ -173,10 +179,34 @@
+     i64 _size;
+ };
+
++// One per console/job. Once an operation is ambiguous, even an outer
++// exception handler must not try it again or clear the journal.
++class PlaceholderCleanup {
++    bool uncertain = false;
++public:
++    void remove(NcmContentStorage* cs, const NcmPlaceHolderId& id) {
++        if (uncertain)
++            throw ToolError("HBP run2: placeholder cleanup pending; review required");
++        uncertain = true;
++        bool exists = false;
++        check(ncmContentStorageHasPlaceHolder(cs, &exists, &id), "Couldn't check the placeholder");
++        if (exists) {
++            if (hosversionAtLeast(3, 0, 0))
++                check(ncmContentStorageFlushPlaceHolder(cs), "Couldn't flush the placeholder");
++            check(ncmContentStorageDeletePlaceHolder(cs, &id), "Couldn't remove the placeholder");
++            check(ncmContentStorageHasPlaceHolder(cs, &exists, &id), "Couldn't confirm placeholder removal");
++            if (exists)
++                throw ToolError("HBP run2: placeholder still present; review required");
++        }
++        // A token is journaled before creation, so absence is legitimate.
++        uncertain = false;
++    }
++};
++
+ class NxWriter : public ContentWriter {
+ public:
+-    NxWriter(DirectReader& reader, NcmContentStorage* storage, Storage where, i64 size)
+-        : _reader(reader), _storage(storage), _where(where), _exact(size >= 0), _size(size >= 0 ? size : GrowBy) {
++    NxWriter(DirectReader& reader, NcmContentStorage* storage, Storage where, i64 size, PlaceholderCleanup& cleanup)
++        : _reader(reader), _storage(storage), _where(where), _exact(size >= 0), _size(size >= 0 ? size : GrowBy), _cleanup(cleanup) {
+         check(ncmContentStorageGeneratePlaceHolderId(_storage, &_placeholder), "Couldn't get room for a new copy");
+     }
+
+@@ -197,18 +227,10 @@
+             rc = ncmContentStorageCreatePlaceHolder(_storage, &unknown, &_placeholder, 0);
+         }
+         check(rc, "Couldn't get room for a new copy");
+-        _created = true;
+-    }
+-
+-    ~NxWriter() override {
+-        if (_created) {
+-            // Atmosphere's ncm flushes a placeholder before deleting it, but nothing says every version of it does, and closing one with
+-            // writes not yet flushed brings the whole console down.
+-            flushWrites();
+-            ncmContentStorageDeletePlaceHolder(_storage, &_placeholder);
+-        }
+-    }
+-
++    }
++
++    // Cleanup belongs to InstallOutput/undoWriting, not a second unchecked
++    // delete in a noexcept destructor during unwinding.
+     std::string token() const override { return toHex(_placeholder.uuid.uuid, sizeof(_placeholder.uuid.uuid)); }
+
+     void write(i64 offset, const void* data, size_t size) override {
+@@ -220,7 +242,12 @@
+         const u8* in = (const u8*)data;
+         while (size > 0) {
+             size_t n = std::min(size, Chunk);
+-            check(ncmContentStorageWritePlaceHolder(_storage, &_placeholder, (u64)offset, in, n), "Couldn't write the new copy");
++            const bool first = pipe_trace::firstWrite(); // Armed only around compressFiles, after checkConsole.
++            if (first) job_steps::append(fsdevGetDeviceFileSystem("sdmc"), job_steps::Step::WriteBegin, 0, offset, n);
++            const Result rc = ncmContentStorageWritePlaceHolder(_storage, &_placeholder, (u64)offset, in, n);
++            if (first) job_steps::record(job_steps::Step::WriteReturn, rc);
++            check(rc, "Couldn't write the new copy");
++            meter_server::wrote(n);
+             in += n;
+             offset += (i64)n;
+             size -= n;
+@@ -317,7 +344,7 @@
+     /// or the name closes that file, and closing it with writes not yet flushed brings the whole console down (2002-6454).
+     void flushWrites() {
+         if (hosversionAtLeast(3, 0, 0))
+-            ncmContentStorageFlushPlaceHolder(_storage);
++            check(ncmContentStorageFlushPlaceHolder(_storage), "Couldn't flush the new copy");
+         _unflushed = 0;
+     }
+
+@@ -326,11 +353,10 @@
+         NcmPlaceHolderId temporary;
+         check(ncmContentStorageGeneratePlaceHolderId(_storage, &temporary), "Couldn't finish writing the new copy");
+         check(ncmContentStorageCreatePlaceHolder(_storage, &content, &temporary, 0x10), "Couldn't finish writing the new copy");
+-        ncmContentStorageDeletePlaceHolder(_storage, &temporary);
++        _cleanup.remove(_storage, temporary);
+
+         flushWrites();
+         check(ncmContentStorageRegister(_storage, &content, &_placeholder), "Couldn't finish writing the new copy");
+-        _created = false;
+     }
+
+     DirectReader& _reader;
+@@ -343,7 +369,7 @@
+     i64 _total = 0;
+     i64 _end = 0;
+     i64 _unflushed = 0;
+-    bool _created = false;
++    PlaceholderCleanup& _cleanup;
+     NcmContentId _held;
+     bool _isHeld = false;
+ };
+@@ -555,15 +581,15 @@
+         return side.storageOpen && R_SUCCEEDED(ncmContentStorageGetTotalSpaceSize(&side.storage, &size)) ? size : 0;
+     }
+
+-    std::unique_ptr<ContentWriter> createContent(Storage storage, i64 size) override { return std::make_unique<NxWriter>(*_reader, contentStorage(storage), storage, size); }
++    std::unique_ptr<ContentWriter> createContent(Storage storage, i64 size) override { return std::make_unique<NxWriter>(*_reader, contentStorage(storage), storage, size, _cleanup); }
+
+     void deletePlaceholder(Storage storage, const std::string& token) override {
+         Bytes bytes;
+         NcmPlaceHolderId placeholder;
+         if (!fromHex(token, bytes) || bytes.size() != sizeof(placeholder.uuid.uuid))
+-            return;
++            throw ToolError("HBP run2: invalid placeholder token; review required");
+         memcpy(placeholder.uuid.uuid, bytes.data(), bytes.size());
+-        ncmContentStorageDeletePlaceHolder(contentStorage(storage), &placeholder);
++        _cleanup.remove(contentStorage(storage), placeholder);
+     }
+
+     bool hasContent(Storage storage, const ContentId& id) override {
+@@ -694,6 +720,7 @@
+     std::unique_ptr<FirmwareView> mountLogo(Storage storage, const ContentId& id, u64 programId) override { return mount(storage, id, programId, FsFileSystemType_Logo); }
+
+ private:
++    PlaceholderCleanup _cleanup;
+     struct Side {
+         NcmContentStorage storage;
+         NcmContentMetaDatabase database;
+@@ -924,8 +951,24 @@
+         NcmContentId content = toNcm(id);
+         char path[FS_MAX_PATH] = {};
+         check(ncmContentStorageGetPath(contentStorage(storage), path, sizeof(path), &content), "Couldn't find the new copy");
+-        FsFileSystem fs;
+-        check(fsOpenFileSystemWithId(&fs, programId, type, path, FsContentAttributes_All), "The firmware won't mount it");
++        // Our SD data copies are created without extra content attributes.
++        // Keep the original program ID, path and FS type for both probe and
++        // actual readback. Never substitute an alternate ID on failure.
++        const auto attrs = storage == Storage::Sd && type == FsFileSystemType_ContentData
++                         ? FsContentAttributes_None : FsContentAttributes_All;
++        FsFileSystem fs{};
++        const Result rc = fsOpenFileSystemWithId(&fs, programId, type, path, attrs);
++        if (R_FAILED(rc)) {
++#ifdef HBP_COMPARE_PROBE
++            if(storage==Storage::Sd && programId==probe_note::testId &&
++               type==FsFileSystemType_ContentData && attrs==FsContentAttributes_None &&
++               R_MODULE(rc)==2 && R_DESCRIPTION(rc)==6400)
++                observeProbeDenial(id.bytes);
++#endif
++            const auto what = format("FS mount [fs1] storage=%u type=%u attr=%u rc=0x%08X",
++                                     unsigned(storage), unsigned(type), unsigned(attrs), unsigned(rc));
++            check(rc, what.c_str());
++        }
+         return std::make_unique<NxView>(fs);
+     }
+
+@@ -933,11 +976,12 @@
+     void loadTickets(const Keyset& keyset) {
+         if (_ticketsLoaded)
+             return;
++        const Result openResult = smGetService(&_es, "es");
++        if (R_FAILED(openResult))
++            throw ToolError(format("HBP: cannot open es (%s, rc=0x%08X)",
++                                   codeOf(openResult).c_str(), unsigned(openResult)));
++        _esOpen = true;
+         _ticketsLoaded = true;
+-
+-        if (R_FAILED(smGetService(&_es, "es")))
+-            throw ToolError("The service that holds game tickets wouldn't start");
+-        _esOpen = true;
+
+         constexpr size_t RightsIdSize = 0x10;
+         constexpr size_t TicketCapacity = 0x400;
+diff --git a/switch/nx/nx_sys.cpp b/switch/nx/nx_sys.cpp
+--- a/switch/nx/nx_sys.cpp
++++ b/switch/nx/nx_sys.cpp
+@@ -1,9 +1,11 @@
++#include "stacks.h"
+ // The engine's view of the console: the SD card, USB drives, threads and time.
+ #include <dirent.h>
+ #include <fcntl.h>
+ #include <malloc.h>
+ #include <unwind.h>
+ #include <switch.h>
++#include "worker_trace.h"
+ #include <sys/stat.h>
+ #include <sys/statvfs.h>
+ #include <unistd.h>
+@@ -80,8 +82,8 @@
+         return false;
+     bool started = R_SUCCEEDED(threadStart(&thread));
+     if (started)
+-        threadWaitForExit(&thread);
+-    threadClose(&thread);
++        waitServiceThread(&thread);
++    closeServiceThread(&thread);
+     return started;
+ }
+
+@@ -770,7 +772,7 @@
+     return std::max<i64>(0, heap - KeptForWork);
+ }
+
+-i64 workMemory() { return fake_heap_end - fake_heap_start; }
++i64 workMemory() { return 768LL << 20; }
+
+ HeapUse heapUse(bool findLargest) {
+     HeapUse use;
+@@ -883,12 +885,15 @@
+     std::unique_ptr<Impl> impl(new Impl);
+     impl->work = std::move(work);
+     size_t aligned = (stackSize + 0xFFF) & ~(size_t)0xFFF;
+-    Result rc = threadCreate(&impl->value, [](void* argument) { ((Impl*)argument)->work(); }, impl.get(), nullptr, aligned, mostlyWaits ? WaitingPriority : WorkPriority, core >= 0 ? core : -2);
+-    if (R_FAILED(rc))
++    Result rc = createServiceThread(&impl->value, [](void* argument) { ((Impl*)argument)->work(); }, impl.get(), nullptr, aligned, mostlyWaits ? WaitingPriority : WorkPriority, core >= 0 ? core : -2);
++    if (R_FAILED(rc)) {
++        worker_trace::remember(false,rc);
+         fail(rc, format("Couldn't start a thread (%s)", codeOf(rc).c_str()));
++    }
+     rc = threadStart(&impl->value);
+     if (R_FAILED(rc)) {
+-        threadClose(&impl->value);
++        worker_trace::remember(true,rc);
++        closeServiceThread(&impl->value);
+         fail(rc, format("Couldn't start a thread (%s)", codeOf(rc).c_str()));
+     }
+     _impl = impl.release();
+@@ -897,8 +902,8 @@
+ void Thread::join() {
+     if (!_impl)
+         return;
+-    threadWaitForExit(&_impl->value);
+-    threadClose(&_impl->value);
++    waitServiceThread(&_impl->value);
++    closeServiceThread(&_impl->value);
+     delete _impl;
+     _impl = nullptr;
+ }
+@@ -922,21 +927,3 @@
+ bool workerShouldWait(int worker) { return !g_inForeground && worker != 0 && workerCore(worker) == SystemCore; }
+
+ }  // namespace hbp::sys
+-
+-// Every allocation goes through here, as it would anyway, so that when there's no room the log can say how much was asked for and where.
+-void* operator new(size_t size) {
+-    for (;;) {
+-        if (void* piece = malloc(size ? size : 1))
+-            return piece;
+-        hbp::sys::noteRefusalForLog(size);
+-        std::new_handler handler = std::get_new_handler();
+-        if (!handler)
+-            throw std::bad_alloc();
+-        handler();
+-    }
+-}
+-void* operator new[](size_t size) { return ::operator new(size); }
+-void operator delete(void* piece) noexcept { free(piece); }
+-void operator delete[](void* piece) noexcept { free(piece); }
+-void operator delete(void* piece, size_t) noexcept { free(piece); }
+-void operator delete[](void* piece, size_t) noexcept { free(piece); }

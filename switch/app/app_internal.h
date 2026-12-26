@@ -5,6 +5,7 @@
 #include <cstring>
 
 #include "app.h"
+#include "ui_i18n.h"
 #include "../core/cardcheck.h"
 
 namespace hbp {
@@ -16,11 +17,9 @@ CardCheckSizes cardCheckSizes();
 /// About how long something takes, in words for a question before it starts.
 inline std::string aboutHowLong(double seconds) {
     int minutes = std::max(1, (int)(seconds / 60 + 0.5));
-    if (minutes == 1)
-        return "a minute";
     if (minutes < 60)
-        return format("%d minutes", minutes);
-    return format("%d h %d min", minutes / 60, minutes % 60);
+        return uiFormat(TextId::m_d_min, {{"arg1", uiArg(minutes)}});
+    return uiFormat(TextId::m_d_h_d_min, {{"arg1", uiArg(minutes / 60)}, {"arg2", uiArg(minutes % 60)}});
 }
 
 const int MinSavingChoices[] = {0, 5, 10, 15, 20, 25, 30, 40, 50};
@@ -91,7 +90,10 @@ inline std::string withCommas(long long value) {
     }
     return out;
 }
-inline std::string itemsWord(long long items) { return items == 1 ? std::string("1 item") : withCommas(items) + " items"; }
+inline std::string itemsWord(long long items) {
+    return uiFormat(uiCountForm(items, TextId::m_inside_item_count_one, TextId::m_inside_item_count_other),
+                    {{"count", uiArg(withCommas(items))}});
+}
 // Look inside: rows of what's in a folder, lines of text beside them, and on the whole screen, and where a picture has to fit in each.
 constexpr int InsideItemH = 46;
 constexpr int InsideListTop = 132;
@@ -179,7 +181,7 @@ inline std::string joined(const std::vector<std::string>& parts, const char* sep
 inline std::string someNames(const std::vector<std::string>& names, size_t shown) {
     std::string text = joined(std::vector<std::string>(names.begin(), names.begin() + (long)std::min(names.size(), shown)), ", ");
     if (names.size() > shown)
-        text += format(" and %d more", (int)(names.size() - shown));
+        text += " " + uiFormat(TextId::m_and_d_more, {{"count", uiArg(names.size() - shown)}});
     return text;
 }
 
@@ -206,8 +208,9 @@ std::string withNextStep(const std::string& failure);
 /// What went wrong in a few plain words, for the list, where a failure as it's said, with its files, offsets and codes, doesn't tell people
 /// much. The failure itself is under About this game. The same sentences as the PC's (Help.PlainReason).
 std::string plainReason(const std::string& failure);
-/// What plainReason says when it has no plainer words for a failure.
-extern const char* const NoPlainReason;
+/// Raw diagnostics are classified before translating. Count means no known explanation.
+TextId plainReasonId(const std::string& failure);
+std::string plainReasonOrRaw(const std::string& failure);
 
 /// What a game file says while a file in the NSP folder wasn't read, as the card turned it down.
 constexpr const char* FileNotRead = "A file wasn't read. Refresh the list in the + menu";
@@ -241,9 +244,15 @@ inline std::string makerOf(const TitleJob& job) {
 }
 
 /// A few lines on what people most often need to know, each with where to read the rest.
+struct HelpText {
+    TextId id;
+    constexpr HelpText(TextId message) : id(message) {}
+    const char* c_str() const { return uiText(id); }
+    operator std::string() const { return c_str(); }
+};
 struct HelpTopic {
-    const char* title;
-    const char* text;
+    HelpText title;
+    HelpText text;
     const char* anchor;
 };
 extern const HelpTopic HelpTopics[];

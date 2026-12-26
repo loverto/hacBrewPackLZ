@@ -1,3 +1,4 @@
+#include "ui_i18n.h"
 // The work: analyzing what each game would gain, and compressing, installing, extracting, checking and removing games, with how far
 // along it all is.
 #include "app_internal.h"
@@ -89,7 +90,7 @@ private:
     int _openFile = -1;
 };
 
-const char* const NotEnoughMemory = "There isn't enough memory for this one";
+const char* notEnoughMemory() { return uiText(TextId::m_there_isn_t_enough_memory_for_this_one); }
 const char* const Unexpected = "Something unexpected went wrong: ";
 
 /// What the heap was like the last time memory ran out, as it ran out, before anything was let go. The handler that takes it can't allocate.
@@ -118,13 +119,13 @@ std::string App::memoryNote() {
         sys::Lock lock(_mutex);
         label = _jobLabel;
     }
-    std::string note = "Memory ran out";
+    std::string note = uiText(TextId::m_memory_ran_out);
     if (!label.empty())
         note += " during \"" + label + "\"";
     // Ran out of more than once, it's the last time that's said.
     if (g_ranOutTimes.exchange(0) > 0)
-        note += format(", with %s in use and %s free", formatSize(g_ranOutInUse).c_str(), formatSize(g_ranOutFree).c_str());
-    note += format("; then %s in use, %s free, %s of it in one piece", formatSize(after.inUse).c_str(), formatSize(after.free).c_str(), formatSize(after.largestPiece).c_str());
+        note += uiFormat(TextId::m_with_s_in_use_and_s_free, {{"arg1", uiArg(formatSize(g_ranOutInUse).c_str())} , {"arg2", uiArg(formatSize(g_ranOutFree).c_str())}});
+    note += uiFormat(TextId::m_then_s_in_use_s_free_s_of_it_in_one_piece, {{"arg1", uiArg(formatSize(after.inUse).c_str())} , {"arg2", uiArg(formatSize(after.free).c_str())} , {"arg3", uiArg(formatSize(after.largestPiece).c_str())}});
     if (std::string where = sys::refusedAllocations(); !where.empty())
         note += "; " + where;
     return note;
@@ -157,13 +158,13 @@ std::unique_ptr<App::LoadedGame> App::loadGame(u64 application) {
     for (auto& problem : loaded->set->problems)
         logLine(problem.message);
     if (loaded->set->jobs.empty())
-        throw ToolError(loaded->set->problems.empty() ? std::string("This game holds nothing that can be rebuilt") : loaded->set->problems[0].message);
+        throw ToolError(loaded->set->problems.empty() ? std::string(uiText(TextId::m_this_game_holds_nothing_that_can_be_rebuilt)) : loaded->set->problems[0].message);
 
     // DLC that can't be read can stay as it is, but there's no saying anything about a game without the game itself.
     bool hasBase = std::any_of(loaded->game.metas.begin(), loaded->game.metas.end(), [](const InstalledMeta& meta) { return meta.key.type == Cnmt::MetaApplication; });
     bool baseLoaded = std::any_of(loaded->set->jobs.begin(), loaded->set->jobs.end(), [](const TitleJob& job) { return job.isBaseGame(); });
     if (hasBase && !baseLoaded)
-        throw ToolError(loaded->set->problems.empty() ? std::string("Its base game can't be read") : loaded->set->problems[0].message);
+        throw ToolError(loaded->set->problems.empty() ? std::string(uiText(TextId::m_its_base_game_can_t_be_read)) : loaded->set->problems[0].message);
     return loaded;
 }
 
@@ -476,7 +477,7 @@ void App::workOutOne(const std::string& key, bool measuring, int& tab) {
         mayWorkNextTime = failure.find("Couldn't read") != std::string::npos || failure.find("being looked through") != std::string::npos || wantsKeys(failure);
         logLine(copy.name + ": " + failure);
     } catch (const std::bad_alloc&) {
-        failure = NotEnoughMemory;
+        failure = notEnoughMemory();
         mayWorkNextTime = true;
         logLine(copy.name + ": " + failure);
         if (std::string note = memoryNote(); !note.empty())
@@ -606,7 +607,7 @@ void App::firstLooksWhileMeasuring() {
             app._dirty = true;
         }
     } restore{*this, shown};
-    logLine("Measuring " + shown.title + " waits for " + (keys.size() == 1 ? std::string("a first look") : format("%d first looks", (int)keys.size())));
+    logLine("Measuring " + shown.title + " waits for " + (keys.size() == 1 ? std::string("a first look") : uiFormat(TextId::m_d_first_looks, {{"arg1", uiArg((int)keys.size())}})));
     int tab = -1;
     for (auto& key : keys) {
         checkStop();
@@ -661,7 +662,7 @@ void App::needRoomIn(const std::string& folder, i64 output, i64 copy) {
     if (!sys::isDirectory(folder))
         throw ToolError("The folder " + folder + " can't be reached. If it's on a USB drive, is the drive plugged in?");
     if (output >= sys::largestFile(folder))
-        throw ToolError(format("It comes to %s, and %s can't hold a file that large. FAT32 stops at 4 GB, so exFAT or NTFS is what it takes", formatSize(output).c_str(), folder.c_str()));
+        throw ToolError(uiFormat(TextId::m_it_comes_to_s_and_s_can_t_hold_a_file_that_large_fat32_stops_a, {{"arg1", uiArg(formatSize(output).c_str())} , {"arg2", uiArg(folder.c_str())}}));
     i64 total = cardSizeFor(folder), keep = roomToKeepOn(total);
     i64 needed = output + copy + keep;
     i64 free = sys::freeSpace(folder);
@@ -757,7 +758,7 @@ App::RoomPlan App::planRoom() {
             item.peak = output;
             item.copy = temporaryCopy(*row);
             if (goesOnConsole(*row)) {
-                bool toConsole = row->tab == TabInstalled ? row->storage == Storage::Nand : _settings.installToConsole || _consoleOnce;
+                bool toConsole = row->tab == TabInstalled || row->isHandoff() ? row->storage == Storage::Nand : _settings.installToConsole || _consoleOnce;
                 item.pool = toConsole ? "Console" : "SD";
                 item.change = (row->tab == TabInstalled ? row->now : 0) - output;
                 if (row->tab != TabInstalled && row->extracted.empty() && _settings.deleteInstalled && !toConsole && poolOf(row->mainFile) == "SD")
@@ -766,7 +767,7 @@ App::RoomPlan App::planRoom() {
                 item.pool = poolOf(folder);
                 item.change = -output;
                 if (output >= sys::largestFile(folder))
-                    item.tooLarge = format("%s can't hold a file of %s", folder.c_str(), formatSize(output).c_str());
+                    item.tooLarge = uiFormat(TextId::m_s_can_t_hold_a_file_of_s, {{"arg1", uiArg(folder.c_str())} , {"arg2", uiArg(formatSize(output).c_str())}});
             }
             items.push_back(std::move(item));
         }
@@ -844,10 +845,14 @@ App::RoomPlan App::planRoom() {
         }
         plan.mostNeeded = std::max(plan.mostNeeded, missing);
         plan.countsCopy = plan.countsCopy || (where == "SD" && items[i].copy > 0);
-        if (!items[i].tooLarge.empty())
+        if (!items[i].tooLarge.empty()) {
+            plan.limit = RoomPlan::Limit::FileSize;
             plan.reason = items[i].tooLarge;
-        else if (plan.reason.empty())
-            plan.reason = where == "Console" ? "the console" : where == "SD" ? "the SD card" : "the USB drive";
+        } else if (plan.limit == RoomPlan::Limit::None) {
+            plan.limit = where == "Console" ? RoomPlan::Limit::Console : where == "SD" ? RoomPlan::Limit::Sd : RoomPlan::Limit::Usb;
+            plan.reason = uiText(plan.limit == RoomPlan::Limit::Console ? TextId::m_the_console
+                                 : plan.limit == RoomPlan::Limit::Sd ? TextId::m_the_sd_card_1c12bd0 : TextId::m_the_usb_drive);
+        }
     }
     return plan;
 }
@@ -916,7 +921,7 @@ void App::workPlannedFor(const Row& row, JobKind kind, i64 (&planned)[2]) const 
 void App::prepareJob(const std::vector<std::string>& keys, JobKind kind) {
     sys::Lock lock(_mutex);
     _results.clear();
-    _resultsEmptyTitle = "Nothing was changed";
+    _resultsEmptyTitle = uiText(TextId::m_nothing_was_changed);
     _jobKeys = keys;
     _freeBefore[0] = _freeSd;
     _freeBefore[1] = _freeNand;
@@ -994,7 +999,7 @@ void App::startGame(const Row& row, const std::vector<const char*>& steps) {
         _jobDetail = row.detail;
         _jobIcon = iconForJob(row);
         _jobTile = row.tile;
-        _jobLabel = "Getting ready";
+        _jobLabel = uiText(TextId::m_getting_ready);
         _jobFilesDone = _jobFilesTotal = 0;
         _jobDone = _jobTotal = 0;
         _jobRate = 0;
@@ -1134,7 +1139,7 @@ static const char* const DamagedDataAdvice =
 static const char* damageAdvice(const ToolError& e) { return dynamic_cast<const DamagedData*>(&e) ? DamagedDataAdvice : DamagedAdvice; }
 
 /// How a job stopped by either is headed.
-static const char* damageTitle(bool data) { return data ? "Stopped: data came back damaged" : "Stopped: a damaged file system"; }
+static const char* damageTitle(bool data) { return data ? "Stopped: data came back damaged" : uiText(TextId::m_stopped_a_damaged_file_system); }
 
 // -------------------------------------------------------------------------------------------------------------------
 // Compressing and installing
@@ -1153,7 +1158,7 @@ InstalledGame App::whatsInstalled(u64 application, u32 versionComing, bool whole
     for (auto& meta : game.metas) {
         bool sameTitle = wholeGame ? meta.key.type != Cnmt::MetaAddOnContent : meta.key.id == titleId;
         if (sameTitle && meta.key.version > versionComing)
-            throw ToolError(format("A newer version of this is already installed (v%u, and this file is v%u)", meta.key.version, versionComing));
+            throw ToolError(uiFormat(TextId::m_a_newer_version_of_this_is_already_installed_v_u_and_this_file, {{"arg1", uiArg(meta.key.version)} , {"arg2", uiArg(versionComing)}}));
     }
     return game;
 }
@@ -1185,7 +1190,7 @@ bool App::consoleReadsWhatsMade(const std::vector<std::string>& keys) {
         for (auto& key : keys) {
             Row* found = findLocked(key);
             if (found && goesOnConsole(*found))
-                needed.insert(found->tab == TabInstalled ? found->storage : installTarget());
+                needed.insert(found->tab == TabInstalled || found->isHandoff() ? found->storage : installTarget());
         }
     }
     for (Storage storage : needed) {
@@ -1193,16 +1198,16 @@ bool App::consoleReadsWhatsMade(const std::vector<std::string>& keys) {
             continue;
         try {
             if (const char* test = getenv("HBP_TEST_PROBLEM"); test && std::string(test) == "damaged check")
-                throw DamagedFileSystem("Couldn't finish writing the new copy (2002-4690)");
+                throw DamagedFileSystem(uiText(TextId::m_couldn_t_finish_writing_the_new_copy_2002_4690));
             replacer().checkConsole(storage, convertOptions(), _keyset);
             _consoleChecked.insert(storage);
-            logLine(format("This console reads compressed games from %s", storageName(storage)));
+            logLine(uiFormat(TextId::m_this_console_reads_compressed_games_from_s, {{"arg1", uiArg(storageName(storage))}}));
         } catch (const Cancelled&) {
-            finishJob("Stopped", "Nothing was changed.");
+            finishJob(uiText(TextId::m_stopped), uiText(TextId::m_nothing_was_changed_54ca546));
             return false;
         } catch (const ToolError& e) {
             logLine(e.what());
-            finishJob("Nothing was changed", e.what(), saysFileSystemDamaged(e) ? damageAdvice(e) : "");
+            finishJob(uiText(TextId::m_nothing_was_changed), e.what(), saysFileSystemDamaged(e) ? damageAdvice(e) : "");
             return false;
         }
     }
@@ -1216,7 +1221,7 @@ std::string App::batteryTooLow() {
     int battery = _platform.batteryPercent();
     if (battery < 0 || battery >= StopBelow || _platform.isCharging())
         return "";
-    return format("The battery got down to %d%%, so it stopped before the next game. Plug the console in to carry on.", battery);
+    return uiFormat(TextId::m_battery_stopped_before_next, {{"percent", uiArg(battery)}});
 }
 
 void App::compress(const std::vector<std::string>& keys) {
@@ -1268,12 +1273,28 @@ void App::compress(const std::vector<std::string>& keys) {
                 throw ToolError("Couldn't write 'sdmc:/switch/hacBrewPackLZ/temp/game.nca' (2002-0002), for the tests");
             // And one where the system says the card's file system is damaged, as it said to someone whose card was failing.
             if (const char* test = getenv("HBP_TEST_PROBLEM"); test && std::string(test) == "damaged")
-                throw ToolError("Couldn't finish writing the new copy (2002-4690)");
+                throw ToolError(uiText(TextId::m_couldn_t_finish_writing_the_new_copy_2002_4690));
             // And one where what was just written comes back different, as a failing card gives it back (DamagedData).
             if (const char* test = getenv("HBP_TEST_PROBLEM"); test && std::string(test) == "damaged data")
                 throw DamagedData("What was written to the SD card doesn't read back the same. The card may be failing");
+            if(copy.handoffBundle) checkBundleHandoff(copy,true);
+            if (copy.handoffRequest) {
+                // The card may have changed while the confirmation was open.
+                verifyHandoffPayload(copy.updateFile, *copy.handoffRequest);
+                checkHandoffJob(copy);
+            }
             compressOne(copy, result, leftOut);
-            if (!leftOut && copy.tab != TabInstalled && copy.extracted.empty() && goesOnConsole(copy))
+            if (!leftOut && copy.isHandoff()) {
+                try {
+                    if(copy.handoffBundle) finishBundleHandoff(copy);
+                    else finishHandoff(copy);
+                } catch (const std::exception& e) {
+                    // The game transaction already succeeded. Report the receipt separately, retaining the payload.
+                    result.message = uiFormat(TextId::m_handoff_receipt_error, {{"reason", uiArg(e.what())}});
+                    logLine(result.message);
+                }
+            }
+            if (!leftOut && !copy.isHandoff() && copy.tab != TabInstalled && copy.extracted.empty() && goesOnConsole(copy))
                 installed.push_back(copy.key);
         } catch (const Cancelled&) {
             stopped = true;
@@ -1287,7 +1308,7 @@ void App::compress(const std::vector<std::string>& keys) {
             logLine(copy.name + ": " + result.message);
         } catch (const std::bad_alloc&) {
             state = RowState::Failed;
-            result.message = _memoryLimited ? "There isn't enough memory for this one here. Hold R while starting a game to open this app with all the memory there is" : NotEnoughMemory;
+            result.message = _memoryLimited ? uiText(TextId::m_there_isn_t_enough_memory_for_this_one_here_hold_r_while_start) : notEnoughMemory();
             logLine(copy.name + ": " + result.message);
             if (std::string note = memoryNote(); !note.empty())
                 logLine(note);
@@ -1352,11 +1373,12 @@ void App::compress(const std::vector<std::string>& keys) {
                 // Saved in one file with its DLC, or with the other DLC of a game that isn't there, a file found damaged would only be written
                 // and thrown away again each time this opens, so that's remembered. So is the file of a DLC with none of its own, made with
                 // the setting off. Trouble with the card, the room, memory or a PC may go another way next time.
-                std::string plain = plainReason(result.message);
+                const auto reason = plainReasonId(result.message);
                 bool oneFile = _settings.dlcInGameFile && !found->dlcFiles.empty();
                 bool dlcApart = !_settings.dlcInGameFile && !found->dlcWithoutFile.empty();
                 if (found->tab == TabFiles && (oneFile || dlcApart) && !goesOnConsole(copy) &&
-                    (plain.rfind("A DLC is damaged", 0) == 0 || plain == "Damaged: dump or download it again.")) {
+                    (reason == TextId::m_a_dlc_is_damaged_get_it_again_or_turn_off_game_and_dlc_in_one ||
+                     reason == TextId::m_damaged_dump_or_download_it_again)) {
                     _cache[oneFile ? cacheKey(*found) + OneFileFailure : dlcFailureKeyLocked(*found)] = RememberedFailure + result.message;
                     saveCacheSoonLocked();
                 }
@@ -1368,7 +1390,7 @@ void App::compress(const std::vector<std::string>& keys) {
                 found->byHand = true;
                 // Done by the job, it isn't ticked again when the ticks from before doing just this game are put back.
                 _savedTicks.erase(found->key);
-                found->notes.push_back("An NSP of it, compressed, has been saved in " + nspFolder() + ". It's on Game files to install");
+                found->notes.push_back("An NSP of it, compressed, has been saved in " + nspFolder() + uiText(TextId::m_it_s_on_game_files_to_install));
             } else if (state == RowState::Done) {
                 found->ticked = false;
                 found->byHand = false;
@@ -1387,11 +1409,11 @@ void App::compress(const std::vector<std::string>& keys) {
         if (!stopped) {
             result.state = leftOut ? RowState::Ready : state;
             if (leftOut)
-                result.outcome = "Left out";
+                result.outcome = uiText(TextId::m_left_out);
             else if (state == RowState::Done)
-                result.outcome = frees || goesOnConsole(copy) ? format("Now %s", formatSize(result.after).c_str()) : format("Saved as %s", formatSize(result.after).c_str());
+                result.outcome = frees || goesOnConsole(copy) ? uiFormat(TextId::m_now_s, {{"arg1", uiArg(formatSize(result.after).c_str())}}) : uiFormat(TextId::m_saved_as_s, {{"arg1", uiArg(formatSize(result.after).c_str())}});
             else
-                result.outcome = partly ? "Partly done" : "Not changed";
+                result.outcome = partly ? uiText(TextId::m_partly_done) : uiText(TextId::m_not_changed);
             _results.push_back(result);
             endGameLocked();
         }
@@ -1439,7 +1461,7 @@ void App::compress(const std::vector<std::string>& keys) {
         updateFreeSpace();
     } catch (const ToolError&) {
     }
-    finishJob(damaged ? damageTitle(damagedData) : stopped ? "Stopped" : anyFailed ? "Finished, with problems" : "Finished", detail);
+    finishJob(damaged ? damageTitle(damagedData) : stopped ? uiText(TextId::m_stopped) : anyFailed ? uiText(TextId::m_finished_with_problems) : uiText(TextId::m_finished), detail);
 }
 
 /// How it went, in a sentence.
@@ -1460,14 +1482,14 @@ std::string App::compressSummary(double seconds) {
         }
         freed = _jobFreed;
     }
-    std::string detail = finished == 1 ? format("1 game %s", verbed()) : format("%d games %s", finished, verbed());
+    std::string detail = finished == 1 ? uiFormat(TextId::m_1_game_s, {{"arg1", uiArg(verbed())}}) : uiFormat(TextId::m_d_games_s, {{"arg1", uiArg(finished)} , {"arg2", uiArg(verbed())}});
     // Each says why on its own line: below the minimum, or nothing to gain at all.
     if (left > 0)
         detail += notWorthIt == left ? format(", %d left out as not worth it", left) : format(", %d left as %s", left, left == 1 ? "it was" : "they were");
     if (failed > 0)
-        detail += format(", %d couldn't be done", failed);
+        detail += uiFormat(TextId::m_d_couldn_t_be_done, {{"arg1", uiArg(failed)}});
     if (freed > 0)
-        detail += format(". %s freed", formatSize(freed).c_str());
+        detail += uiFormat(TextId::m_s_freed, {{"arg1", uiArg(formatSize(freed).c_str())}});
     detail += format(" in %s.", formatElapsed(seconds).c_str());
     return detail;
 }
@@ -1477,8 +1499,7 @@ std::string App::compressSummary(double seconds) {
 bool App::measureBeforeAnything(const Row& row, ResultLine& result) {
     ConvertOptions options = convertOptions();
     SizeEstimate estimate = measureRow(row);
-    logLine(format("Measured %s: %s now, %s after, give or take %s", row.name.c_str(), formatSize(estimate.inputBytes).c_str(), formatSize(estimate.outputBytes).c_str(),
-                   formatSize(estimate.marginBytes).c_str()));
+    logLine(uiFormat(TextId::m_measured_s_s_now_s_after_give_or_take_s, {{"arg1", uiArg(row.name.c_str())} , {"arg2", uiArg(formatSize(estimate.inputBytes).c_str())} , {"arg3", uiArg(formatSize(estimate.outputBytes).c_str())} , {"arg4", uiArg(formatSize(estimate.marginBytes).c_str())}}));
     Row judged = row;
     judged.state = RowState::Ready;
     judged.hasEstimate = true;
@@ -1605,10 +1626,10 @@ static std::string freeOutputPath(const std::string& folder, const std::string& 
             case sys::Presence::There:
                 break;
             case sys::Presence::CantTell:
-                throw ToolError("Couldn't tell whether '" + path + "' is there already, so nothing was saved over it. Try again in a moment");
+                throw ToolError(uiText(TextId::m_couldn_t_tell_whether) + path + uiText(TextId::m_is_there_already_so_nothing_was_saved_over_it_try_again_in_a_m));
         }
     }
-    throw ToolError(format("%s has %d files called '%s' already, with a number after it. Delete some, or choose another NSP folder", folder.c_str(), MostCopies, stem.c_str()));
+    throw ToolError(uiFormat(TextId::m_s_has_d_files_called_s_already_with_a_number_after_it_delete_s, {{"arg1", uiArg(folder.c_str())} , {"arg2", uiArg(MostCopies)} , {"arg3", uiArg(stem.c_str())}}));
 }
 
 void App::compressInstalled(const Row& row, const SizeEstimate& estimate, const ConvertOptions& options, ResultLine& result) {
@@ -1695,12 +1716,13 @@ void App::buildExtracted(const Row& row, const SizeEstimate& estimate, const Con
 void App::compressFiles(const Row& row, const SizeEstimate& estimate, const ConvertOptions& options, ResultLine& result) {
     OpenedJobs opened = openJobs(row);
     bool installing = goesOnConsole(row);
+    const Storage target = row.isHandoff() ? row.storage : installTarget();
     std::string folder = nspFolder();
     // A temporary copy of a solid NSZ goes on the SD card, beside the new copy if that's where it goes too.
     i64 copy = temporaryCopy(row);
-    bool besideIt = installing ? installTarget() == Storage::Sd : onTheSdCard(folder);
+    bool besideIt = installing ? target == Storage::Sd : onTheSdCard(folder);
     if (installing)
-        needRoom(installTarget(), estimate.outputBytes, besideIt ? copy : 0);
+        needRoom(target, estimate.outputBytes, besideIt ? copy : 0);
     else
         needRoomIn(folder, savingNeeds(row, estimate), besideIt ? copy : 0);
     if (copy > 0 && !besideIt)
@@ -1713,7 +1735,7 @@ void App::compressFiles(const Row& row, const SizeEstimate& estimate, const Conv
         checkStop();
         u32 version = job->update ? job->update->meta.version : job->main->meta.version;
         InstalledGame game = whatsInstalled(row.application, version, job->isBaseGame(), job->main->meta.titleId);
-        result.after += replacer().run(game, *job, options, _keyset, installTarget()).after;
+        result.after += replacer().run(game, *job, options, _keyset, target).after;
         _rescanInstalled = true;
     }
 }
@@ -1978,12 +2000,11 @@ void App::offerToDeleteInstalled() {
         return;
     bool one = paths.size() == 1;
     auto dialog = std::make_unique<Dialog>();
-    dialog->title = one ? "Delete the installed file?" : format("Delete the %d installed files?", (int)paths.size());
-    dialog->paragraphs.push_back(format("%s %s, and %s installed now, so deleting %s frees that room.", one ? "It takes" : "They take", formatSize(bytes).c_str(),
-                                        one ? "its game is" : "their games are", one ? "it" : "them"));
+    dialog->title = one ? uiText(TextId::m_delete_the_installed_file) : uiFormat(TextId::m_delete_the_d_installed_files, {{"arg1", uiArg((int)paths.size())}});
+    dialog->paragraphs.push_back(uiFormat(TextId::m_dialog_delete_installed_source, {{"size", uiArg(formatSize(bytes))}}));
     if (original)
-        dialog->paragraphs.push_back("A later update may need the original game: keep its file.");
-    dialog->paragraphs.push_back("Once a file is installed, in Settings, can do this by itself.");
+        dialog->paragraphs.push_back(uiText(TextId::m_keep_original_for_later_updates));
+    dialog->paragraphs.push_back(uiText(TextId::m_once_a_file_is_installed_in_settings_can_do_this_by_itself));
     auto remove = [this, installed](bool always) {
         if (always) {
             _settings.deleteInstalled = true;
@@ -1999,9 +2020,9 @@ void App::offerToDeleteInstalled() {
         _resultsDetail = detail;
         _dirty = true;
     };
-    dialog->choices.push_back({one ? "Delete it" : "Delete them", [remove] { remove(false); }});
-    dialog->choices.push_back({"Always delete", [remove] { remove(true); }});
-    dialog->choices.push_back({one ? "Keep it" : "Keep them", nullptr});
+    dialog->choices.push_back({one ? uiText(TextId::m_delete_it) : uiText(TextId::m_delete_them), [remove] { remove(false); }});
+    dialog->choices.push_back({uiText(TextId::m_always_delete), [remove] { remove(true); }});
+    dialog->choices.push_back({one ? uiText(TextId::m_keep_it) : uiText(TextId::m_keep_them), nullptr});
     dialog->cancelChoice = 2;
     // It comes up over what came of it, where A goes back to the list, so A out of habit keeps them.
     dialog->focus = 2;
@@ -2071,7 +2092,7 @@ void App::workThrough(const std::vector<std::string>& keys, const char* whenItFa
         } catch (const std::bad_alloc&) {
             if (std::string note = memoryNote(); !note.empty())
                 logLine(note);
-            fail(NotEnoughMemory);
+            fail(notEnoughMemory());
         } catch (const std::exception& e) {
             fail(std::string(Unexpected) + e.what());
         }
@@ -2082,7 +2103,7 @@ void App::workThrough(const std::vector<std::string>& keys, const char* whenItFa
         endGameLocked();
     }
     std::string detail = summary(failed, sys::now() - started);
-    finishJob(damaged ? damageTitle(damagedData) : stopped ? "Stopped" : failed > 0 ? "Finished, with problems" : "Finished",
+    finishJob(damaged ? damageTitle(damagedData) : stopped ? uiText(TextId::m_stopped) : failed > 0 ? uiText(TextId::m_finished_with_problems) : uiText(TextId::m_finished),
               lowBattery.empty() ? detail : lowBattery + " " + detail);
 }
 
@@ -2106,7 +2127,7 @@ void App::forEachTitle(const Row& row, const std::function<void(const TitleJob&,
 
 void App::extract(const std::vector<std::string>& keys) {
     std::string output = extractFolder();
-    workThrough(keys, "Not extracted", [&](const Row& row, ResultLine& result) {
+    workThrough(keys, uiText(TextId::m_not_extracted), [&](const Row& row, ResultLine& result) {
         sys::makeDirectories(output);
         if (!sys::isDirectory(output))
             throw ToolError("The folder " + output + " can't be reached. If it's on a USB drive, is the drive plugged in?");
@@ -2120,7 +2141,7 @@ void App::extract(const std::vector<std::string>& keys) {
             // There's no use in doing it again over what's there, and half a game left behind would look like a whole one on the list.
             std::string folder = extractedFolderOf(job, set, output);
             if (ExtractedGame::isOne(folder))
-                throw ToolError("It's already in " + folder + ". To extract it again, delete it from Game files first: if it's done, it's under Done on that list");
+                throw ToolError("It's already in " + folder + uiText(TextId::m_to_extract_it_again_delete_it_from_game_files_first_if_it_s_do));
             // Whatever's left of a folder that isn't a whole game is no use to anyone.
             sys::removeTree(folder);
             try {
@@ -2130,7 +2151,7 @@ void App::extract(const std::vector<std::string>& keys) {
                 throw;
             }
         });
-        result.outcome = format("%s extracted", formatSize(bytes).c_str());
+        result.outcome = uiFormat(TextId::m_s_extracted, {{"arg1", uiArg(formatSize(bytes).c_str())}});
         result.after = bytes;
         // Done by the job, the folder it's made comes onto Game files unticked, and isn't ticked by itself.
         Row folder;
@@ -2139,19 +2160,19 @@ void App::extract(const std::vector<std::string>& keys) {
         folder.extracted = output;
         sys::Lock lock(_mutex);
         _heldTicks[gameOf(folder)] = HeldTick{false, true, false, false, false};
-    }, [&](int, double seconds) { return format("Extracted to %s, in %s.", output.c_str(), formatElapsed(seconds).c_str()); }, true);
+    }, [&](int, double seconds) { return uiFormat(TextId::m_extracted_to_s_in_s, {{"arg1", uiArg(output.c_str())} , {"arg2", uiArg(formatElapsed(seconds).c_str())}}); }, true);
     closeOpenJob();
     forgetFileScan();
 }
 
 void App::check(const std::vector<std::string>& keys) {
     std::string temp = _platform.dataFolder() + "/temp";
-    workThrough(keys, "There's a problem", [&](const Row& row, ResultLine& result) {
+    workThrough(keys, uiText(TextId::m_there_s_a_problem), [&](const Row& row, ResultLine& result) {
         sys::makeDirectories(temp);
         forEachTitle(row, [&](const TitleJob& job, const TitleSet&) { checkTitle(job, temp); });
-        result.outcome = "It's whole";
+        result.outcome = uiText(TextId::m_it_s_whole);
     }, [&](int failed, double seconds) {
-        std::string what = failed == 0 ? "Every game read back as it should" : failed == 1 ? "One game didn't read back as it should" : format("%d games didn't read back as they should", failed);
+        std::string what = failed == 0 ? uiText(TextId::m_every_game_read_back_as_it_should) : failed == 1 ? uiText(TextId::m_one_game_didn_t_read_back_as_it_should) : uiFormat(TextId::m_d_games_didn_t_read_back_as_they_should, {{"arg1", uiArg(failed)}});
         return format("%s, in %s.", what.c_str(), formatElapsed(seconds).c_str());
     });
     closeOpenJob();
@@ -2230,7 +2251,7 @@ void App::rename(const std::vector<std::string>& keys) {
             name = copyNameLocked(row);
         }
         if (name.empty()) {
-            result.outcome = "Has its name already";
+            result.outcome = uiText(TextId::m_rename_already_named);
             return;
         }
         sink().progress("Renaming it", 0, 1, 0);
@@ -2248,13 +2269,13 @@ void App::rename(const std::vector<std::string>& keys) {
             sys::Presence there = sys::presence(candidate);
             if (there == sys::Presence::CantTell) {
                 logLine(row.name + ": the card wouldn't say whether " + candidate + " is there already");
-                throw ToolError("The SD card was busy. Try again.");
+                throw ToolError(uiText(TextId::m_the_sd_card_was_busy_try_again));
             }
             if (there == sys::Presence::Missing)
                 to = candidate;
         }
         if (to.empty()) {
-            result.outcome = "Has its name already";
+            result.outcome = uiText(TextId::m_rename_already_named);
             return;
         }
         try {
@@ -2268,12 +2289,12 @@ void App::rename(const std::vector<std::string>& keys) {
                 throw;
             // What came of it says why in a few plain words, as "The SD card was busy. Try again." for a refusal, and the card's own words go in
             // the log. What has no plain words is said as it is.
-            std::string why = e.what(), plain = plainReason(why);
+            std::string why = e.what();
             logLine(row.name + ": " + why);
-            throw ToolError(plain.rfind("Something went wrong", 0) == 0 ? why : plain);
+            throw ToolError(plainReasonOrRaw(why));
         }
         logLine("Renamed " + from + " to " + fileNameOf(to));
-        result.outcome = "Renamed";
+        result.outcome = uiText(TextId::m_rename_done);
         renamed = true;
         sys::Lock lock(_mutex);
         auto entry = _fileIndex.find(from);
@@ -2308,7 +2329,7 @@ void App::rename(const std::vector<std::string>& keys) {
             std::replace(each.dlcFiles.begin(), each.dlcFiles.end(), from, to);
         }
         _dirty = true;
-    }, [&](int failed, double seconds) { return failed == 0 ? format("Done in %s.", formatElapsed(seconds).c_str()) : failed == 1 ? std::string("One of them kept its old name.") : format("%d of them kept their old names.", failed); });
+    }, [&](int failed, double seconds) { return failed == 0 ? uiFormat(TextId::m_done_in_s, {{"arg1", uiArg(formatElapsed(seconds).c_str())}}) : failed == 1 ? uiFormat(TextId::m_rename_failed_one, {{"count", uiArg(failed)}}) : uiFormat(TextId::m_rename_failed_many, {{"count", uiArg(failed)}}); });
     forgetFileScan();
     if (renamed) {
         saveList();
@@ -2319,17 +2340,17 @@ void App::rename(const std::vector<std::string>& keys) {
 /// Takes a game off the console, or its files off wherever they are. What people have played stays: saves aren't part of a game.
 void App::remove(const std::vector<std::string>& keys) {
     std::vector<std::string> paths, removed;
-    workThrough(keys, "Not removed", [&](const Row& row, ResultLine& result) {
-        sink().progress("Removing it", 0, 1, 0);
+    workThrough(keys, uiText(TextId::m_not_removed), [&](const Row& row, ResultLine& result) {
+        sink().progress(uiText(TextId::m_removing_it), 0, 1, 0);
         // A file that's open can't be deleted.
         closeOpenJob();
         if (row.tab == TabInstalled) {
             uninstall(row);
-            result.outcome = "Uninstalled";
+            result.outcome = uiText(TextId::m_uninstalled);
         } else if (!row.extracted.empty()) {
             deleteFolder(row.extracted);
             paths.push_back(row.extracted);
-            result.outcome = "Deleted";
+            result.outcome = uiText(TextId::m_deleted);
         } else {
             std::vector<std::string> files{row.mainFile, row.updateFile};
             files.insert(files.end(), row.dlcFiles.begin(), row.dlcFiles.end());
@@ -2337,15 +2358,15 @@ void App::remove(const std::vector<std::string>& keys) {
                 if (path.empty() || std::find(paths.begin(), paths.end(), path) != paths.end())
                     continue;
                 if (!sys::removeFile(path) && sys::exists(path))
-                    throw ToolError("'" + fileNameOf(path) + "' couldn't be deleted");
+                    throw ToolError("'" + fileNameOf(path) + uiText(TextId::m_couldn_t_be_deleted));
                 paths.push_back(path);
             }
-            result.outcome = "Deleted";
+            result.outcome = uiText(TextId::m_deleted);
         }
         result.after = 0;
         removed.push_back(row.key);
         logLine(result.outcome + " " + row.name);
-    }, [&](int failed, double seconds) { return failed == 0 ? format("Done in %s.", formatElapsed(seconds).c_str()) : failed == 1 ? std::string("One of them has been left where it was.") : format("%d of them have been left where they were.", failed); });
+    }, [&](int failed, double seconds) { return failed == 0 ? uiFormat(TextId::m_done_in_s, {{"arg1", uiArg(formatElapsed(seconds).c_str())}}) : failed == 1 ? std::string(uiText(TextId::m_one_of_them_has_been_left_where_it_was)) : uiFormat(TextId::m_d_of_them_have_been_left_where_they_were, {{"arg1", uiArg(failed)}}); });
 
     updateFreeSpace();
     // However it went, what the lists say has to go by what's there now.
@@ -2389,7 +2410,7 @@ void App::remove(const std::vector<std::string>& keys) {
 void App::uninstall(const Row& row) {
     InstalledGame game = _console->describe(row.application);
     if (!game.blocked.empty())
-        throw ToolError("It's in use: it's open at the moment, or this app was opened through it. Close it and try again");
+        throw ToolError(uiText(TextId::m_it_s_in_use_it_s_open_at_the_moment_or_this_app_was_opened_thr));
     // In this order, so that a power cut part of the way through can't leave the home menu with a game that isn't there.
     _console->setRecords(row.application, {});
     std::set<std::string> gone;
@@ -2417,7 +2438,7 @@ void App::fixMarks(const std::vector<std::string>& keys) {
         judgeMark(game);
         // Fixed already, or changed since: there's nothing it says that it shouldn't.
         if (!game.markedIncomplete) {
-            result.outcome = "Nothing to fix";
+            result.outcome = uiText(TextId::m_nothing_to_fix);
             return;
         }
         const InstalledMeta* base = nullptr;
@@ -2425,20 +2446,20 @@ void App::fixMarks(const std::vector<std::string>& keys) {
             base = meta.key.type == Cnmt::MetaApplication ? &meta : base;
         Bytes record = _console->getMeta(base->storage, base->key);
         if (record.size() < 8)
-            throw ToolError("Its record isn't one the console would have, so it's been left as it is");
+            throw ToolError(uiText(TextId::m_its_record_isn_t_one_the_console_would_have_so_it_s_been_left));
         std::vector<std::string> fixed;
         if (record[6] & Cnmt::AttributeCompacted) {
             record[6] &= (u8)~Cnmt::AttributeCompacted;
-            fixed.push_back("no longer says it needs its update");
+            fixed.push_back(uiText(TextId::m_no_longer_says_it_needs_its_update));
         }
         // What the installer it came from had it ask for is gone with the old record, so it asks for this console's own version, which is all
         // it needs to start here, and never less than compressed games need.
         if (game.asksSystem) {
             if (record.size() < 8 + 0xC || rd16(record.data()) < 0xC)
-                throw ToolError("Its record doesn't say what it asks of the system where the console would have it, so it's been left as it is");
+                throw ToolError(uiText(TextId::m_its_record_doesn_t_say_what_it_asks_of_the_system_where_the_co));
             u32 system = std::max(_platform.systemVersion(), CompressionMinSystemVersion);
             wr32(record.data() + 8 + 8, system);
-            fixed.push_back(format("asks for system version %s, not %s", versionName(system).c_str(), versionName(game.asksSystem).c_str()));
+            fixed.push_back(uiFormat(TextId::m_asks_for_system_version_s_not_s, {{"arg1", uiArg(versionName(system).c_str())} , {"arg2", uiArg(versionName(game.asksSystem).c_str())}}));
         }
         _console->setMeta(base->storage, base->key, record);
         // The version installed is the one it has to be happy with, as after compressing. The game starts without it, so a no isn't a failure.
@@ -2447,9 +2468,9 @@ void App::fixMarks(const std::vector<std::string>& keys) {
         } catch (const ToolError& e) {
             logLine(row.name + ": couldn't tell the console which version to start: " + e.what());
         }
-        result.outcome = "Fixed";
+        result.outcome = uiText(TextId::m_fixed);
         logLine("Fixed " + row.name + ": its record " + joined(fixed, ", and "));
-    }, [&](int failed, double seconds) { return failed == 0 ? format("Done in %s.", formatElapsed(seconds).c_str()) : failed == 1 ? std::string("One of them couldn't be fixed.") : format("%d of them couldn't be fixed.", failed); });
+    }, [&](int failed, double seconds) { return failed == 0 ? uiFormat(TextId::m_done_in_s, {{"arg1", uiArg(formatElapsed(seconds).c_str())}}) : failed == 1 ? std::string(uiText(TextId::m_one_of_them_couldn_t_be_fixed)) : uiFormat(TextId::m_d_of_them_couldn_t_be_fixed, {{"arg1", uiArg(failed)}}); });
 
     // What the list says goes by what's there now.
     for (auto& key : looked) {
@@ -2514,14 +2535,14 @@ void App::clearCardCheckLeftovers() {
 
 void App::startCardCheck(i64 free, i64 total) {
     if (_workerRunning && _jobKind != JobKind::Scanning) {
-        showMessage("After the work", "The SD card can be checked once the work going on now is done.");
+        showMessage(uiText(TextId::m_card_check_after_work), uiText(TextId::m_card_check_wait));
         return;
     }
     // Read again, as the question may have been open a while.
     free = cardCheckFree();
     total = cardCheckTotal();
     if (free < 0 || planCardCheck(free, cardCheckSizes()).files == 0) {
-        showMessage("Not enough free space to check", "Free some space, then try again.");
+        showMessage(uiText(TextId::m_card_check_no_space), uiText(TextId::m_card_check_clear_space));
         return;
     }
     // A list being looked through gives way, and picks up again afterwards.
@@ -2529,14 +2550,14 @@ void App::startCardCheck(i64 free, i64 total) {
     {
         sys::Lock lock(_mutex);
         _results.clear();
-        _resultsEmptyTitle = "Nothing was left on the card";
+        _resultsEmptyTitle = uiText(TextId::m_card_check_nothing_left);
         _jobKeys.clear();
         _jobCount = 1;
         _jobIndex = 1;
         _jobFreed = 0;
         _jobSteps = {StepWriteTest, StepReadTest, StepDeleteTest};
         _jobStep = 0;
-        _jobTitle = "SD card";
+        _jobTitle = uiText(TextId::m_sd_card);
         _jobDetail = total > 0 ? format("%s, %s free", formatSize(total).c_str(), formatSize(free).c_str()) : format("%s free", formatSize(free).c_str());
         _jobIcon = nullptr;
         _jobTile = Color{};
@@ -2592,59 +2613,59 @@ void App::checkTheCard(i64 free, i64 total) {
     logLine(format("Card check: %s; writes %s, reads %s, %s%s", result.detail.c_str(), speed(result.writeRate).c_str(), speed(result.readRate).c_str(),
                    formatElapsed(sys::now() - started).c_str(), left ? "; some test files couldn't be deleted yet" : ""));
     std::string title, detail, advice;
-    std::string speeds = result.writeRate > 0 && result.readRate > 0 ? format(" Writes %s, reads %s.", speed(result.writeRate).c_str(), speed(result.readRate).c_str()) : "";
+    std::string speeds = result.writeRate > 0 && result.readRate > 0 ? uiFormat(TextId::m_sd_result_speeds, {{"write", uiArg(speed(result.writeRate))}, {"read", uiArg(speed(result.readRate))}}) : "";
     i64 used = std::max<i64>(total - free, 0);
     switch (result.kind) {
         case CardCheckResult::Kind::Good:
-            title = "The card is good";
-            detail = "It holds what it says." + speeds;
+            title = uiText(TextId::m_card_check_good);
+            detail = std::string(uiText(TextId::m_job_it_holds_what_it_says)) + speeds;
             break;
         case CardCheckResult::Kind::Fake:
-            title = "Fake card";
+            title = uiText(TextId::m_card_check_fake);
             if (result.realBytes < (1 << 20))
-                detail = total > 0 ? format("It holds next to nothing, not %s.", formatSize(total).c_str()) : std::string("It holds next to nothing.");
+                detail = total > 0 ? uiFormat(TextId::m_sd_capacity_near_zero, {{"claimed", uiArg(formatSize(total))}}) : std::string(uiText(TextId::m_job_it_holds_next_to_nothing));
             else
-                detail = total > 0 ? format("It holds about %s, not %s.", formatSize(result.realBytes).c_str(), formatSize(total).c_str())
-                                   : format("It holds about %s.", formatSize(result.realBytes).c_str());
-            advice = "Copy what's on it to a PC and stop using it.";
+                detail = total > 0 ? uiFormat(TextId::m_sd_capacity_vs_claimed, {{"actual", uiArg(formatSize(result.realBytes))}, {"claimed", uiArg(formatSize(total))}})
+                                   : uiFormat(TextId::m_sd_capacity_actual, {{"actual", uiArg(formatSize(result.realBytes))}});
+            advice = uiText(TextId::m_card_check_backup);
             break;
         case CardCheckResult::Kind::Failing:
-            title = "Parts of the card fail";
-            detail = result.badBytes > 0 ? format("%s came back different, about %s in.", formatSize(result.badBytes).c_str(), formatSize(used + result.at).c_str())
-                                         : std::string("The system says the card's file system is damaged.");
-            advice = "Copy what's on it to a PC and replace the card.";
+            title = uiText(TextId::m_card_check_failing);
+            detail = result.badBytes > 0 ? uiFormat(TextId::m_sd_capacity_bad_read, {{"bad", uiArg(formatSize(result.badBytes))}, {"offset", uiArg(formatSize(used + result.at))}})
+                                         : std::string(uiText(TextId::m_card_check_damage));
+            advice = uiText(TextId::m_card_check_replace);
             break;
         case CardCheckResult::Kind::StoppedTakingWrites:
-            title = "The card stopped taking writes";
-            detail = format("It stopped about %s in.", formatSize(used + result.at).c_str());
-            advice = "It may be fake or worn out. Copy what's on it to a PC.";
+            title = uiText(TextId::m_card_check_write_stop);
+            detail = uiFormat(TextId::m_sd_capacity_stopped, {{"offset", uiArg(formatSize(used + result.at))}});
+            advice = uiText(TextId::m_card_check_fake_or_worn);
             break;
         case CardCheckResult::Kind::Refused:
-            title = "The check couldn't finish";
-            detail = "The console kept turning it down.";
-            advice = "Nothing points to the card. Try again after restarting the console.";
+            title = uiText(TextId::m_card_check_incomplete);
+            detail = uiText(TextId::m_card_check_refused);
+            advice = uiText(TextId::m_card_check_retry_after_restart);
             break;
         case CardCheckResult::Kind::TooFull:
-            title = "Not enough free space to check";
-            detail = "Free some space, then try again.";
+            title = uiText(TextId::m_card_check_no_space);
+            detail = uiText(TextId::m_card_check_clear_space);
             break;
         case CardCheckResult::Kind::Stopped:
-            title = "Stopped";
-            detail = left ? "It stopped before it could say anything about the card." : "Nothing was left on the card.";
+            title = uiText(TextId::m_stopped);
+            detail = left ? uiText(TextId::m_card_check_stopped_before_result) : uiText(TextId::m_card_check_nothing_left);
             break;
     }
     // For a card that's fake or failing, what to do comes first, in large, and the test files after it.
     bool bad = result.kind == CardCheckResult::Kind::Fake || result.kind == CardCheckResult::Kind::Failing ||
                result.kind == CardCheckResult::Kind::StoppedTakingWrites;
-    const char* stillThere = "Some test files are still there. They're deleted the next time the app opens.";
+    const char* stillThere = uiText(TextId::m_job_some_test_files_are_still_there_they_re_deleted_the_nex);
     {
         sys::Lock lock(_mutex);
         if (bad) {
             _resultsEmptyTitle = advice;
-            advice = left ? stillThere : "Its test files were deleted.";
+            advice = left ? stillThere : uiText(TextId::m_job_its_test_files_were_deleted);
         } else if (left) {
             detail += std::string(" ") + stillThere;
-            _resultsEmptyTitle = "Some test files are still there";
+            _resultsEmptyTitle = uiText(TextId::m_job_some_test_files_are_still_there);
         }
     }
     finishJob(title, detail, advice);
@@ -2676,28 +2697,28 @@ void App::bringBack(const std::vector<MissingGame>& games) {
     {
         sys::Lock lock(_mutex);
         _missing.erase(std::remove_if(_missing.begin(), _missing.end(), [&](const MissingGame& game) { return broughtBack.count(game.applicationId) > 0; }), _missing.end());
-        _resultsEmptyTitle = "Only the home menu's list changed";
+        _resultsEmptyTitle = uiText(TextId::m_job_only_the_home_menu_s_list_changed);
     }
     // The list of installed games is the home menu's, so it's looked through again to show them.
     _scanned[TabInstalled] = false;
     if (back == total)
-        finishJob("Finished", total == 1 ? std::string("The game is back on the home menu.") : format("All %d games are back on the home menu.", total), "");
+        finishJob(uiText(TextId::m_finished), total == 1 ? std::string(uiText(TextId::m_job_the_game_is_back_on_the_home_menu)) : uiFormat(TextId::m_game_restore_counts, {{"count", uiArg(total)}}), "");
     else
-        finishJob(back == 0 ? "Not brought back" : "Not all of them came back",
+        finishJob(back == 0 ? uiText(TextId::m_job_not_brought_back) : uiText(TextId::m_job_not_all_of_them_came_back),
                   format("%d of %d games %s back on the home menu. The console turned down the next one.", back, total, back == 1 ? "is" : "are"),
-                  "Restart the console, then open the app again to bring back the rest. The Log says what the console answered.");
+                  uiText(TextId::m_job_restart_the_console_then_open_the_app_again_to_bring_ba));
 }
 
 /// The folder of an extracted game, a file at a time, as with thousands of them, all at once would look like it had got stuck.
 void App::deleteFolder(const std::string& path) {
     // Whatever the list says, this only ever goes for what's plainly a game: a question the system won't answer doesn't count as a yes.
     if (sys::presence(path + "/exefs/main.npdm") != sys::Presence::There || sys::presence(path + "/control/control.nacp") != sys::Presence::There)
-        throw ToolError("This folder no longer looks like a game, or the system wouldn't say just now, so it's been left alone");
+        throw ToolError(uiText(TextId::m_this_folder_no_longer_looks_like_a_game_or_the_system_wouldn_t));
     std::vector<std::string> folders{path};
     std::vector<std::pair<std::string, i64>> files;
     i64 total = 0;
     for (size_t at = 0; at < folders.size(); at++) {
-        sink().counting("Finding its files", (i64)files.size());
+        sink().counting(uiText(TextId::m_finding_its_files), (i64)files.size());
         std::string folder = folders[at];
         for (auto& entry : sys::list(folder)) {
             std::string inside = folder + "/" + entry.name;
@@ -2709,7 +2730,7 @@ void App::deleteFolder(const std::string& path) {
             }
         }
     }
-    Progress progress("Deleting its files", total);
+    Progress progress(uiText(TextId::m_deleting_its_files), total);
     i64 done = 0;
     i64 gone = 0;
     for (auto& file : files) {
@@ -2724,7 +2745,7 @@ void App::deleteFolder(const std::string& path) {
     if (sys::exists(path))
         sys::removeTree(path);
     if (sys::exists(path))
-        throw ToolError("Part of this folder couldn't be deleted");
+        throw ToolError(uiText(TextId::m_part_of_this_folder_couldn_t_be_deleted));
 }
 
 }  // namespace hbp

@@ -14,6 +14,7 @@
 #include <map>
 
 #include "../app/app.h"
+#include "../app/ui_i18n.h"
 #include "../core/remote.h"
 #include "nx_console.h"
 
@@ -219,7 +220,7 @@ public:
 
     std::vector<std::string> foldersToSkip() override {
         // SaltySD holds plugins and their patches, a folder for every game's every version with FPSLocker.
-        return {"sdmc:/Nintendo", "sdmc:/emuMMC", "sdmc:/atmosphere", "sdmc:/bootloader", "sdmc:/config", "sdmc:/SaltySD", "sdmc:/switch/hacBrewPackLZ"};
+        return {"sdmc:/Nintendo", "sdmc:/emuMMC", "sdmc:/atmosphere", "sdmc:/bootloader", "sdmc:/config", "sdmc:/SaltySD", "sdmc:/switch/hacBrewPackLZ", handoff::Inbox};
     }
     std::vector<std::string> appFolders() override { return {"sdmc:/switch"}; }
     std::vector<std::string> keyLocations() override { return {"sdmc:/switch/prod.keys", "sdmc:/prod.keys"}; }
@@ -528,7 +529,7 @@ void showFatal(const std::string& message) {
     consoleExit(nullptr);
 }
 
-void run(std::string program) {
+void run(std::string program, std::optional<std::string> handoffToken) {
     // The screen comes first, so that the app can show it's opening as soon as it has a font, rather than leaving it black until it's all read.
     noteOpening("The screen");
     Framebuffer framebuffer;
@@ -555,6 +556,8 @@ void run(std::string program) {
         framebufferEnd(&framebuffer);
         noteOpening("Showing that it's opening");
     };
+    if (handoffToken)
+        app.reviewUpdateHandoff(std::move(*handoffToken));
     app.start();
     noteFolder("In the folder, just opened");
 
@@ -618,6 +621,14 @@ extern "C" u32 __nx_fs_num_sessions;
 u32 __nx_fs_num_sessions = 3;
 
 int main(int argc, char** argv) {
+    if (R_SUCCEEDED(setInitialize())) {
+        u64 code = 0;
+        if (R_SUCCEEDED(setGetSystemLanguage(&code))) {
+            const char* tag = reinterpret_cast<const char*>(&code);
+            setUiSystemLanguage(std::string_view(tag, strnlen(tag, sizeof(code))));
+        }
+        setExit();
+    }
     u64 coreMask = 0, priorities = 0;
     svcGetInfo(&coreMask, InfoType_CoreMask, CUR_PROCESS_HANDLE, 0);
     svcGetInfo(&priorities, InfoType_PriorityMask, CUR_PROCESS_HANDLE, 0);
@@ -634,7 +645,10 @@ int main(int argc, char** argv) {
         std::string program = argc > 0 && argv[0] ? argv[0] : "";
         if (program.compare(0, 6, "sdmc:/") != 0)
             program.clear();
-        run(std::move(program));
+        std::optional<std::string> handoffToken;
+        if (argc > 1 && argv[1] && std::string_view(argv[1]) == "--hbp-update")
+            handoffToken = argc == 3 && argv[2] && handoff::validToken(argv[2]) ? argv[2] : "!";
+        run(std::move(program), std::move(handoffToken));
     } catch (const std::exception& e) {
         showFatal(e.what());
     }

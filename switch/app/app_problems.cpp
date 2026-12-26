@@ -1,3 +1,4 @@
+#include "ui_i18n.h"
 // Problems the app finds itself, sent to the developer by itself when the person has agreed to it, as the PC versions do it (see
 // src/ProblemReports.cs): a game a job couldn't do, the app stopping on something it didn't expect, and the app not answering until it was
 // closed. Each problem goes once a version from a console, and after that it's only counted. Everything goes by way of a folder of reports
@@ -484,17 +485,17 @@ void App::askAboutStoppedGames() {
     else
         logLine(format("%s closed %s since last time, as the console's play history has it", game.name.c_str(), howSoon.c_str()));
     auto dialog = std::make_unique<Dialog>();
-    dialog->title = "Did " + game.name + " start?";
-    dialog->paragraphs.push_back(crashed ? std::string("Since this app was last open, it stopped with an error, which Atmosph\xC3\xA8re wrote down. It's compressed, so this app may be why.")
+    dialog->title = uiFormat(TextId::m_game_started_question, {{"name", uiArg(game.name)}});
+    dialog->paragraphs.push_back(crashed ? std::string(uiText(TextId::m_since_this_app_was_last_open_it_stopped_with_an_error_which_at))
                                          : "Since this app was last open, the console's play history has it closing " + howSoon + ". It's compressed, so this app may be why.");
     if (stopped.size() == 2)
-        dialog->paragraphs.push_back("Another compressed game stopped too.");
+        dialog->paragraphs.push_back(uiText(TextId::m_another_compressed_game_stopped_too));
     else if (stopped.size() > 2)
-        dialog->paragraphs.push_back(format("%d other compressed games stopped too.", (int)stopped.size() - 1));
+        dialog->paragraphs.push_back(uiFormat(TextId::m_d_other_compressed_games_stopped_too, {{"arg1", uiArg((int)stopped.size() - 1)}}));
     std::string name = game.name;
     u64 application = game.application;
-    dialog->choices.push_back({"It started", nullptr});
-    dialog->choices.push_back({"It didn't start", [this, name, application, crashed] { gameDidntStart(name, application, crashed); }});
+    dialog->choices.push_back({uiText(TextId::m_it_started), nullptr});
+    dialog->choices.push_back({uiText(TextId::m_it_didn_t_start), [this, name, application, crashed] { gameDidntStart(name, application, crashed); }});
     dialog->cancelChoice = 0;
     _dialog = std::move(dialog);
     _dirty = true;
@@ -506,20 +507,19 @@ void App::gameDidntStart(const std::string& name, u64 application, bool crashed)
     std::string title = format("%s [%016llX] didn't start after being compressed", name.c_str(), (unsigned long long)application);
     std::string fingerprint = format("game-didnt-start|%016llx", (unsigned long long)application);
     auto dialog = std::make_unique<Dialog>();
-    dialog->title = "What usually helps";
-    dialog->paragraphs.push_back("An official update installed over a compressed game stops it starting until it's made part of it: compressing the game on "
-        "Installed games does that. Compressed games also need sigpatches and system version 12.0.0 or newer.");
-    std::string along = crashed ? "with what Atmosph\xC3\xA8re wrote down and no keys." : "with how long it ran and no keys.";
+    dialog->title = uiText(TextId::m_what_usually_helps);
+    dialog->paragraphs.push_back(uiText(TextId::m_dialog_startup_help));
+    std::string along = crashed ? uiText(TextId::m_with_what_atmosph_re_wrote_down_and_no_keys) : uiText(TextId::m_with_how_long_it_ran_and_no_keys);
     if (_settings.sendProblems) {
         problemFound("game-didnt-start", title, title + "\n\n" + reportText(), true, fingerprint);
         sendWaitingProblems();
-        dialog->paragraphs.push_back("What happened is going to the developer, " + along);
+        dialog->paragraphs.push_back(uiFormat(TextId::m_report_will_send, {{"details", uiArg(along)}}));
         dialog->choices.push_back({"OK", nullptr});
     } else {
-        dialog->paragraphs.push_back("Sending what happened to the developer helps find out why, " + along);
+        dialog->paragraphs.push_back(uiFormat(TextId::m_report_consent_reason, {{"details", uiArg(along)}}));
         // In the one press, with what Atmosphère wrote down or how long it ran: there's nothing more to say than that it didn't start.
-        dialog->choices.push_back({"Send it", [this, fingerprint, title] { reportProblem("game-didnt-start", fingerprint, title, false); }});
-        dialog->choices.push_back({"Not now", nullptr});
+        dialog->choices.push_back({uiText(TextId::m_send_it), [this, fingerprint, title] { reportProblem("game-didnt-start", fingerprint, title, false); }});
+        dialog->choices.push_back({uiText(TextId::m_not_now), nullptr});
     }
     dialog->cancelChoice = (int)dialog->choices.size() - 1;
     _dialog = std::move(dialog);
@@ -527,9 +527,9 @@ void App::gameDidntStart(const std::string& name, u64 application, bool crashed)
 }
 
 App::OptionItem App::sendProblemsOption(const char* section) {
-    return OptionItem{section, "Send problem reports",
-                      "When something goes wrong, a report goes to the developer by itself, so it can be fixed. Your keys are never in it.",
-                      [this] { return std::string(_settings.sendProblems ? "On" : "Off"); }, [this](int) {
+    return OptionItem{section, uiText(TextId::m_send_problem_reports),
+                      uiText(TextId::m_when_something_goes_wrong_a_report_goes_to_the_developer_by_it),
+                      [this] { return std::string(_settings.sendProblems ? uiText(TextId::m_on) : uiText(TextId::m_off)); }, [this](int) {
                           _settings.sendProblems = !_settings.sendProblems;
                           saveSettings();
                           // Turned off, whatever was waiting to go is dropped.
@@ -547,11 +547,11 @@ void App::askAboutSendingProblems() {
         _dirty = true;
     };
     auto dialog = std::make_unique<Dialog>();
-    dialog->title = "Send problem reports?";
-    dialog->paragraphs.push_back("When something goes wrong, a report can go to the developer by itself, so it can be fixed. Your keys are never in it.");
-    dialog->paragraphs.push_back("It can be changed later in Settings, under More settings.");
-    dialog->choices.push_back({"Send them", [answer] { answer(true); }});
-    dialog->choices.push_back({"No thanks", [answer] { answer(false); }});
+    dialog->title = uiText(TextId::m_send_problem_reports_31b8a77);
+    dialog->paragraphs.push_back(uiText(TextId::m_when_something_goes_wrong_a_report_can_go_to_the_developer_by));
+    dialog->paragraphs.push_back(uiText(TextId::m_it_can_be_changed_later_in_settings_under_more_settings));
+    dialog->choices.push_back({uiText(TextId::m_send_them), [answer] { answer(true); }});
+    dialog->choices.push_back({uiText(TextId::m_no_thanks), [answer] { answer(false); }});
     dialog->cancelChoice = 1;
     _dialog = std::move(dialog);
     _dirty = true;
